@@ -93,6 +93,18 @@ if (-not $home0) { throw "no start position in the log" }
 $cx = $home0[0] + 45; $cy = $home0[1] + 64
 Shot "1-start"
 
+# CPU of the app itself (not WebView2) with the mouse untouched, then moving far away.
+function Cpu([string] $what, [int] $ms, [scriptblock] $body) {
+  $p = Get-Process andomi-spike-s1s2; $t = $p.TotalProcessorTime.TotalMilliseconds; $w = [Diagnostics.Stopwatch]::StartNew()
+  & $body $ms
+  $p.Refresh(); $pct = 100 * ($p.TotalProcessorTime.TotalMilliseconds - $t) / $w.ElapsedMilliseconds
+  Write-Host ("    CPU {0}: {1:N2} % of one core" -f $what, $pct)
+  return $pct
+}
+[Desk]::Jump(300, 60); Start-Sleep -Seconds 3
+Check ((Cpu "idle" 15000 { param($ms) Start-Sleep -Milliseconds $ms }) -lt 1) "idle CPU is below 1 %"
+$null = Cpu "mouse moving elsewhere" 10000 { param($ms) [Desk]::Hover($ms) }
+
 # H1 / M3: open by hover at the default corner, close, three times.
 foreach ($i in 1..3) {
   Mark; [Desk]::Jump($cx, $cy); Start-Sleep -Milliseconds 1500
@@ -172,10 +184,10 @@ Check (-not (Since | Where-Object { $_ -match "\[drag\] (enter|drop)" })) "N1: m
 CloseMenu
 
 # N2: fling a file onto the character and let go at once, before any card is open.
-foreach ($i in 1..5) {
+foreach ($i in 1..12) {
   $n = [Desk]::DragsDone
-  [Desk]::Jump(40, 40); Start-Sleep -Milliseconds 400
-  [Desk]::Down(); [Desk]::Hover(350)
+  [Desk]::Jump(40, 40); Start-Sleep -Milliseconds (400 + 23 * $i)
+  [Desk]::Down(); [Desk]::Hover(250)
   [Desk]::Jump($cx, $cy); Start-Sleep -Milliseconds 15; [Desk]::Up(); DragEnded $n
   Check ([Desk]::SinkDrops -eq 0) "N2: quick drop $i did not fall through to the window below"
   CheckSource "None" "quick drop $i"
