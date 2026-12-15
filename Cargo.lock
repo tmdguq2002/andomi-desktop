@@ -37,6 +37,7 @@ name = "andomi"
 version = "0.1.0"
 dependencies = [
  "andomi-api",
+ "andomi-drop",
  "serde",
  "serde_json",
  "tauri",
@@ -46,6 +47,17 @@ dependencies = [
 [[package]]
 name = "andomi-api"
 version = "0.1.0"
+
+[[package]]
+name = "andomi-drop"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tauri",
+ "webview2-com",
+ "windows",
+ "windows-core",
+]
 
 [[package]]
 name = "andomi-processors"
@@ -58,6 +70,7 @@ dependencies = [
 name = "andomi-spike-s1s2"
 version = "0.1.0"
 dependencies = [
+ "andomi-drop",
  "base64 0.22.1",
  "jiff",
  "serde",
