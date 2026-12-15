@@ -1,0 +1,15 @@
+[
+  {
+    "code": "INPUT_ENCRYPTED",
+    "message": "암호가 걸린 PDF예요",
+    "retryable": false
+  },
+  {
+    "code": "INPUT_VIRTUAL_FILE",
+    "message": "파일 위치를 알 수 없어요",
+    "hint": "바탕화면에 저장한 뒤 다시 끌어다 주세요",
+    "detail": "CF_HDROP missing",
+    "retryable": true,
+    "inputPath": "C:\\a\\b.pdf"
+  }
+]

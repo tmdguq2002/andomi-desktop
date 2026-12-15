@@ -6,4 +6,18 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# JSON Schema + TypeScript generation. Build-time only: the app and the worker never enable it.
+codegen = ["dep:schemars", "dep:ts-rs"]
+
+[[bin]]
+name = "andomi-api-codegen"
+path = "src/bin/codegen.rs"
+required-features = ["codegen"]
+
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+unicode-normalization = "0.1"
+schemars = { version = "1", optional = true }
+ts-rs = { version = "12", default-features = false, features = ["serde-compat", "no-serde-warnings"], optional = true }

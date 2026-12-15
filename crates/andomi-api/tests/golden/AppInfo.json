@@ -1,0 +1,20 @@
+[
+  {
+    "version": "0.1.0",
+    "channel": "local-test",
+    "webview2Version": "140.0.0.0",
+    "workerStatus": "idle"
+  },
+  {
+    "version": "0.1.0",
+    "channel": "store",
+    "webview2Version": "140.0.0.0",
+    "workerStatus": "idle"
+  },
+  {
+    "version": "0.1.0",
+    "channel": "dev",
+    "webview2Version": "140.0.0.0",
+    "workerStatus": "idle"
+  }
+]

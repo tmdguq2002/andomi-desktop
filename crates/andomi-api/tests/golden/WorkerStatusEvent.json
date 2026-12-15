@@ -1,0 +1,20 @@
+[
+  {
+    "status": "idle"
+  },
+  {
+    "status": "starting"
+  },
+  {
+    "status": "ready"
+  },
+  {
+    "status": "busy"
+  },
+  {
+    "status": "crashed"
+  },
+  {
+    "status": "stopped"
+  }
+]

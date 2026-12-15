@@ -1,0 +1,28 @@
+[
+  {
+    "phase": "enter",
+    "paths": [
+      "C:\\a.pdf"
+    ],
+    "x": 10.5,
+    "y": -3
+  },
+  {
+    "phase": "drop",
+    "paths": [
+      "C:\\a.pdf"
+    ],
+    "x": 10.5,
+    "y": -3
+  },
+  {
+    "phase": "over",
+    "x": 0,
+    "y": 0
+  },
+  {
+    "phase": "leave",
+    "x": 0,
+    "y": 0
+  }
+]

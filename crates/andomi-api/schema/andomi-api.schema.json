@@ -1,0 +1,2298 @@
+{
+  "$defs": {
+    "AllHelpers": {
+      "description": "Literal `\"*\"`.",
+      "enum": [
+        "*"
+      ],
+      "type": "string"
+    },
+    "AppChannel": {
+      "enum": [
+        "local-test",
+        "store",
+        "dev"
+      ],
+      "type": "string"
+    },
+    "AppInfo": {
+      "properties": {
+        "channel": {
+          "$ref": "#/$defs/AppChannel"
+        },
+        "version": {
+          "type": "string"
+        },
+        "webview2Version": {
+          "type": "string"
+        },
+        "workerStatus": {
+          "$ref": "#/$defs/WorkerStatus"
+        }
+      },
+      "required": [
+        "version",
+        "channel",
+        "webview2Version",
+        "workerStatus"
+      ],
+      "type": "object"
+    },
+    "CancelParams": {
+      "properties": {
+        "jobId": {
+          "$ref": "#/$defs/JobId"
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "type": "object"
+    },
+    "CapabilitiesResult": {
+      "properties": {
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ModelCapability"
+          },
+          "type": "array"
+        },
+        "processors": {
+          "items": {
+            "$ref": "#/$defs/ProcessorCapability"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "processors",
+        "models"
+      ],
+      "type": "object"
+    },
+    "DialogPickFilesRequest": {
+      "properties": {
+        "helperId": {
+          "$ref": "#/$defs/HelperId"
+        }
+      },
+      "required": [
+        "helperId"
+      ],
+      "type": "object"
+    },
+    "Empty": {
+      "description": "`{}`: request without arguments, or response without data.",
+      "type": "object"
+    },
+    "ErrorCode": {
+      "oneOf": [
+        {
+          "enum": [
+            "INPUT_NOT_FOUND",
+            "INPUT_UNSUPPORTED",
+            "INPUT_TOO_LARGE",
+            "INPUT_TOO_MANY",
+            "INPUT_CORRUPT",
+            "OUTPUT_DISK_FULL",
+            "OUTPUT_PATH_TOO_LONG",
+            "MODEL_MISSING",
+            "MODEL_LOAD_FAILED",
+            "OUT_OF_MEMORY",
+            "WORKER_CRASHED",
+            "TIMEOUT",
+            "CANCELLED",
+            "INTERNAL"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "INPUT_VIRTUAL_FILE",
+          "description": "Dropped item without a file system path.",
+          "type": "string"
+        },
+        {
+          "const": "INPUT_ENCRYPTED",
+          "description": "Password-protected PDF.",
+          "type": "string"
+        },
+        {
+          "const": "INPUT_DRM",
+          "description": "Probably encrypted by document security software (header mismatch).",
+          "type": "string"
+        },
+        {
+          "const": "OPTION_INVALID",
+          "description": "For example a page range syntax error.",
+          "type": "string"
+        },
+        {
+          "const": "OUTPUT_DENIED",
+          "description": "No write permission, controlled folder access, ...",
+          "type": "string"
+        },
+        {
+          "const": "DEPENDENCY_MISSING",
+          "description": "For example Hancom Office is not installed.",
+          "type": "string"
+        },
+        {
+          "const": "DEPENDENCY_FAILED",
+          "description": "Hancom automation failed or stopped responding.",
+          "type": "string"
+        }
+      ]
+    },
+    "FileKind": {
+      "enum": [
+        "image",
+        "pdf",
+        "hwp",
+        "hwpx",
+        "other"
+      ],
+      "type": "string"
+    },
+    "HelloParams": {
+      "properties": {
+        "coreVersion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "coreVersion"
+      ],
+      "type": "object"
+    },
+    "HelloResult": {
+      "properties": {
+        "protocol": {
+          "$ref": "#/$defs/WorkerProtocol"
+        },
+        "workerVersion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workerVersion",
+        "protocol"
+      ],
+      "type": "object"
+    },
+    "HelperAccepts": {
+      "properties": {
+        "exts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kinds": {
+          "items": {
+            "$ref": "#/$defs/FileKind"
+          },
+          "type": "array"
+        },
+        "maxFileBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxFiles": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minFiles": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kinds",
+        "exts",
+        "minFiles",
+        "maxFiles",
+        "maxFileBytes"
+      ],
+      "type": "object"
+    },
+    "HelperAgentTool": {
+      "description": "Automatic tool registration for the agent stage (§10).",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sideEffects": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "sideEffects"
+      ],
+      "type": "object"
+    },
+    "HelperAvailability": {
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnavailableReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "available"
+      ],
+      "type": "object"
+    },
+    "HelperCard": {
+      "properties": {
+        "feature": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "order": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "pose": {
+          "type": "string"
+        },
+        "tagline": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "feature",
+        "tagline",
+        "pose",
+        "order"
+      ],
+      "type": "object"
+    },
+    "HelperDescriptor": {
+      "description": "Manifest plus runtime `availability`.",
+      "properties": {
+        "accepts": {
+          "$ref": "#/$defs/HelperAccepts"
+        },
+        "agentTool": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HelperAgentTool"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "availability": {
+          "$ref": "#/$defs/HelperAvailability"
+        },
+        "card": {
+          "$ref": "#/$defs/HelperCard"
+        },
+        "defaultOptions": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "id": {
+          "$ref": "#/$defs/HelperId"
+        },
+        "multiMode": {
+          "$ref": "#/$defs/MultiMode"
+        },
+        "needsOptions": {
+          "$ref": "#/$defs/NeedsOptions"
+        },
+        "optionsSchema": {
+          "additionalProperties": true,
+          "description": "JSON Schema 2020-12, or a `$ref` to it.",
+          "type": "object"
+        },
+        "output": {
+          "$ref": "#/$defs/HelperOutput"
+        },
+        "redirect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HelperRedirect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requires": {
+          "$ref": "#/$defs/HelperRequires"
+        },
+        "speech": {
+          "$ref": "#/$defs/HelperSpeech"
+        },
+        "tier": {
+          "$ref": "#/$defs/HelperTier"
+        },
+        "timeoutMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uiSchema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "tier",
+        "card",
+        "accepts",
+        "multiMode",
+        "optionsSchema",
+        "uiSchema",
+        "defaultOptions",
+        "needsOptions",
+        "output",
+        "speech",
+        "timeoutMs",
+        "requires",
+        "availability"
+      ],
+      "type": "object"
+    },
+    "HelperId": {
+      "description": "Helper identifier. Open set: new helpers add values without an API version change.",
+      "type": "string"
+    },
+    "HelperManifest": {
+      "description": "`helpers/<id>/helper.json`.",
+      "properties": {
+        "accepts": {
+          "$ref": "#/$defs/HelperAccepts"
+        },
+        "agentTool": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HelperAgentTool"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "card": {
+          "$ref": "#/$defs/HelperCard"
+        },
+        "defaultOptions": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "id": {
+          "$ref": "#/$defs/HelperId"
+        },
+        "multiMode": {
+          "$ref": "#/$defs/MultiMode"
+        },
+        "needsOptions": {
+          "$ref": "#/$defs/NeedsOptions"
+        },
+        "optionsSchema": {
+          "additionalProperties": true,
+          "description": "JSON Schema 2020-12, or a `$ref` to it.",
+          "type": "object"
+        },
+        "output": {
+          "$ref": "#/$defs/HelperOutput"
+        },
+        "redirect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HelperRedirect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requires": {
+          "$ref": "#/$defs/HelperRequires"
+        },
+        "speech": {
+          "$ref": "#/$defs/HelperSpeech"
+        },
+        "tier": {
+          "$ref": "#/$defs/HelperTier"
+        },
+        "timeoutMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uiSchema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "tier",
+        "card",
+        "accepts",
+        "multiMode",
+        "optionsSchema",
+        "uiSchema",
+        "defaultOptions",
+        "needsOptions",
+        "output",
+        "speech",
+        "timeoutMs",
+        "requires"
+      ],
+      "type": "object"
+    },
+    "HelperOutput": {
+      "properties": {
+        "ext": {
+          "type": "string"
+        },
+        "suffix": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "suffix",
+        "ext"
+      ],
+      "type": "object"
+    },
+    "HelperRedirect": {
+      "description": "Suggests another helper when the condition matches.",
+      "properties": {
+        "ask": {
+          "type": "boolean"
+        },
+        "to": {
+          "$ref": "#/$defs/HelperId"
+        },
+        "whenFilesGte": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "whenFilesGte",
+        "to",
+        "ask"
+      ],
+      "type": "object"
+    },
+    "HelperRequires": {
+      "properties": {
+        "external": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "models": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "models",
+        "external"
+      ],
+      "type": "object"
+    },
+    "HelperSelector": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllHelpers"
+        },
+        {
+          "$ref": "#/$defs/HelperId"
+        }
+      ],
+      "description": "`HelperId | \"*\"`."
+    },
+    "HelperSettings": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "lastOptions": {
+          "additionalProperties": true,
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "suffix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "HelperSpeech": {
+      "properties": {
+        "done": {
+          "type": "string"
+        },
+        "stages": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Stage key -> speech bubble text.",
+          "type": "object"
+        },
+        "start": {
+          "type": "string"
+        },
+        "summaryTemplate": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "stages",
+        "done",
+        "summaryTemplate"
+      ],
+      "type": "object"
+    },
+    "HelperTier": {
+      "enum": [
+        "P0",
+        "P1",
+        "P2"
+      ],
+      "type": "string"
+    },
+    "InputFile": {
+      "properties": {
+        "ext": {
+          "description": "Lowercase, with the leading dot: `.jpg`.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FileKind"
+        },
+        "name": {
+          "description": "Display name including the extension.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Absolute Windows path (drive letter or UNC).",
+          "type": "string"
+        },
+        "sizeBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "name",
+        "ext",
+        "kind",
+        "sizeBytes"
+      ],
+      "type": "object"
+    },
+    "JobApi": {
+      "description": "Literal `\"andomi.job/1\"`. Any other version fails to deserialize.",
+      "enum": [
+        "andomi.job/1"
+      ],
+      "type": "string"
+    },
+    "JobError": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "detail": {
+          "description": "For developers: logs and the details view only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inputPath": {
+          "description": "Which input caused the error.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "Korean sentence for the user.",
+          "type": "string"
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "type": "object"
+    },
+    "JobEvent": {
+      "description": "Payload of `andomi://job`.\n\nOrder for one job: `accepted`, `started`, `progress`*, then one of\n`succeeded`, `failed`, `cancelled`.",
+      "oneOf": [
+        {
+          "properties": {
+            "api": {
+              "$ref": "#/$defs/JobApi"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/JobSnapshot"
+            },
+            "ts": {
+              "type": "string"
+            },
+            "type": {
+              "const": "accepted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "api",
+            "ts",
+            "snapshot"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "api": {
+              "$ref": "#/$defs/JobApi"
+            },
+            "jobId": {
+              "$ref": "#/$defs/JobId"
+            },
+            "ts": {
+              "type": "string"
+            },
+            "type": {
+              "const": "started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "api",
+            "ts",
+            "jobId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "api": {
+              "$ref": "#/$defs/JobApi"
+            },
+            "jobId": {
+              "$ref": "#/$defs/JobId"
+            },
+            "progress": {
+              "$ref": "#/$defs/Progress"
+            },
+            "ts": {
+              "type": "string"
+            },
+            "type": {
+              "const": "progress",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "api",
+            "ts",
+            "jobId",
+            "progress"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "api": {
+              "$ref": "#/$defs/JobApi"
+            },
+            "elapsedMs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "jobId": {
+              "$ref": "#/$defs/JobId"
+            },
+            "outputs": {
+              "items": {
+                "$ref": "#/$defs/OutputFile"
+              },
+              "type": "array"
+            },
+            "partial": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/JobPartial"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "summary": {
+              "$ref": "#/$defs/JobSummary"
+            },
+            "ts": {
+              "type": "string"
+            },
+            "type": {
+              "const": "succeeded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "api",
+            "ts",
+            "jobId",
+            "outputs",
+            "summary",
+            "elapsedMs"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "api": {
+              "$ref": "#/$defs/JobApi"
+            },
+            "error": {
+              "$ref": "#/$defs/JobError"
+            },
+            "jobId": {
+              "$ref": "#/$defs/JobId"
+            },
+            "ts": {
+              "type": "string"
+            },
+            "type": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "api",
+            "ts",
+            "jobId",
+            "error"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "api": {
+              "$ref": "#/$defs/JobApi"
+            },
+            "jobId": {
+              "$ref": "#/$defs/JobId"
+            },
+            "ts": {
+              "type": "string"
+            },
+            "type": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "api",
+            "ts",
+            "jobId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "JobId": {
+      "description": "Canonical ULID: 26 uppercase Crockford base32 characters.\n\nThe value is validated because it becomes part of temporary file names (§5.5).",
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "type": "string"
+    },
+    "JobOrigin": {
+      "enum": [
+        "drop",
+        "picker",
+        "rerun",
+        "agent",
+        "menu"
+      ],
+      "type": "string"
+    },
+    "JobPartial": {
+      "description": "Partial failure of a batch job.",
+      "properties": {
+        "errors": {
+          "items": {
+            "$ref": "#/$defs/JobError"
+          },
+          "type": "array"
+        },
+        "failed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "succeeded": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "succeeded",
+        "failed",
+        "errors"
+      ],
+      "type": "object"
+    },
+    "JobRef": {
+      "description": "`{ jobId }`: response of `jobs_submit`/`jobs_rerun`, request of `jobs_cancel`/`jobs_get`.",
+      "properties": {
+        "jobId": {
+          "$ref": "#/$defs/JobId"
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "type": "object"
+    },
+    "JobRequest": {
+      "properties": {
+        "api": {
+          "$ref": "#/$defs/JobApi"
+        },
+        "clientRequestId": {
+          "description": "Lets the core drop duplicate submissions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "helperId": {
+          "$ref": "#/$defs/HelperId"
+        },
+        "inputs": {
+          "description": "Absolute paths. Order is meaningful (merge order).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "options": {
+          "additionalProperties": true,
+          "description": "Validated against the helper's `optionsSchema`.",
+          "type": "object"
+        },
+        "origin": {
+          "$ref": "#/$defs/JobOrigin"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputPolicyPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parentJobId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Original job when `origin` is `rerun`."
+        }
+      },
+      "required": [
+        "api",
+        "helperId",
+        "inputs",
+        "options",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "JobSnapshot": {
+      "properties": {
+        "createdAt": {
+          "description": "ISO-8601 UTC, like every timestamp in this API.",
+          "type": "string"
+        },
+        "elapsedMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "finishedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "helperId": {
+          "$ref": "#/$defs/HelperId"
+        },
+        "jobId": {
+          "$ref": "#/$defs/JobId"
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/OutputFile"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "partial": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobPartial"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Progress"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "request": {
+          "$ref": "#/$defs/JobRequest"
+        },
+        "startedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "jobId",
+        "helperId",
+        "state",
+        "request",
+        "createdAt"
+      ],
+      "type": "object"
+    },
+    "JobState": {
+      "enum": [
+        "queued",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "JobSummary": {
+      "properties": {
+        "detail": {
+          "description": "\"사진 3장 완료\", \"12쪽 → 3개 파일\".",
+          "type": "string"
+        },
+        "metrics": {
+          "additionalProperties": {
+            "$ref": "#/$defs/MetricValue"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "Feature name shown to the user: \"배경 지우기\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "JobsListRequest": {
+      "properties": {
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "JobsRerunRequest": {
+      "properties": {
+        "jobId": {
+          "$ref": "#/$defs/JobId"
+        },
+        "options": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputPolicyPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "jobId",
+        "options"
+      ],
+      "type": "object"
+    },
+    "MetricValue": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "`number | string`."
+    },
+    "ModelCapability": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "loaded": {
+          "type": "boolean"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sha256",
+        "loaded"
+      ],
+      "type": "object"
+    },
+    "MultiMode": {
+      "oneOf": [
+        {
+          "enum": [
+            "single"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "batch",
+          "description": "One independent run per file.",
+          "type": "string"
+        },
+        {
+          "const": "combine",
+          "description": "Several files, one result.",
+          "type": "string"
+        }
+      ]
+    },
+    "NeedsOptions": {
+      "enum": [
+        "never",
+        "always",
+        "ifAmbiguous"
+      ],
+      "type": "string"
+    },
+    "OkResponse": {
+      "description": "`{ ok }`",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "OnConflict": {
+      "oneOf": [
+        {
+          "enum": [
+            "overwrite",
+            "fail"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "rename",
+          "description": "`name (2).ext`, `name (3).ext`, ...",
+          "type": "string"
+        }
+      ]
+    },
+    "OutputDir": {
+      "description": "`\"same-as-input\"` or `{ \"path\": \"...\" }`.",
+      "oneOf": [
+        {
+          "const": "same-as-input",
+          "description": "Folder of the first input.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "OutputFile": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/FileKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/OutputRole"
+        },
+        "sizeBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "name",
+        "kind",
+        "sizeBytes",
+        "role"
+      ],
+      "type": "object"
+    },
+    "OutputPolicy": {
+      "description": "`Default` is the documented default: same folder as the input, helper suffix, rename.",
+      "properties": {
+        "dir": {
+          "$ref": "#/$defs/OutputDir"
+        },
+        "onConflict": {
+          "$ref": "#/$defs/OnConflict"
+        },
+        "suffix": {
+          "description": "Omitted: the helper's default suffix.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "dir",
+        "onConflict"
+      ],
+      "type": "object"
+    },
+    "OutputPolicyPatch": {
+      "description": "`Partial<OutputPolicy>`.",
+      "properties": {
+        "dir": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputDir"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "onConflict": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnConflict"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "suffix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "OutputRole": {
+      "oneOf": [
+        {
+          "enum": [
+            "extra"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "primary",
+          "description": "The first primary output represents the job in the toast.",
+          "type": "string"
+        }
+      ]
+    },
+    "PathRef": {
+      "description": "`{ path }`: request of `shell_reveal`/`clipboard_copy_image`, response of `logs_export`.",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "PetClickAction": {
+      "description": "`open-chat` is reserved (§10) and not accepted yet.",
+      "enum": [
+        "open-menu",
+        "copy-last-result"
+      ],
+      "type": "string"
+    },
+    "PetDragEvent": {
+      "description": "Payload of `pet://drag`. Coordinates are logical pixels.",
+      "properties": {
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/PetDragPhase"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "phase",
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    "PetDragPhase": {
+      "enum": [
+        "enter",
+        "over",
+        "drop",
+        "leave"
+      ],
+      "type": "string"
+    },
+    "PetPosition": {
+      "properties": {
+        "monitorId": {
+          "type": "string"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "monitorId",
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    "PetScale": {
+      "enum": [
+        0.75,
+        1,
+        1.25,
+        1.5
+      ],
+      "type": "number"
+    },
+    "PetSetMenuOpenRequest": {
+      "properties": {
+        "cardRects": {
+          "items": {
+            "$ref": "#/$defs/Rect"
+          },
+          "type": "array"
+        },
+        "open": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "open",
+        "cardRects"
+      ],
+      "type": "object"
+    },
+    "PetSettings": {
+      "properties": {
+        "alwaysOnTop": {
+          "type": "boolean"
+        },
+        "clickAction": {
+          "$ref": "#/$defs/PetClickAction"
+        },
+        "hideInPresentation": {
+          "type": "boolean"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PetPosition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reduceMotion": {
+          "type": "boolean"
+        },
+        "scale": {
+          "$ref": "#/$defs/PetScale"
+        }
+      },
+      "required": [
+        "scale",
+        "alwaysOnTop",
+        "hideInPresentation",
+        "position",
+        "clickAction",
+        "reduceMotion"
+      ],
+      "type": "object"
+    },
+    "PetVisibilityEvent": {
+      "description": "Payload of `pet://visibility`.",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/PetVisibilityReason"
+        },
+        "visible": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "visible",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "PetVisibilityReason": {
+      "enum": [
+        "user",
+        "presentation",
+        "fullscreen"
+      ],
+      "type": "string"
+    },
+    "PreflightRequest": {
+      "properties": {
+        "helperId": {
+          "$ref": "#/$defs/HelperSelector"
+        },
+        "inputs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "helperId",
+        "inputs"
+      ],
+      "type": "object"
+    },
+    "PreflightResult": {
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "defaultOptions": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "helperId": {
+          "$ref": "#/$defs/HelperId"
+        },
+        "mode": {
+          "description": "Helper-defined, for example `merge` or `split`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "needsOptions": {
+          "description": "Show the options UI before submitting.",
+          "type": "boolean"
+        },
+        "normalizedInputs": {
+          "description": "Inputs in the default merge order (natural sort).",
+          "items": {
+            "$ref": "#/$defs/InputFile"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the helper does not accept the inputs."
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "helperId",
+        "accepted",
+        "needsOptions",
+        "defaultOptions"
+      ],
+      "type": "object"
+    },
+    "PrivacySettings": {
+      "properties": {
+        "logFileNames": {
+          "description": "`false`: logs contain a hash and the extension instead of file names.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "logFileNames"
+      ],
+      "type": "object"
+    },
+    "ProcessorCapability": {
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "helperId": {
+          "$ref": "#/$defs/HelperId"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnavailableReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "helperId",
+        "available"
+      ],
+      "type": "object"
+    },
+    "Progress": {
+      "properties": {
+        "current": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "Korean sentence for the speech bubble.",
+          "type": "string"
+        },
+        "percent": {
+          "description": "0 to 100, or `null` when unknown.",
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stage": {
+          "description": "Machine key: `validate`, `load_model`, `infer`, `postprocess`, `write`, `open_doc`, `pages`, ...",
+          "type": "string"
+        },
+        "total": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "stage",
+        "message",
+        "percent"
+      ],
+      "type": "object"
+    },
+    "ProgressParams": {
+      "properties": {
+        "jobId": {
+          "$ref": "#/$defs/JobId"
+        },
+        "progress": {
+          "$ref": "#/$defs/Progress"
+        }
+      },
+      "required": [
+        "jobId",
+        "progress"
+      ],
+      "type": "object"
+    },
+    "Rect": {
+      "description": "Logical pixels.",
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "RunLimits": {
+      "properties": {
+        "maxMemoryMb": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeoutMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "timeoutMs",
+        "maxMemoryMb"
+      ],
+      "type": "object"
+    },
+    "RunOutput": {
+      "description": "Output policy after the core resolved the directory.",
+      "properties": {
+        "dir": {
+          "type": "string"
+        },
+        "onConflict": {
+          "$ref": "#/$defs/OnConflict"
+        },
+        "suffix": {
+          "description": "`null`: the helper's default suffix.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "dir",
+        "suffix",
+        "onConflict"
+      ],
+      "type": "object"
+    },
+    "RunParams": {
+      "properties": {
+        "helperId": {
+          "$ref": "#/$defs/HelperId"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/InputFile"
+          },
+          "type": "array"
+        },
+        "jobId": {
+          "$ref": "#/$defs/JobId"
+        },
+        "limits": {
+          "$ref": "#/$defs/RunLimits"
+        },
+        "options": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "output": {
+          "$ref": "#/$defs/RunOutput"
+        }
+      },
+      "required": [
+        "jobId",
+        "helperId",
+        "inputs",
+        "options",
+        "output",
+        "limits"
+      ],
+      "type": "object"
+    },
+    "RunResult": {
+      "properties": {
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/OutputFile"
+          },
+          "type": "array"
+        },
+        "partial": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobPartial"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "$ref": "#/$defs/JobSummary"
+        }
+      },
+      "required": [
+        "outputs",
+        "summary",
+        "partial"
+      ],
+      "type": "object"
+    },
+    "Settings": {
+      "properties": {
+        "agent": {
+          "description": "Reserved (§10)."
+        },
+        "helpers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/HelperSettings"
+          },
+          "type": "object"
+        },
+        "pet": {
+          "$ref": "#/$defs/PetSettings"
+        },
+        "privacy": {
+          "$ref": "#/$defs/PrivacySettings"
+        },
+        "schemaVersion": {
+          "const": 1,
+          "type": "integer"
+        },
+        "startup": {
+          "$ref": "#/$defs/StartupSettings"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "pet",
+        "startup",
+        "helpers",
+        "privacy"
+      ],
+      "type": "object"
+    },
+    "SettingsPatch": {
+      "description": "`Partial<Settings>`: only top-level keys may be omitted.",
+      "properties": {
+        "agent": true,
+        "helpers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/HelperSettings"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "pet": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PetSettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "privacy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrivacySettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schemaVersion": {
+          "enum": [
+            1,
+            null
+          ],
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "startup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartupSettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StartupSettings": {
+      "properties": {
+        "launchAtLogin": {
+          "description": "Kept in sync with the StartupTask state.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "launchAtLogin"
+      ],
+      "type": "object"
+    },
+    "UnavailableReason": {
+      "description": "Why a helper cannot run on this PC. Subset of `JobError`, as in the §5.5 example.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "WorkerCall": {
+      "oneOf": [
+        {
+          "properties": {
+            "method": {
+              "const": "hello",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/HelloParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "run",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/RunParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "cancel",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/CancelParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "ping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "capabilities",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "shutdown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorkerCommand": {
+      "description": "Core -> worker line.",
+      "oneOf": [
+        {
+          "properties": {
+            "method": {
+              "const": "hello",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/HelloParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "run",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/RunParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "cancel",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/CancelParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "ping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "capabilities",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "shutdown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "v": {
+          "const": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v"
+      ],
+      "type": "object"
+    },
+    "WorkerErrorResponse": {
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/JobError"
+        },
+        "id": {
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "error"
+      ],
+      "type": "object"
+    },
+    "WorkerEvent": {
+      "oneOf": [
+        {
+          "properties": {
+            "event": {
+              "const": "progress",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ProgressParams"
+            }
+          },
+          "required": [
+            "event",
+            "params"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorkerEventMessage": {
+      "oneOf": [
+        {
+          "properties": {
+            "event": {
+              "const": "progress",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ProgressParams"
+            }
+          },
+          "required": [
+            "event",
+            "params"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "v": {
+          "const": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v"
+      ],
+      "type": "object"
+    },
+    "WorkerMessage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WorkerErrorResponse"
+        },
+        {
+          "$ref": "#/$defs/WorkerResultResponse"
+        },
+        {
+          "$ref": "#/$defs/WorkerEventMessage"
+        }
+      ],
+      "description": "Worker -> core line."
+    },
+    "WorkerProtocol": {
+      "description": "Literal `\"andomi.worker/1\"`.",
+      "enum": [
+        "andomi.worker/1"
+      ],
+      "type": "string"
+    },
+    "WorkerResultResponse": {
+      "description": "`result` is `HelloResult`, `RunResult` or `CapabilitiesResult`, depending on the method\nthat was sent with this `id`.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "result": true,
+        "v": {
+          "const": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "result"
+      ],
+      "type": "object"
+    },
+    "WorkerStatus": {
+      "enum": [
+        "idle",
+        "starting",
+        "ready",
+        "busy",
+        "crashed",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "WorkerStatusEvent": {
+      "description": "Payload of `app://worker`.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/WorkerStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "andomi.job/1 and andomi.worker/1. Generated from crates/andomi-api, do not edit.",
+  "title": "andomi-api"
+}
