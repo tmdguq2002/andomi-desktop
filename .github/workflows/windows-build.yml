@@ -1,0 +1,182 @@
+# BE-04 / BE-05: Windows build, MSIX packaging, signing and runner smoke test (architecture.md §12, S6).
+# Produces, per app:
+#   <artifact>-<ver>      : signed .msix + AndomiTest.cer + install.ps1 + README.txt
+#   <setup>-<ver>         : NSIS dev installer (currentUser, unsigned)
+name: windows-build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  TAURI_CLI_VERSION: 2.13.1
+  MSIX_PUBLISHER: CN=Andomi Test
+
+jobs:
+  build:
+    name: ${{ matrix.app }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: desktop
+            dir: apps/desktop/src-tauri
+            exe: andomi.exe
+            process: andomi
+            identity: AUC.Andomi.LocalTest
+            appId: Andomi
+            displayName: 안도미 (로컬 테스트)
+            msixPrefix: Andomi
+            artifact: Andomi-localtest
+            setup: Andomi-dev-setup
+          - app: spike-s1s2
+            dir: spikes/s1s2/src-tauri
+            exe: andomi-spike-s1s2.exe
+            process: andomi-spike-s1s2
+            identity: AUC.Andomi.SpikeS1S2
+            appId: AndomiSpike
+            displayName: 안도미 스파이크 S1·S2
+            msixPrefix: AndomiSpikeS1S2
+            artifact: Andomi-spike-s1s2-localtest
+            setup: Andomi-spike-s1s2-dev-setup
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.app }}
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Version
+        run: |
+          $base = (Get-Content -Raw "${{ matrix.dir }}/tauri.conf.json" | ConvertFrom-Json).version
+          $p = $base.Split('.')
+          $short = "$($p[0]).$($p[1]).${{ github.run_number }}"
+          "SHORT_VERSION=$short" >> $env:GITHUB_ENV
+          "MSIX_VERSION=$short.0" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force build | Out-Null
+          @{ version = $short } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM build/version.conf.json
+          Write-Host "version $short (msix $short.0)"
+
+      - name: tauri build (exe + NSIS dev installer)
+        working-directory: ${{ matrix.dir }}
+        run: |
+          bunx "@tauri-apps/cli@${{ env.TAURI_CLI_VERSION }}" build --ci --bundles nsis --config "${{ github.workspace }}/build/version.conf.json"
+          if ($LASTEXITCODE) { throw "tauri build failed ($LASTEXITCODE)" }
+
+      - name: Locate Windows SDK tools
+        run: |
+          $root = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $kit = Get-ChildItem $root -Directory | Where-Object { $_.Name -match '^10\.' -and (Test-Path (Join-Path $_.FullName 'x64\makeappx.exe')) } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (-not $kit) { throw "Windows SDK with makeappx.exe not found" }
+          "SDK_BIN=$(Join-Path $kit.FullName 'x64')" >> $env:GITHUB_ENV
+          Write-Host "SDK: $($kit.Name)"
+
+      - name: Stage MSIX layout and pack
+        run: |
+          ./packaging/scripts/stage-layout.ps1 `
+            -Exe "target/release/${{ matrix.exe }}" `
+            -OutDir build/layout `
+            -Version $env:MSIX_VERSION `
+            -IdentityName "${{ matrix.identity }}" `
+            -AppId "${{ matrix.appId }}" `
+            -DisplayName "${{ matrix.displayName }}" `
+            -Publisher $env:MSIX_PUBLISHER
+          New-Item -ItemType Directory -Force build/out | Out-Null
+          $msix = "build/out/${{ matrix.msixPrefix }}_$($env:MSIX_VERSION)_x64_localtest.msix"
+          & "$env:SDK_BIN\makeappx.exe" pack /d build/layout /p $msix /o
+          if ($LASTEXITCODE) { throw "makeappx failed ($LASTEXITCODE)" }
+          "MSIX_PATH=$msix" >> $env:GITHUB_ENV
+
+      - name: Sign with test certificate
+        env:
+          PFX_B64: ${{ secrets.MSIX_TEST_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.MSIX_TEST_PFX_PASSWORD }}
+        run: |
+          if (-not $env:PFX_B64) { throw "Secret MSIX_TEST_PFX_BASE64 is not set" }
+          $pfx = Join-Path $env:RUNNER_TEMP "andomi-test.pfx"
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_B64))
+            $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($pfx, $env:PFX_PASSWORD)
+            if ($cert.Subject -ne $env:MSIX_PUBLISHER) { throw "Certificate subject '$($cert.Subject)' != manifest Publisher '$env:MSIX_PUBLISHER'" }
+            Write-Host "cert subject=$($cert.Subject) thumbprint=$($cert.Thumbprint) notAfter=$($cert.NotAfter.ToString('yyyy-MM-dd'))"
+            & "$env:SDK_BIN\signtool.exe" sign /q /fd SHA256 /f $pfx /p $env:PFX_PASSWORD $env:MSIX_PATH
+            if ($LASTEXITCODE) { throw "signtool failed ($LASTEXITCODE)" }
+            [IO.File]::WriteAllBytes((Join-Path $PWD "build/out/AndomiTest.cer"), $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $pfx
+          }
+
+      - name: Smoke test (trust cert, install, run 10 s, uninstall)
+        run: |
+          Import-Certificate -FilePath build/out/AndomiTest.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          Add-AppxPackage -Path $env:MSIX_PATH
+          $pkg = Get-AppxPackage -Name "${{ matrix.identity }}"
+          if (-not $pkg) { throw "package not installed" }
+          Write-Host "installed $($pkg.PackageFullName) at $($pkg.InstallLocation)"
+          Start-Process "shell:AppsFolder\$($pkg.PackageFamilyName)!${{ matrix.appId }}"
+          Start-Sleep -Seconds 10
+          $proc = Get-Process -Name "${{ matrix.process }}" -ErrorAction SilentlyContinue
+          if (-not $proc) { throw "${{ matrix.process }} is not running 10 s after launch" }
+          Write-Host "alive after 10 s: pid=$($proc.Id) ws=$([math]::Round($proc.WorkingSet64/1MB))MB path=$($proc.Path)"
+          $log = Join-Path ([Environment]::GetFolderPath('MyDocuments')) "AndomiSpike\spike-log.txt"
+          if (Test-Path $log) { Write-Host "--- spike log ---"; Get-Content $log | Select-Object -First 40 }
+          $proc | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          Remove-AppxPackage -Package $pkg.PackageFullName
+          if (Get-AppxPackage -Name "${{ matrix.identity }}") { throw "package still installed after removal" }
+          Write-Host "removed"
+
+      - name: Collect artifacts
+        run: |
+          $a = "build/artifact"
+          New-Item -ItemType Directory -Force $a | Out-Null
+          Copy-Item $env:MSIX_PATH, build/out/AndomiTest.cer, packaging/scripts/install.ps1 $a
+          $readme = @(
+            "${{ matrix.displayName }} $env:SHORT_VERSION (commit ${{ github.sha }})",
+            "",
+            "1. 이 폴더에서 install.ps1 을 오른쪽 클릭 > 'PowerShell에서 실행'",
+            "   - 처음 한 번 테스트 인증서 등록 때 관리자 확인(UAC) 창이 뜹니다.",
+            "   - 수동으로 하려면 docs/test-checklist.md 1-A, 1-B를 따르세요.",
+            "2. 시작 메뉴에서 '${{ matrix.displayName }}' 실행",
+            "3. 제거: install.ps1 -Uninstall 또는 설정 > 앱 > 설치된 앱",
+            "",
+            "체크리스트: https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/test-checklist.md"
+          )
+          Set-Content -Encoding utf8 -Path "$a/README.txt" -Value $readme
+          $nsis = Get-ChildItem target/release/bundle/nsis -Filter *-setup.exe | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS installer not found" }
+          New-Item -ItemType Directory -Force build/setup | Out-Null
+          Copy-Item $nsis.FullName "build/setup/${{ matrix.setup }}.exe"
+          Get-ChildItem $a, build/setup | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-${{ env.SHORT_VERSION }}
+          path: build/artifact/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.setup }}-${{ env.SHORT_VERSION }}
+          path: build/setup/*
+          if-no-files-found: error
+          retention-days: 30
