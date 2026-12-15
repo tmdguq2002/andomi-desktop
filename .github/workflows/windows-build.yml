@@ -140,6 +140,8 @@ jobs:
             "",
             "시험이 끝나면",
             "1. uninstall.cmd 를 더블클릭하면 앱을 지우고 테스트 인증서도 지울지 묻습니다.",
+            "   - '게시자를 확인할 수 없습니다' 같은 보안 경고가 뜨면, 직접 내려받은 이 zip의 파일인지 확인하고 [실행]을 누릅니다.",
+            "     파란 'Windows의 PC 보호' 창이면 [추가 정보] > [실행]입니다. 회사 정책으로 막히면 설정 > 앱에서 제거하고 아래 2번을 따르세요.",
             "   - 다른 안도미 테스트 앱이 남아 있으면 경고가 나옵니다. 인증서 삭제에는 관리자 확인이 필요합니다.",
             "   - 설정 > 앱에서 앱만 지우면 테스트 인증서는 PC에 남습니다.",
             "2. 인증서를 직접 지우려면: 시작 > 'certlm.msc' 를 관리자로 실행 >",
@@ -182,15 +184,41 @@ jobs:
           $log = Join-Path ([Environment]::GetFolderPath('MyDocuments')) "AndomiSpike\spike-log.txt"
           if (Test-Path $log) { Get-Content $log | Select-Object -First 200 }
 
+      # A broken download must leave the window open with a reason: the message is shown and
+      # Enter is asked for (here it comes from stdin).
+      - name: Smoke test (uninstall error is shown)
+        run: |
+          New-Item -ItemType Directory -Force build/broken | Out-Null
+          Copy-Item build/artifact/* build/broken
+          Get-ChildItem build/broken -Filter *.msix | Set-Content -Value "not a package"
+          $out = "" | cmd.exe /d /c "build\broken\uninstall.cmd" 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 10 -or $out -notmatch "Enter") { throw "uninstall.cmd closed without showing the error ($LASTEXITCODE)" }
+          $global:LASTEXITCODE = 0
+
+      # The app is still running here, as it may be on the tester's PC.
       - name: Smoke test (uninstall app and certificate)
         run: |
-          Stop-Process -Name "${{ matrix.process }}" -Force
-          Start-Sleep -Seconds 2
+          if (-not (Get-Process -Name "${{ matrix.process }}" -ErrorAction SilentlyContinue)) { throw "app is not running" }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File build/artifact/install.ps1 -Uninstall -RemoveCertificate -Yes
           if ($LASTEXITCODE) { throw "install.ps1 -Uninstall failed ($LASTEXITCODE)" }
           if (Get-AppxPackage -Name "${{ matrix.identity }}") { throw "package still installed" }
           if (Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Subject -eq $env:MSIX_PUBLISHER) { throw "test certificate still trusted" }
+          if (Get-Process -Name "${{ matrix.process }}" -ErrorAction SilentlyContinue) { throw "app still running after removal" }
           Write-Host "removed app and certificate"
+
+      - name: Smoke test (NSIS dev installer)
+        run: |
+          $keys = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*"
+          $mine = { Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "Andomi*" } }
+          Start-Process "build/setup/${{ matrix.setup }}.exe" -ArgumentList "/S" -Wait
+          $app = & $mine
+          if (-not $app) { throw "dev installer did not register an app" }
+          Write-Host "installed as '$($app.DisplayName)' in $($app.InstallLocation)"
+          Start-Process $app.UninstallString.Trim('"') -ArgumentList "/S" -Wait
+          Start-Sleep -Seconds 5
+          if (& $mine) { throw "dev installer left the app registered" }
+          Write-Host "dev setup removed"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && matrix.app == 'spike-s1s2'

@@ -335,6 +335,21 @@ impl Press {
     }
 }
 
+/// How long to wait before looking at the mouse again.
+///
+/// `engaged`: cursor over the window, menu open or a button held. `idle_for`: time since the
+/// last mouse or keyboard input. A drag needs input first, so a PC nobody touches stays at
+/// 4 Hz, while a new drag is noticed within 50 ms.
+pub fn poll_interval(engaged: bool, idle_for: Duration) -> Duration {
+    Duration::from_millis(if engaged {
+        33 // ~30 Hz (architecture.md §4.3)
+    } else if idle_for < Duration::from_secs(2) {
+        50
+    } else {
+        250
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,5 +592,13 @@ mod tests {
         // Pressed through our transparent area: the window below keeps its mouse-up.
         let p = Press::new(inside, &window);
         assert!(!p.is_foreign_drag(Point { x: 102, y: 101 }));
+    }
+
+    #[test]
+    fn polling_slows_down_when_nobody_uses_the_pc() {
+        let ms = Duration::from_millis;
+        assert_eq!(poll_interval(true, ms(60_000)), ms(33));
+        assert_eq!(poll_interval(false, ms(100)), ms(50));
+        assert_eq!(poll_interval(false, ms(2_000)), ms(250));
     }
 }

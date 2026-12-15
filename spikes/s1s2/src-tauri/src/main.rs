@@ -35,8 +35,8 @@ use logic::{Drag, DragInput, LRect, Placement, Point, Press, Rect, Screen};
 const POSE: &str = "turn-front";
 const SPRITES_JSON: &str = include_str!("../../../../apps/desktop/src/assets/sprites/sprites.json");
 
-const POLL_NEAR: Duration = Duration::from_millis(33); // ~30 Hz (§4.3)
-const POLL_FAR: Duration = Duration::from_millis(250); // 4 Hz outside the window
+/// Wait after failing to read the cursor (lock screen, UAC prompt).
+const RETRY: Duration = Duration::from_millis(250);
 const HOVER_OPEN: Duration = Duration::from_millis(300);
 const LEAVE_CLOSE: Duration = Duration::from_millis(1200);
 const SETTLE: Duration = Duration::from_millis(300);
@@ -67,8 +67,9 @@ struct Spike {
 mod native {
     use super::*;
     use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
+        GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
@@ -92,6 +93,22 @@ mod native {
 
     pub fn escape_down() -> bool {
         down(VK_ESCAPE)
+    }
+
+    /// Time since the last mouse or keyboard input of this user.
+    pub fn idle_for() -> Duration {
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: `info` is valid and carries its size.
+        let ok = unsafe { GetLastInputInfo(&mut info) };
+        if ok == 0 {
+            return Duration::ZERO;
+        }
+        // Both are 32-bit tick counts that wrap together.
+        let now = unsafe { GetTickCount() };
+        Duration::from_millis(now.wrapping_sub(info.dwTime) as u64)
     }
 
     /// Where the window really is now; queued Moved events may be out of date.
@@ -134,6 +151,9 @@ mod native {
     }
     pub fn escape_down() -> bool {
         false
+    }
+    pub fn idle_for() -> Duration {
+        Duration::ZERO
     }
     pub fn window_rect(win: &WebviewWindow) -> Option<Rect> {
         let (p, s) = (win.outer_position().ok()?, win.inner_size().ok()?);
@@ -271,7 +291,7 @@ fn poll_loop(app: AppHandle, spike: Arc<Spike>) {
     let mut last_status = Instant::now();
     loop {
         let Some(cursor) = native::cursor(&app) else {
-            std::thread::sleep(POLL_FAR);
+            std::thread::sleep(RETRY);
             continue;
         };
         let now = Instant::now();
@@ -362,11 +382,10 @@ fn poll_loop(app: AppHandle, spike: Arc<Spike>) {
 
         save_anchor_if_idle(&spike);
 
-        std::thread::sleep(if inside || open || press.is_some() {
-            POLL_NEAR
-        } else {
-            POLL_FAR
-        });
+        std::thread::sleep(logic::poll_interval(
+            inside || open || press.is_some(),
+            native::idle_for(),
+        ));
     }
 }
 

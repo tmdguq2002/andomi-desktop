@@ -26,7 +26,10 @@ function Finish([int] $code) {
   if (-not $Yes) { Read-Host "Enter를 누르면 닫힙니다" | Out-Null }
   exit $code
 }
-function Fail([string] $message) { Write-Host $message -ForegroundColor Red; Finish 1 }
+# 10 tells uninstall.cmd that the message has been shown and confirmed.
+function Fail([string] $message) { Write-Host $message -ForegroundColor Red; Finish 10 }
+# Anything unexpected: show the reason and keep the window open.
+trap { Fail "오류가 나서 멈췄습니다: $($_.Exception.Message)`n이 창을 캡처해서 담당자에게 보내 주세요." }
 function Confirm-Yes([string] $question) { (Read-Host "$question (y/N)") -match '^\s*[yY]' }
 function Test-Trusted([string] $thumbprint) { Test-Path (Join-Path $store $thumbprint) }
 
