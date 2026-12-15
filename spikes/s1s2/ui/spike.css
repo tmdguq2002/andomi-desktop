@@ -6,25 +6,27 @@ html, body {
 }
 #root { position: relative; width: 100%; height: 100%; }
 
-/* Sprite sits bottom-centre in both layouts, so the core can keep it fixed on screen. */
+/* The core decides where the sprite and the menu sit inside the window (logic.rs). */
 #pet {
-  position: absolute; bottom: 0; left: 50%;
-  width: 91px; height: 129px; margin-left: -45.5px;
+  position: absolute; left: 0; top: 0;
+  width: 91px; height: 129px;
   cursor: grab;
 }
+/* Sizes and offsets below are duplicated in logic.rs; the page reports its real layout. */
+#menu { position: absolute; width: 480px; height: 200px; display: none; z-index: 1; }
+#root.expanded #menu { display: block; }
 
-#panel, #cards { display: none; }
-#root.expanded #panel, #root.expanded #cards { display: block; }
+/* Visible while a file is being dragged: drops anywhere in here stay in this window. */
+#root.session { background: rgba(255, 255, 255, .35); border-radius: 12px; }
 
 #panel {
-  position: absolute; left: 8px; right: 8px; top: 4px; height: 62px;
+  position: absolute; left: 8px; top: 4px; width: 464px; height: 62px;
   box-sizing: border-box; padding: 4px 8px;
   border-radius: 8px; background: rgba(255, 255, 255, .93);
   box-shadow: 0 1px 3px rgba(0, 0, 0, .3);
   font-size: 11px; line-height: 13.5px; color: #222; white-space: nowrap; overflow: hidden;
 }
-#cards { position: absolute; left: 0; right: 0; top: 72px; height: 128px; }
-#root.expanded #cards { display: flex; justify-content: center; gap: 8px; }
+#cards { position: absolute; left: 8px; top: 72px; display: flex; gap: 8px; }
 .card {
   width: 110px; height: 124px; box-sizing: border-box;
   display: flex; flex-direction: column; align-items: center; justify-content: flex-end;

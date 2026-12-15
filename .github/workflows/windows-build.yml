@@ -1,6 +1,6 @@
 # BE-04 / BE-05: Windows build, MSIX packaging, signing and runner smoke test (architecture.md §12, S6).
 # Produces, per app:
-#   <artifact>-<ver>      : signed .msix + AndomiTest.cer + install.ps1 + README.txt
+#   <artifact>-<ver>      : signed .msix + AndomiTest.cer + install.ps1 + uninstall.cmd + README.txt
 #   <setup>-<ver>         : NSIS dev installer (currentUser, unsigned)
 name: windows-build
 
@@ -53,15 +53,15 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-15
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.app }}
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       - name: Version
         run: |
@@ -124,57 +124,90 @@ jobs:
             Remove-Item -Force -ErrorAction SilentlyContinue $pfx
           }
 
-      - name: Smoke test (trust cert, install, run 10 s, uninstall)
-        run: |
-          Import-Certificate -FilePath build/out/AndomiTest.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
-          Add-AppxPackage -Path $env:MSIX_PATH
-          $pkg = Get-AppxPackage -Name "${{ matrix.identity }}"
-          if (-not $pkg) { throw "package not installed" }
-          Write-Host "installed $($pkg.PackageFullName) at $($pkg.InstallLocation)"
-          Start-Process "shell:AppsFolder\$($pkg.PackageFamilyName)!${{ matrix.appId }}"
-          Start-Sleep -Seconds 10
-          $proc = Get-Process -Name "${{ matrix.process }}" -ErrorAction SilentlyContinue
-          if (-not $proc) { throw "${{ matrix.process }} is not running 10 s after launch" }
-          Write-Host "alive after 10 s: pid=$($proc.Id) ws=$([math]::Round($proc.WorkingSet64/1MB))MB path=$($proc.Path)"
-          $log = Join-Path ([Environment]::GetFolderPath('MyDocuments')) "AndomiSpike\spike-log.txt"
-          if (Test-Path $log) { Write-Host "--- spike log ---"; Get-Content $log | Select-Object -First 40 }
-          $proc | Stop-Process -Force
-          Start-Sleep -Seconds 2
-          Remove-AppxPackage -Package $pkg.PackageFullName
-          if (Get-AppxPackage -Name "${{ matrix.identity }}") { throw "package still installed after removal" }
-          Write-Host "removed"
-
-      - name: Collect artifacts
+      - name: Collect artifact files
         run: |
           $a = "build/artifact"
           New-Item -ItemType Directory -Force $a | Out-Null
-          Copy-Item $env:MSIX_PATH, build/out/AndomiTest.cer, packaging/scripts/install.ps1 $a
+          Copy-Item $env:MSIX_PATH, build/out/AndomiTest.cer, packaging/scripts/install.ps1, packaging/scripts/uninstall.cmd $a
           $readme = @(
             "${{ matrix.displayName }} $env:SHORT_VERSION (commit ${{ github.sha }})",
             "",
-            "1. 이 폴더에서 install.ps1 을 오른쪽 클릭 > 'PowerShell에서 실행'",
-            "   - 처음 한 번 테스트 인증서 등록 때 관리자 확인(UAC) 창이 뜹니다.",
-            "   - 수동으로 하려면 docs/test-checklist.md 1-A, 1-B를 따르세요.",
-            "2. 시작 메뉴에서 '${{ matrix.displayName }}' 실행",
-            "3. 제거: install.ps1 -Uninstall 또는 설정 > 앱 > 설치된 앱",
+            "설치",
+            "1. zip의 압축을 모두 풉니다.",
+            "2. install.ps1 을 오른쪽 클릭 > 'PowerShell에서 실행'",
+            "   - 처음 한 번 테스트 인증서를 등록할 때 관리자 확인(UAC) 창이 뜹니다.",
+            "3. 시작 메뉴에서 '${{ matrix.displayName }}' 실행",
+            "",
+            "시험이 끝나면",
+            "1. uninstall.cmd 를 더블클릭하면 앱을 지우고 테스트 인증서도 지울지 묻습니다.",
+            "   - 다른 안도미 테스트 앱이 남아 있으면 경고가 나옵니다. 인증서 삭제에는 관리자 확인이 필요합니다.",
+            "   - 설정 > 앱에서 앱만 지우면 테스트 인증서는 PC에 남습니다.",
+            "2. 인증서를 직접 지우려면: 시작 > 'certlm.msc' 를 관리자로 실행 >",
+            "   신뢰할 수 있는 사람 > 인증서 > 'Andomi Test' 오른쪽 클릭 > 삭제",
+            "3. 기록을 회신한 뒤 문서\AndomiSpike 폴더를 지웁니다(스파이크만 해당).",
+            "",
+            "spike-log.txt 는 공개 GitHub 이슈에 올리지 말고 담당자에게 직접 보내 주세요.",
             "",
             "체크리스트: https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/test-checklist.md"
           )
-          Set-Content -Encoding utf8 -Path "$a/README.txt" -Value $readme
+          Set-Content -Encoding utf8BOM -Path "$a/README.txt" -Value $readme
           $nsis = Get-ChildItem target/release/bundle/nsis -Filter *-setup.exe | Select-Object -First 1
           if (-not $nsis) { throw "NSIS installer not found" }
           New-Item -ItemType Directory -Force build/setup | Out-Null
           Copy-Item $nsis.FullName "build/setup/${{ matrix.setup }}.exe"
           Get-ChildItem $a, build/setup | Format-Table Name, Length
 
-      - uses: actions/upload-artifact@v4
+      # Uses the delivered install.ps1 under Windows PowerShell 5.1, as the tester does.
+      - name: Smoke test (install.ps1, run 10 s)
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File build/artifact/install.ps1 -Yes
+          if ($LASTEXITCODE) { throw "install.ps1 failed ($LASTEXITCODE)" }
+          $pkg = Get-AppxPackage -Name "${{ matrix.identity }}"
+          if (-not $pkg) { throw "package not installed" }
+          Write-Host "installed $($pkg.PackageFullName)"
+          Start-Process "shell:AppsFolder\$($pkg.PackageFamilyName)!${{ matrix.appId }}"
+          Start-Sleep -Seconds 10
+          $proc = Get-Process -Name "${{ matrix.process }}" -ErrorAction SilentlyContinue
+          if (-not $proc) { throw "${{ matrix.process }} is not running 10 s after launch" }
+          Write-Host "alive after 10 s: pid=$($proc.Id) ws=$([math]::Round($proc.WorkingSet64/1MB))MB"
+
+      - name: UI smoke test (hover, file drag, click-through, move)
+        if: matrix.app == 'spike-s1s2'
+        shell: powershell
+        run: ./spikes/s1s2/ui-smoke.ps1 -OutDir build/ui-smoke
+
+      - name: Spike log
+        if: always() && matrix.app == 'spike-s1s2'
+        run: |
+          $log = Join-Path ([Environment]::GetFolderPath('MyDocuments')) "AndomiSpike\spike-log.txt"
+          if (Test-Path $log) { Get-Content $log | Select-Object -First 200 }
+
+      - name: Smoke test (uninstall app and certificate)
+        run: |
+          Stop-Process -Name "${{ matrix.process }}" -Force
+          Start-Sleep -Seconds 2
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File build/artifact/install.ps1 -Uninstall -RemoveCertificate -Yes
+          if ($LASTEXITCODE) { throw "install.ps1 -Uninstall failed ($LASTEXITCODE)" }
+          if (Get-AppxPackage -Name "${{ matrix.identity }}") { throw "package still installed" }
+          if (Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Subject -eq $env:MSIX_PUBLISHER) { throw "test certificate still trusted" }
+          Write-Host "removed app and certificate"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && matrix.app == 'spike-s1s2'
+        with:
+          name: ci-ui-smoke-screenshots-${{ env.SHORT_VERSION }}
+          path: build/ui-smoke/*
+          if-no-files-found: warn
+          retention-days: 7
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.artifact }}-${{ env.SHORT_VERSION }}
           path: build/artifact/*
           if-no-files-found: error
           retention-days: 30
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.setup }}-${{ env.SHORT_VERSION }}
           path: build/setup/*
