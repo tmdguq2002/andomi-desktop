@@ -1,0 +1,127 @@
+# Andomi character pose definitions (architecture.md §6.2).
+# Consumed by tools/asset-pipeline (build-only, PyMuPDF/AGPL; never shipped in the app).
+#
+# Coordinates are PDF points, top-left origin (PyMuPDF page space), page 595.276 x 841.89 pt.
+#
+# Per-pose fields
+#   id                 sprite id (file names: <id>@<scale>x.png)
+#   layers             OCG layers switched ON for the render; every other layer is OFF
+#   clip.bbox          [x0,y0,x1,y1] pt; keeps the connected components whose bbox centre lies inside
+#   clip.auto          {region: [x0,y0,x1,y1], component: N}: N-th component (0-based, left to right)
+#                      among the "large" components (>= minComponentArea) whose centre lies in region
+#   excludeComponents  [{at: [x,y]}]: drop the component nearest to that pt location (e.g. ground shadow)
+#   targetHeight       logical px height of the trimmed content at 1x (padding not included)
+#   matchScale         alternative to targetHeight: reuse the pt->px scale of another pose, so the
+#                      character keeps the same on-screen size when poses are swapped
+#   anchor             "auto" = centre of the bottom-most alpha row (feet / shadow), or [x,y] in pt
+#   flip               also emit a horizontally mirrored derivative "<id>-flipR"
+#   style              shaded | flat (informational, §6.4)
+#   use                informational: intended usage (§6.3)
+
+version: 1
+source: assets/source/andomi_original.ai
+sourceSha256: b85a6ef4293d6d65a04bd6996b3ac940bc9cd85cc8763d49825e238473b6e9e4
+page: 0
+
+render:
+  analysisZoom: 4          # full-page analysis render (288 dpi) for component detection
+  componentMergePx: 2      # dilation (analysis px) used to merge anti-aliased parts into one component
+  minComponentArea: 5000   # analysis px; smaller components are props/confetti for clip.auto purposes
+  scales: [1, 1.5, 2, 3]   # Windows 100/150/200/300 %
+  padding: 4               # logical px of transparent padding after trim (scaled per output scale)
+
+hitMask:
+  alphaThreshold: 32       # alpha > threshold counts as opaque
+  downsample: 2            # 1x sprite -> 1/2 resolution bitmask
+
+poses:
+  - id: main-run
+    layers: [MAIN]
+    clip: {bbox: [156, 27, 418, 329]}
+    targetHeight: 160
+    anchor: auto
+    style: shaded
+    use: pet idle (default)
+
+  - id: main-run-noshadow
+    layers: [MAIN]
+    clip: {bbox: [156, 27, 418, 329]}
+    excludeComponents:
+      - {at: [287, 312]}   # soft ground shadow under main-run, replaceable by CSS
+    matchScale: main-run
+    anchor: auto
+    style: shaded
+    use: pet idle with CSS shadow
+
+  - id: info-bust
+    layers: [INFO]
+    clip: {bbox: [60, 348, 211, 545]}
+    targetHeight: 96
+    anchor: auto
+    style: flat
+    use: icon / card crop only (bottom is cut off in the source)
+
+  - id: turn-front
+    layers: [INFO]
+    clip: {auto: {region: [228, 433, 515, 535], component: 0}}
+    targetHeight: 120
+    anchor: auto
+    style: flat
+    use: front view, app icon source (DS-A2)
+
+  - id: turn-left
+    layers: [INFO]
+    clip: {auto: {region: [228, 433, 515, 535], component: 1}}
+    matchScale: turn-front
+    anchor: auto
+    flip: true
+    style: flat
+    use: walking (flipR = walking to the right)
+
+  - id: turn-back34
+    layers: [INFO]
+    clip: {auto: {region: [228, 433, 515, 535], component: 2}}
+    matchScale: turn-front
+    anchor: auto
+    style: flat
+    use: exit
+
+  - id: turn-back
+    layers: [INFO]
+    clip: {auto: {region: [228, 433, 515, 535], component: 3}}
+    matchScale: turn-front
+    anchor: auto
+    style: flat
+    use: exit / face blur helper
+
+  - id: app-soccer
+    layers: [APP]
+    clip: {bbox: [440, 566, 531, 693]}
+    targetHeight: 120
+    anchor: auto
+    style: flat
+    use: PDF merge helper
+
+  - id: app-celebrate
+    layers: [APP]
+    clip: {bbox: [57, 553, 181, 693]}
+    matchScale: app-soccer
+    anchor: auto
+    style: flat
+    use: done (all helpers), confetti included
+
+  - id: app-helmet
+    layers: [APP]
+    clip: {bbox: [192, 569, 286, 693]}
+    matchScale: app-soccer
+    anchor: auto
+    style: flat
+    use: PDF split helper
+
+  - id: app-goggles
+    layers: [APP]
+    clip: {bbox: [306, 582, 437, 693]}
+    matchScale: app-soccer
+    anchor: auto
+    style: flat
+    use: background removal helper, splash included

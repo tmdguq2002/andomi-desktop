@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/andomi-api",
+    "crates/andomi-processors",
+    "crates/andomi-worker",
+    "apps/desktop/src-tauri",
+    "spikes/s1s2/src-tauri",
+]
+# Tauri crates need webkit2gtk on Linux. `cargo test` without flags builds only
+# the pure crates; CI installs the system packages and runs `--workspace`.
+default-members = [
+    "crates/andomi-api",
+    "crates/andomi-processors",
+    "crates/andomi-worker",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+andomi-api = { path = "crates/andomi-api" }
+andomi-processors = { path = "crates/andomi-processors" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = "2.13"
+tauri-build = "2.8"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"

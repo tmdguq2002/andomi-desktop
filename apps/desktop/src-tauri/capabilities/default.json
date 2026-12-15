@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Minimal permissions for the pet window (architecture.md §3.1: no fs/shell plugins).",
+  "windows": ["pet"],
+  "permissions": ["core:default"]
+}

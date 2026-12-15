@@ -1,0 +1,582 @@
+{
+  "schemaVersion": 1,
+  "task": "DS-01 / DS-01b",
+  "generated": "2026-12-15",
+  "policy": "Weights are not committed (gitignore). License files are committed. Excluded by policy and NOT downloaded: RMBG-1.4, RMBG-2.0 (bria-rmbg), InsightFace SCRFD/RetinaFace, Ultralytics YOLO family.",
+  "verify": "cd tools/model-prep && uv run python -I models_lock.py verify",
+  "models": [
+    {
+      "id": "isnet-general-use",
+      "task": "bg-remove",
+      "status": "candidate",
+      "path": "models/bg/isnet-general-use.onnx",
+      "sha256": "60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a",
+      "size": 178648008,
+      "format": "onnx",
+      "opset": 13,
+      "producer": "pytorch 1.13.1",
+      "input": {
+        "name": "input_image",
+        "dtype": "float32",
+        "shape": [
+          1,
+          3,
+          1024,
+          1024
+        ],
+        "layout": "NCHW"
+      },
+      "outputs": {
+        "primary": "output_image [1,1,1024,1024]",
+        "count": 12
+      },
+      "preprocessHint": "rembg: resize 1024x1024, mean (0.5,0.5,0.5), std (1,1,1) (DS-03 to confirm)",
+      "source": {
+        "type": "download",
+        "url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx",
+        "publisher": "danielgatis/rembg (third-party ONNX export; original author publishes only .pth)",
+        "repo": "https://github.com/danielgatis/rembg",
+        "tag": "v0.0.0",
+        "tagCommit": "7fb6683169d588f653281d53c3c258838194c950",
+        "note": "GitHub release asset (mutable by repo owner); integrity pinned by sha256 here. Cross-checked against md5 pin in rembg/sessions at commit 525eb5431c6a893f951e9b22c2642ca5dd579e47.",
+        "md5": "fc16ebd8b0c10d971d3513d564d01e29",
+        "upstream": {
+          "repo": "https://github.com/xuebinqin/DIS",
+          "commit": "b6764e20381f6f42a70f83fa3324181529ed1403",
+          "artifact": "isnet-general-use.pth (Google Drive, not fetched)"
+        }
+      },
+      "license": {
+        "weights": "Apache-2.0",
+        "weightsBasis": "xuebinqin/DIS LICENSE.md (repo-wide; README: 'Our code and evaluation metric use Apache License 2.0')",
+        "onnxExportDistributor": "MIT (rembg repo license; covers rembg code, README states model weights carry their own licenses)",
+        "commercialUse": "allowed by Apache-2.0 for weights/code; see trainingData risk",
+        "files": [
+          "models/licenses/isnet-general-use/LICENSE.md-xuebinqin-DIS",
+          "models/licenses/rembg/LICENSE.txt-danielgatis-rembg"
+        ]
+      },
+      "trainingData": {
+        "declared": "not disclosed for isnet-general-use (README: 'optimized model for general use', NOT DIS V2.0)",
+        "known": "IS-Net paper model trained on DIS5K (DIS-TR)",
+        "risk": "DIS5K Terms of Use: non-commercial research/education only; commercial use prohibited without permission (see models/licenses/isnet-general-use/DIS5K-Dataset-Terms-of-Use.pdf). Terms address the dataset, not trained weights explicitly."
+      }
+    },
+    {
+      "id": "birefnet-lite-general",
+      "task": "bg-remove",
+      "status": "candidate",
+      "path": "models/bg/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx",
+      "sha256": "5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333",
+      "size": 224005088,
+      "format": "onnx",
+      "opset": 17,
+      "producer": "pytorch 2.0.1",
+      "input": {
+        "name": "input_image",
+        "dtype": "float32",
+        "shape": [
+          1,
+          3,
+          1024,
+          1024
+        ],
+        "layout": "NCHW"
+      },
+      "outputs": {
+        "primary": "output_image [1,1,1024,1024] (logits; apply sigmoid - DS-03 to confirm)",
+        "count": 1
+      },
+      "source": {
+        "type": "download",
+        "url": "https://github.com/ZhengPeng7/BiRefNet/releases/download/v1/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx",
+        "publisher": "ZhengPeng7/BiRefNet (original author, GitHub release)",
+        "repo": "https://github.com/ZhengPeng7/BiRefNet",
+        "tag": "v1",
+        "tagCommit": "a0cf9925880620000aa2d1948d61bf659ddfdfaa",
+        "note": "GitHub release asset (mutable); sha256 pinned. Byte-identical to rembg mirror (md5 4fab47adc4ff364be1713e97b7e66334 = rembg pin). Equivalent HF repo: ZhengPeng7/BiRefNet_lite@aa62cd87eafb9cc43056d08ef3615a14628b831d (safetensors, MIT)."
+      },
+      "license": {
+        "weights": "MIT",
+        "code": "MIT",
+        "weightsBasis": "BiRefNet LICENSE at tag v1; HF model card ZhengPeng7/BiRefNet_lite license: mit",
+        "commercialUse": "allowed by MIT; see trainingData risk",
+        "files": [
+          "models/licenses/birefnet-lite/LICENSE-ZhengPeng7-BiRefNet-tag-v1",
+          "models/licenses/birefnet-lite/README-HF-ZhengPeng7-BiRefNet_lite.md"
+        ]
+      },
+      "trainingData": {
+        "declared": "README model zoo (general use, swin_v1_tiny): DIS5K-TR, DIS-TEs, DUTS-TR_TE, HRSOD-TR_TE, UHRSD-TR_TE, HRS10K-TR_TE, TR-P3M-10k, TE-P3M-500-NP, TE-P3M-500-P, TR-humans",
+        "risk": "Includes DIS5K (non-commercial terms). DUTS: 'All rights reserved' annotation copyright, no license stated. HRSOD/UHRSD/HRS10K: license not checked (unverified). P3M-10k: MIT per release agreement, images 'collected from websites with free use licenses'; P3M-500-NP are celebrity photos without face obfuscation. TR-humans (schirrmacher/humans): Apache-2.0, synthetic (Stable Diffusion/LayerDiffuse/IC-Light)."
+      }
+    },
+    {
+      "id": "u2netp",
+      "task": "bg-remove",
+      "status": "candidate",
+      "path": "models/bg/u2netp.onnx",
+      "sha256": "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8",
+      "size": 4574861,
+      "format": "onnx",
+      "opset": 11,
+      "producer": "pytorch 1.9",
+      "input": {
+        "name": "input.1",
+        "dtype": "float32",
+        "shape": [
+          1,
+          3,
+          320,
+          320
+        ],
+        "layout": "NCHW"
+      },
+      "outputs": {
+        "primary": "1959 [1,1,320,320] (d0, first output)",
+        "count": 7
+      },
+      "preprocessHint": "rembg: resize 320x320, ImageNet mean/std",
+      "source": {
+        "type": "download",
+        "url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx",
+        "publisher": "danielgatis/rembg (third-party ONNX export; rembg is acknowledged in U-2-Net README by the original author)",
+        "repo": "https://github.com/danielgatis/rembg",
+        "tag": "v0.0.0",
+        "tagCommit": "7fb6683169d588f653281d53c3c258838194c950",
+        "note": "GitHub release asset (mutable by repo owner); integrity pinned by sha256 here. Cross-checked against md5 pin in rembg/sessions at commit 525eb5431c6a893f951e9b22c2642ca5dd579e47.",
+        "md5": "8e83ca70e441ab06c318d82300c84806",
+        "upstream": {
+          "repo": "https://github.com/xuebinqin/U-2-Net",
+          "commit": "ac7e1c817ecab7c7dff5ce6b1abba61cd213ff29",
+          "artifact": "u2netp.pth (Google Drive, not fetched)"
+        }
+      },
+      "license": {
+        "weights": "Apache-2.0",
+        "weightsBasis": "xuebinqin/U-2-Net LICENSE (repo-wide)",
+        "onnxExportDistributor": "MIT (rembg)",
+        "commercialUse": "allowed by Apache-2.0; see trainingData risk",
+        "files": [
+          "models/licenses/u2netp/LICENSE-xuebinqin-U-2-Net",
+          "models/licenses/rembg/LICENSE.txt-danielgatis-rembg"
+        ]
+      },
+      "trainingData": {
+        "declared": "DUTS-TR (U-2-Net paper/README)",
+        "risk": "DUTS homepage: annotation copyright 'All rights reserved by the original authors'; no license/commercial terms stated (unverified)."
+      }
+    },
+    {
+      "id": "yunet-2023mar",
+      "task": "face-detect",
+      "status": "candidate-1st",
+      "path": "models/face/face_detection_yunet_2023mar.onnx",
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+      "size": 232589,
+      "format": "onnx",
+      "opset": 11,
+      "producer": "pytorch 1.7",
+      "input": {
+        "name": "input",
+        "dtype": "float32",
+        "shape": [
+          1,
+          3,
+          640,
+          640
+        ],
+        "layout": "NCHW",
+        "note": "fixed shape; OpenCV FaceDetectorYN resizes. For ORT use letterbox/resize to 640 or use yunet-2026may"
+      },
+      "outputs": {
+        "primary": "cls_8/16/32, obj_*, bbox_*, kps_*",
+        "count": 12
+      },
+      "source": {
+        "type": "download",
+        "url": "https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+        "publisher": "opencv/opencv_zoo (official OpenCV model zoo, Git LFS)",
+        "repo": "https://github.com/opencv/opencv_zoo",
+        "commit": "48b10fa505aeb51fbd127fc60a5c660040e823b7",
+        "note": "sha256/size equal the Git LFS pointer oid at this commit (file last changed in f12e12798e8314f7c074a6656816c048dcc95b7a, 2023-06-06). Upstream: ShiqiYu/libfacedetection.train@a61a428929148171b488f024b5d6774f93cdbc13 tasks/task1/onnx/yunet.onnx"
+      },
+      "license": {
+        "weights": "MIT",
+        "code": "MIT (models/face_detection_yunet/LICENSE: 'All files in this directory are licensed under MIT License'); opencv_zoo repo root: Apache-2.0",
+        "weightsBasis": "opencv_zoo models/face_detection_yunet/LICENSE (MIT, Copyright (c) 2020 Shiqi Yu) + README License section; upstream libfacedetection.train LICENSE at a61a428 is also MIT (README badge there says BSD; current HEAD is BSD-3-Clause)",
+        "commercialUse": "allowed by MIT; see trainingData risk",
+        "files": [
+          "models/licenses/yunet/LICENSE-opencv_zoo-face_detection_yunet",
+          "models/licenses/yunet/README-opencv_zoo-face_detection_yunet.md",
+          "models/licenses/yunet/LICENSE-opencv_zoo-root",
+          "models/licenses/yunet/LICENSE-libfacedetection.train-a61a428"
+        ]
+      },
+      "trainingData": {
+        "declared": "WIDER FACE",
+        "risk": "WIDER FACE homepage states 'License: Creative Common License (cc by-nc-nd)' (snapshot models/licenses/_datasets/widerface-homepage.html)."
+      }
+    },
+    {
+      "id": "yunet-2026may",
+      "task": "face-detect",
+      "status": "alternate (dynamic input of yunet-2023mar)",
+      "path": "models/face/face_detection_yunet_2026may.onnx",
+      "sha256": "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0",
+      "size": 229738,
+      "format": "onnx",
+      "opset": 11,
+      "producer": "pytorch 1.7",
+      "input": {
+        "name": "input",
+        "dtype": "float32",
+        "shape": [
+          1,
+          3,
+          "height",
+          "width"
+        ],
+        "layout": "NCHW",
+        "note": "re-export of 2023mar with symbolic H/W (README)"
+      },
+      "outputs": {
+        "primary": "cls_8/16/32 [1,anchors,1] ...",
+        "count": 12
+      },
+      "source": {
+        "type": "download",
+        "url": "https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/face_detection_yunet_2026may.onnx",
+        "publisher": "opencv/opencv_zoo",
+        "repo": "https://github.com/opencv/opencv_zoo",
+        "commit": "48b10fa505aeb51fbd127fc60a5c660040e823b7",
+        "note": "sha256/size equal the Git LFS pointer oid at this commit"
+      },
+      "license": {
+        "weights": "MIT",
+        "same_as": "yunet-2023mar",
+        "commercialUse": "allowed by MIT; see trainingData risk",
+        "files": [
+          "models/licenses/yunet/LICENSE-opencv_zoo-face_detection_yunet"
+        ]
+      },
+      "trainingData": {
+        "declared": "WIDER FACE",
+        "risk": "same as yunet-2023mar"
+      }
+    },
+    {
+      "id": "blazeface-short-range-tflite",
+      "task": "face-detect",
+      "status": "conversion-source",
+      "path": "models/face/blazeface-src/blaze_face_short_range.tflite",
+      "sha256": "b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f",
+      "size": 229746,
+      "format": "tflite",
+      "input": {
+        "shape": [
+          1,
+          128,
+          128,
+          3
+        ],
+        "layout": "NHWC",
+        "dtype": "float32",
+        "range": "[-1,1]"
+      },
+      "source": {
+        "type": "download",
+        "url": "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+        "publisher": "Google MediaPipe (official model bucket)",
+        "revision": "version path '1' (== 'latest' at download; GCS etag a3dd6ec31725290770b97cec0cbf94c9, last-modified 2023-04-26)"
+      },
+      "license": {
+        "weights": "Apache-2.0",
+        "weightsBasis": "MediaPipe BlazeFace Model Card (Short Range): 'LICENSED UNDER Apache License, Version 2.0'",
+        "commercialUse": "allowed by Apache-2.0",
+        "files": [
+          "models/licenses/blazeface/model-card-short-range.pdf",
+          "models/licenses/blazeface/LICENSE-google-ai-edge-mediapipe"
+        ]
+      },
+      "trainingData": {
+        "declared": "Google in-house: 'consented images of people using a mobile AR application' (model card)",
+        "risk": "no dataset license issue identified; model card lists out-of-scope: crowd counting, faces > 2 m away; max ~10 detections"
+      }
+    },
+    {
+      "id": "blazeface-full-range-tflite",
+      "task": "face-detect",
+      "status": "conversion-source",
+      "path": "models/face/blazeface-src/blaze_face_full_range.tflite",
+      "sha256": "3698b18f063835bc609069ef052228fbe86d9c9a6dc8dcb7c7c2d69aed2b181b",
+      "size": 1083786,
+      "format": "tflite",
+      "input": {
+        "shape": [
+          1,
+          192,
+          192,
+          3
+        ],
+        "layout": "NHWC",
+        "dtype": "float32",
+        "range": "[-1,1]",
+        "note": "model card says 160x192; actual tensor is 192x192"
+      },
+      "source": {
+        "type": "download",
+        "url": "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_full_range/float16/1/blaze_face_full_range.tflite",
+        "publisher": "Google MediaPipe (official model bucket)",
+        "revision": "version path '1' (GCS etag 5de376fcc855273c5c720766d36523a0, last-modified 2026-03-11)"
+      },
+      "license": {
+        "weights": "Apache-2.0",
+        "weightsBasis": "MediaPipe BlazeFace Model Card (Full Range): 'LICENSED UNDER Apache License, Version 2.0'",
+        "commercialUse": "allowed by Apache-2.0",
+        "files": [
+          "models/licenses/blazeface/model-card-full-range.pdf",
+          "models/licenses/blazeface/LICENSE-google-ai-edge-mediapipe"
+        ]
+      },
+      "trainingData": {
+        "declared": "Google in-house (model card)",
+        "risk": "out-of-scope per card: faces > 5 m away, crowd counting"
+      }
+    },
+    {
+      "id": "blazeface-short-range",
+      "task": "face-detect",
+      "status": "candidate-2nd",
+      "path": "models/face/blaze_face_short_range.onnx",
+      "sha256": "2d83bf713a7bf67b1d8d65b3d4eb297a4f1029bce51cf0d9f7723046648f10a7",
+      "size": 425659,
+      "format": "onnx",
+      "opset": 11,
+      "producer": "tflite2onnx",
+      "input": {
+        "name": "input",
+        "dtype": "float32",
+        "shape": [
+          1,
+          3,
+          128,
+          128
+        ],
+        "layout": "NCHW",
+        "range": "[-1,1]"
+      },
+      "outputs": {
+        "primary": "regressors [1,896,16], classificators [1,896,1] (anchor decode + NMS required)",
+        "count": 2
+      },
+      "source": {
+        "type": "converted",
+        "from": "blazeface-short-range-tflite",
+        "tool": "tools/model-prep/convert_blazeface.py",
+        "converter": "tflite2onnx 0.4.1 (tflite 2.18.0, onnx 1.23.2)",
+        "check": "onnxruntime 1.32.0 vs ai-edge-litert 2.4.1 on seeded random input, max_abs_diff <= 1e-3",
+        "reproducible": "byte-identical across runs after canonicalization",
+        "maxAbsDiff": 5.34e-05
+      },
+      "license": {
+        "weights": "Apache-2.0",
+        "commercialUse": "allowed by Apache-2.0; NOTICE: state that the file was converted/modified (Apache-2.0 s.4(b))",
+        "files": [
+          "models/licenses/blazeface/model-card-short-range.pdf",
+          "models/licenses/blazeface/LICENSE-google-ai-edge-mediapipe"
+        ]
+      },
+      "trainingData": {
+        "same_as": "blazeface-short-range-tflite"
+      }
+    },
+    {
+      "id": "blazeface-full-range",
+      "task": "face-detect",
+      "status": "candidate-2nd (group photos)",
+      "path": "models/face/blaze_face_full_range.onnx",
+      "sha256": "3b09dfb307fd064b2a6fc943f382ab6323f0fa2be44b9e09826674ccb11c1371",
+      "size": 2096095,
+      "format": "onnx",
+      "opset": 11,
+      "producer": "tflite2onnx",
+      "input": {
+        "name": "input",
+        "dtype": "float32",
+        "shape": [
+          1,
+          3,
+          192,
+          192
+        ],
+        "layout": "NCHW",
+        "range": "[-1,1]"
+      },
+      "outputs": {
+        "primary": "reshaped_regressor_face_4 [1,2304,16], reshaped_classifier_face_4 [1,2304,1]",
+        "count": 2
+      },
+      "source": {
+        "type": "converted",
+        "from": "blazeface-full-range-tflite",
+        "tool": "tools/model-prep/convert_blazeface.py",
+        "converter": "tflite2onnx 0.4.1 (tflite 2.18.0, onnx 1.23.2)",
+        "check": "onnxruntime 1.32.0 vs ai-edge-litert 2.4.1 on seeded random input, max_abs_diff <= 1e-3",
+        "reproducible": "byte-identical across runs after canonicalization",
+        "maxAbsDiff": 0.000122
+      },
+      "license": {
+        "weights": "Apache-2.0",
+        "commercialUse": "allowed by Apache-2.0; NOTICE: state conversion",
+        "files": [
+          "models/licenses/blazeface/model-card-full-range.pdf",
+          "models/licenses/blazeface/LICENSE-google-ai-edge-mediapipe"
+        ]
+      },
+      "trainingData": {
+        "same_as": "blazeface-full-range-tflite"
+      }
+    }
+  ],
+  "licenseFiles": [
+    {
+      "path": "models/licenses/isnet-general-use/LICENSE.md-xuebinqin-DIS",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "size": 11357,
+      "sourceUrl": "https://raw.githubusercontent.com/xuebinqin/DIS/b6764e20381f6f42a70f83fa3324181529ed1403/LICENSE.md"
+    },
+    {
+      "path": "models/licenses/isnet-general-use/DIS5K-Dataset-Terms-of-Use.pdf",
+      "sha256": "d509ad2249225d698921e1e4ce5497ca2d987cb7cc476b81c3b3094b26b9af96",
+      "size": 92264,
+      "sourceUrl": "https://raw.githubusercontent.com/xuebinqin/DIS/b6764e20381f6f42a70f83fa3324181529ed1403/DIS5K-Dataset-Terms-of-Use.pdf"
+    },
+    {
+      "path": "models/licenses/u2netp/LICENSE-xuebinqin-U-2-Net",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "size": 11357,
+      "sourceUrl": "https://raw.githubusercontent.com/xuebinqin/U-2-Net/ac7e1c817ecab7c7dff5ce6b1abba61cd213ff29/LICENSE"
+    },
+    {
+      "path": "models/licenses/birefnet-lite/LICENSE-ZhengPeng7-BiRefNet-tag-v1",
+      "sha256": "92a7089e0915fc32bc40067560b398f1e6a7a5958abd7d04eda393629a5acefb",
+      "size": 1066,
+      "sourceUrl": "https://raw.githubusercontent.com/ZhengPeng7/BiRefNet/a0cf9925880620000aa2d1948d61bf659ddfdfaa/LICENSE"
+    },
+    {
+      "path": "models/licenses/birefnet-lite/README-HF-ZhengPeng7-BiRefNet_lite.md",
+      "sha256": "22fe432bdd706e8079ee1c53dcd6192962291d023c84d5416df3c983f6e665a2",
+      "size": 8727,
+      "sourceUrl": "https://huggingface.co/ZhengPeng7/BiRefNet_lite/raw/aa62cd87eafb9cc43056d08ef3615a14628b831d/README.md"
+    },
+    {
+      "path": "models/licenses/rembg/LICENSE.txt-danielgatis-rembg",
+      "sha256": "90a3215072968fd304669c5389f04f1274a587abdd0507d99dead0f5511f8999",
+      "size": 1069,
+      "sourceUrl": "https://raw.githubusercontent.com/danielgatis/rembg/525eb5431c6a893f951e9b22c2642ca5dd579e47/LICENSE.txt"
+    },
+    {
+      "path": "models/licenses/yunet/LICENSE-opencv_zoo-face_detection_yunet",
+      "sha256": "c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958",
+      "size": 1085,
+      "sourceUrl": "https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/LICENSE"
+    },
+    {
+      "path": "models/licenses/yunet/README-opencv_zoo-face_detection_yunet.md",
+      "sha256": "a140c9e9574ff99d3dc1c435d5e8b5e60690dc91597e66387cbbb52be12cce4c",
+      "size": 3221,
+      "sourceUrl": "https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/README.md"
+    },
+    {
+      "path": "models/licenses/yunet/LICENSE-opencv_zoo-root",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "size": 11357,
+      "sourceUrl": "https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/LICENSE"
+    },
+    {
+      "path": "models/licenses/yunet/LICENSE-libfacedetection.train-a61a428",
+      "sha256": "33262b4320de2208fc6c4047a2a10a698dfcf51580245a3c86d479a2e47fbfa3",
+      "size": 1176,
+      "sourceUrl": "https://raw.githubusercontent.com/ShiqiYu/libfacedetection.train/a61a428929148171b488f024b5d6774f93cdbc13/LICENSE"
+    },
+    {
+      "path": "models/licenses/blazeface/model-card-short-range.pdf",
+      "sha256": "cd335c06fc0de7807cd815a0777a697932598bcdb28fa98adaaabf847485f758",
+      "size": 434425,
+      "sourceUrl": "https://storage.googleapis.com/mediapipe-assets/MediaPipe%20BlazeFace%20Model%20Card%20(Short%20Range).pdf"
+    },
+    {
+      "path": "models/licenses/blazeface/model-card-full-range.pdf",
+      "sha256": "ef24b99475d69bd0e52f504cfd9a17a220121b925dac3e7f7042147ebd6243d5",
+      "size": 425555,
+      "sourceUrl": "https://storage.googleapis.com/mediapipe-assets/MediaPipe%20BlazeFace%20Model%20Card%20(Full%20Range).pdf"
+    },
+    {
+      "path": "models/licenses/blazeface/LICENSE-google-ai-edge-mediapipe",
+      "sha256": "8707eef0533987efc5b155d64761eeb6e20793f50b9bd1a68dad1cf4719d0ed8",
+      "size": 12331,
+      "sourceUrl": "https://raw.githubusercontent.com/google-ai-edge/mediapipe/01f03e59774c2079634707a35cfd82b4c9819fec/LICENSE"
+    },
+    {
+      "path": "models/licenses/_datasets/widerface-homepage.html",
+      "sha256": "65c0d107ba7d8941524eb96961c84eaad8c5f10876003ae5effaeab9bcbdd9c9",
+      "size": 10128,
+      "sourceUrl": "http://shuoyang1213.me/WIDERFACE/ (snapshot 2026-12-15)"
+    },
+    {
+      "path": "models/licenses/_datasets/duts-homepage.html",
+      "sha256": "c7248e1805217a3a597d196488c41a047de4fc982837959e8cf09b38964bb7b8",
+      "size": 16036,
+      "sourceUrl": "http://saliencydetection.net/duts/ (snapshot 2026-12-15)"
+    },
+    {
+      "path": "models/licenses/_datasets/P3M-10k_Dataset_Release_Agreement.pdf",
+      "sha256": "9343c535536102b02b5d41f5304af98655ece6c630cc6ae910ef810b0f8a1e44",
+      "size": 83115,
+      "sourceUrl": "https://jizhizili.github.io/files/p3m_dataset_agreement/P3M-10k_Dataset_Release_Agreement.pdf"
+    },
+    {
+      "path": "models/licenses/_datasets/hf-schirrmacher-humans-README.md",
+      "sha256": "ec359d278a8e068fa6c5d5ee7da082fa36879feb95f40d7054ec0113603b7690",
+      "size": 2730,
+      "sourceUrl": "https://huggingface.co/datasets/schirrmacher/humans/raw/f014e5a9847eb7c4c00d39926f1c843fa48c9ce0/README.md"
+    },
+    {
+      "path": "models/licenses/_unadopted/ben2/LICENSE-github-PramaLLC-BEN2",
+      "sha256": "a4843132cbd56c50f20ae008739d85b7563d38905fd692a337af52ad588c581a",
+      "size": 1066,
+      "sourceUrl": "https://raw.githubusercontent.com/PramaLLC/BEN2/2c99a5da477b5523585bfa5c893888a6e818a8f6/LICENSE"
+    },
+    {
+      "path": "models/licenses/_unadopted/ben2/README.md",
+      "sha256": "e4dcb23dcc566e37c4e9140514a84fbe1ae6607db48ac9d1b4113bb89f124d7d",
+      "size": 5128,
+      "sourceUrl": "https://huggingface.co/PramaLLC/BEN2/raw/e48a20765fb421d19dcdb0bf3cc61e802ca5ec8f/README.md"
+    },
+    {
+      "path": "models/licenses/_unadopted/silueta/github-issue-xuebinqin-U-2-Net-295.json",
+      "sha256": "08729bccc7547a513d562b9b9366a191df76d72e88dcd46a8d864e4b3189d7af",
+      "size": 6138,
+      "sourceUrl": "https://api.github.com/repos/xuebinqin/U-2-Net/issues/295"
+    }
+  ],
+  "unadoptedLicenseCheck": {
+    "ben2-base": {
+      "license": "MIT",
+      "evidence": [
+        "HF PramaLLC/BEN2@e48a20765fb421d19dcdb0bf3cc61e802ca5ec8f card 'license: mit'",
+        "GitHub PramaLLC/BEN2 LICENSE (MIT, Copyright (c) 2025 Prama LLC)"
+      ],
+      "notes": "Open-source part is the Base model only; full BEN2 is commercial API. Trained on DIS5K + Prama 22K proprietary dataset. HF BEN2_Base.onnx 222932053 bytes, sha256 22cea62108ff53b7ccc20f7a008bf30494228d84b1687f29ecbe76936a998101 (not downloaded). HF repo has no LICENSE file, only card metadata."
+    },
+    "silueta": {
+      "license": "unverified (no explicit license from its author)",
+      "evidence": [
+        "xuebinqin/U-2-Net issue #295 by Kikedao (2022-03-19): ONNX-Runtime-quantized u2net (43MB), shared via Google Drive, no license stated",
+        "base model u2net: Apache-2.0"
+      ],
+      "notes": "Third-party quantized derivative of u2net; we can produce an equivalent int8 model ourselves in DS-02."
+    }
+  }
+}

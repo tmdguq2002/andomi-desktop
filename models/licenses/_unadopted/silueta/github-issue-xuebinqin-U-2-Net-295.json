@@ -1,0 +1,83 @@
+{
+  "url": "https://api.github.com/repos/xuebinqin/U-2-Net/issues/295",
+  "repository_url": "https://api.github.com/repos/xuebinqin/U-2-Net",
+  "labels_url": "https://api.github.com/repos/xuebinqin/U-2-Net/issues/295/labels{/name}",
+  "comments_url": "https://api.github.com/repos/xuebinqin/U-2-Net/issues/295/comments",
+  "events_url": "https://api.github.com/repos/xuebinqin/U-2-Net/issues/295/events",
+  "html_url": "https://github.com/xuebinqin/U-2-Net/issues/295",
+  "id": 1174165265,
+  "node_id": "I_kwDOD5JR1s5F_FcR",
+  "number": 295,
+  "title": "Model size reduced to 43Mb! and new Webapp",
+  "user": {
+    "login": "Kikedao",
+    "id": 1637356,
+    "node_id": "MDQ6VXNlcjE2MzczNTY=",
+    "avatar_url": "https://avatars.githubusercontent.com/u/1637356?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/Kikedao",
+    "html_url": "https://github.com/Kikedao",
+    "followers_url": "https://api.github.com/users/Kikedao/followers",
+    "following_url": "https://api.github.com/users/Kikedao/following{/other_user}",
+    "gists_url": "https://api.github.com/users/Kikedao/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/Kikedao/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/Kikedao/subscriptions",
+    "organizations_url": "https://api.github.com/users/Kikedao/orgs",
+    "repos_url": "https://api.github.com/users/Kikedao/repos",
+    "events_url": "https://api.github.com/users/Kikedao/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/Kikedao/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "labels": [
+
+  ],
+  "state": "open",
+  "locked": false,
+  "assignees": [
+
+  ],
+  "milestone": null,
+  "comments": 34,
+  "created_at": "2022-03-19T04:08:03Z",
+  "updated_at": "2025-12-22T07:16:11Z",
+  "closed_at": null,
+  "assignee": null,
+  "author_association": "NONE",
+  "issue_field_values": [
+
+  ],
+  "type": null,
+  "status": null,
+  "active_lock_reason": null,
+  "sub_issues_summary": {
+    "total": 0,
+    "completed": 0,
+    "percent_completed": 0
+  },
+  "issue_dependencies_summary": {
+    "blocked_by": 0,
+    "total_blocked_by": 0,
+    "blocking": 0,
+    "total_blocking": 0
+  },
+  "body": "Hi @xuebinqin !\r\n\r\nI made a webapp that uses U2net at its core, site is https://silueta.me, it would be great if you showcase it in the readme :)\r\n\r\nI struggled a lot to make it work in a free Heroku instance, limited to 512Mb of RAM, one of the things I achieved, and that I have seen asked for a lot in the issues, is I managed to reduce the model size to 43Mb from the 170Mb of the original model.\r\n\r\nSo I want to share with you all the reduced size model, feel free to test it and add it to the pretrained models in the sourcecode if you wish so:\r\nhttps://drive.google.com/file/d/14Uy2F2i59MZONzf4eyRtpnZWiJB60drL/view?usp=sharing\r\n\r\nThe limited size helps a lot not to reach the soft limit of 512Mb and the hard limit of 1024Mb of RAM in Heroku (instance is destroyed and restarted when you reach 1024Mb and swap memory is used when you surpass 512Mb).\r\n\r\nI perceived some degradation in the result with the size reduction that I will show in the following images but I think many people will find it usefull. \r\n\r\nThanks a lot for this awesome model and PLEASE showcase the webapp https://silueta.me , I did it with a lot of love and respect (you will see in the site that I mention U2Net and your research) to showcase it in my portfolio (I'm a frontend/creative technologist), if I manage to get some consistent visits in the site I will hopefully monetize it a little and be able to purchase dedicated hardware resources to bring it to the next level ;)\r\n\r\nObviously I will answer any questions from the community in this thread if you find any of my knowhow usefull, don't be shy.\r\n\r\n**These are the comparison images from the original model and the reduced size model:**\r\n\r\nAlmost imperceptible difference with human portrait images:\r\n**ORIGINAL U2Net Model**\r\n\r\n![original1](https://user-images.githubusercontent.com/1637356/159105729-27a2b69b-7aa4-40c7-b457-183ff0d39abc.png)\r\n\r\n**Reduced Size Model**\r\n![reduced1](https://user-images.githubusercontent.com/1637356/159105750-72a5d5eb-76cd-4250-ae32-e3b9a2a21bda.png)\r\n\r\n\r\nHere you can detect a little difference in the left shoulder:\r\n**ORIGINAL U2Net Model**\r\n\r\n![original1a](https://user-images.githubusercontent.com/1637356/159105782-66987644-2aec-4e7d-b2af-09c5eeb4fb80.png)\r\n\r\n**Reduced Size Model**\r\n\r\n![reduced1a](https://user-images.githubusercontent.com/1637356/159105790-c3d53afb-b93b-4a86-a711-46e94ba5db42.png)\r\n\r\nThe main difference is with Non-human images, here is one of my cats, in this case there is little difference, you can notice a little less of 'shadow' in the overall matting, but the resutl is very good in both:\r\n\r\n**ORIGINAL U2Net Model*\r\n\r\n![original2](https://user-images.githubusercontent.com/1637356/159105822-c6aa5b77-1d51-4088-ae8d-3ddb4b2e215e.png)\r\n\r\n**Reduced Size Model**\r\n\r\n![reduced2](https://user-images.githubusercontent.com/1637356/159105829-2624ef87-3823-474b-a64e-8ba4214160a7.png)\r\n\r\nAnd last one of the biggest examples with loss I managed, my other cat, you can notice the bottom par of the body is way more transparent:\r\n\r\n**ORIGINAL U2Net Model*\r\n\r\n![original3](https://user-images.githubusercontent.com/1637356/159105853-a28a63b3-bedc-4d79-91f7-c4f3af08eefc.png)\r\n\r\n**Reduced Size Model**\r\n\r\n![reduced3](https://user-images.githubusercontent.com/1637356/159105862-b2c63dcc-5588-408e-b4c5-727c6305bd69.png)\r\n\r\n",
+  "closed_by": null,
+  "reactions": {
+    "url": "https://api.github.com/repos/xuebinqin/U-2-Net/issues/295/reactions",
+    "total_count": 16,
+    "+1": 9,
+    "-1": 0,
+    "laugh": 0,
+    "hooray": 0,
+    "confused": 0,
+    "heart": 7,
+    "rocket": 0,
+    "eyes": 0
+  },
+  "timeline_url": "https://api.github.com/repos/xuebinqin/U-2-Net/issues/295/timeline",
+  "performed_via_github_app": null,
+  "state_reason": null,
+  "pinned_comment": null
+}

@@ -1,0 +1,9 @@
+[package]
+name = "andomi-api"
+description = "Shared types for the andomi.job/1 and andomi.worker/1 contracts (architecture.md §5)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]

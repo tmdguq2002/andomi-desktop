@@ -1,0 +1,47 @@
+# Build outputs
+/target/
+**/target/
+node_modules/
+dist/
+*.msix
+*.msixupload
+*.appx
+
+# Python
+.venv/
+**/.venv/
+__pycache__/
+.pytest_cache/
+tools/model-prep/.venv/
+
+# Model weights and downloads (models.lock.json and models/licenses/ are tracked)
+models/**/*.onnx
+models/**/*.tflite
+models/**/*.part
+*.onnx
+*.tflite
+
+# Corporate original artwork: never commit (public repository)
+assets/source/*.ai
+
+# Test fixtures are committed separately by QA-01
+tests/fixtures/
+
+# Signing material: never commit
+*.pfx
+*.p12
+*.key
+*.pem
+*.snk
+.env
+.env.*
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Tauri-generated capability schemas
+**/src-tauri/gen/

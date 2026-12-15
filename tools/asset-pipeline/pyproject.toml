@@ -1,0 +1,19 @@
+[project]
+name = "andomi-asset-pipeline"
+version = "1.0.0"
+description = "Build-only tool: extract Andomi character sprites from the source .ai (PyMuPDF, AGPL; not shipped in the app)"
+requires-python = ">=3.11"
+dependencies = [
+    "pymupdf==1.26.*",
+    "pillow>=11",
+    "numpy>=2",
+    "scipy>=1.14",
+    "pyyaml>=6",
+    "pyoxipng>=9",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false

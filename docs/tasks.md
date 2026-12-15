@@ -1,0 +1,94 @@
+# 안도미 데스크톱 도우미 구현 작업 목록
+
+- 기준 문서: `docs/architecture.md` (T1 설계 v1)
+- 담당: **BE**(Backend: Rust 코어, 워커, 처리기, 패키징, CI), **FE**(Frontend: TS/React UI, 애니메이션), **DS**(Data Scientist: 모델 선정·변환·벤치마크, 자산 파이프라인), **QA**(테스트 설계, 픽스처, 자동 테스트, 사용자 실기 테스트 지원)
+- 실기 테스트는 사용자가 한다(`docs/test-checklist.md`). QA는 체크리스트 유지와 결과 분류를 맡는다.
+- 단계: Phase 0 기반·스파이크 → Phase 1 P0 기능 → Phase 2 로컬 테스트 배포 → Phase 3 P1(얼굴 블러, 한글→PDF) → Phase 4 Store 제출 → Phase 5 P2 → **Phase 6 AI 에이전트(마지막)**
+- 공통 완료 기준: 리뷰 통과, CI 녹색, 새 의존성의 라이선스가 `cargo-deny`/`license-checker` 허용 목록에 있음.
+
+## Phase 0: 기반과 스파이크
+
+| ID | 담당 | 작업 | 선행 | 완료 기준 |
+|---|---|---|---|---|
+| BE-01 | BE | 저장소 골격: Cargo workspace(`andomi-api`, `andomi-processors`, `andomi-worker`, `src-tauri`), `cargo-deny` 설정(AGPL/GPL 차단) | 사용자: GitHub 저장소 생성 | `cargo test` 녹색, deny 규칙이 GPL crate 추가 시 실패하는 것 확인 |
+| FE-01 | FE | 프런트 골격: Vite + React + TS + bun, 창별 엔트리(pet/stage/settings/options), `ipc/mock.ts` | BE-01 | `bun run dev`로 브라우저에서 mock 코어 기반 pet 화면 표시, vitest 녹색 |
+| BE-02 | BE | `andomi-api`: §5 타입 전체, 오류 코드, 명명 규칙(§5.6), 페이지 범위 파서, JSON Schema/TS 생성, 생성물 diff CI 검사 | BE-01 | 명명/범위 파서 단위 테스트(충돌 `(2)`, 한글 파일명, UNC, 260자 초과), TS 타입이 `apps/desktop/src/generated`에 생성됨 |
+| BE-03 | BE | CI `ci.yml`(ubuntu): fmt/clippy/test, 프런트 lint/test, 라이선스 검사 | BE-01, FE-01 | PR에서 자동 실행 |
+| BE-04 | BE | CI `windows-build.yml` 뼈대 + `make-test-cert.yml`: `--no-bundle` → stage-layout → makeappx → signtool → NSIS → 러너 설치/실행/제거 스모크 (S6) | BE-01, 사용자: Secret 등록 | Artifacts에 msix+cer+install.ps1 zip, dev-setup.exe 생성. 러너에서 설치와 10초 생존 확인 |
+| DS-A1 | DS | 자산 파이프라인 v1 (§6.2): `poses.yaml`, 레이어 제어 렌더, 트림, 앵커, 다중 배율, 히트마스크, `sprites.json`, contact sheet. PyMuPDF는 `tools/` 전용 | - | 11개 포즈(§6.1 표 + 턴어라운드 분리 + 반전본) 산출, 원본 sha256 검증, 원본 파일 불변(해시 동일), 재실행 시 바이트 동일 |
+| DS-A2 | DS | MSIX 로고와 트레이 아이콘 생성(scale-100~400, ICO) | DS-A1 | 매니페스트 필수 로고 전부 존재, 작은 크기에서 형태가 식별됨(리뷰) |
+| BE-05 | BE | 스파이크 S1/S2용 최소 빌드: 투명 pet 창, 드롭 이벤트 좌표 로그, 히트마스크 클릭 통과 토글 (제품 코드와 분리된 `spikes/` 브랜치) | BE-04, DS-A1 | CI 산출물로 사용자에게 전달 가능 |
+| QA-01 | QA | 테스트 픽스처 수집: 공개 가능 이미지(인물/단체/물체/로고), PDF(한글 생성, 스캔, 양식, 암호, 손상, 500쪽), HWP/HWPX 샘플(직접 작성), 라이선스 기록 | - | `tests/fixtures/README`에 출처와 라이선스, 실제 공문서·개인정보 없음 |
+| QA-02 | QA | `test-checklist.md`의 S1/S2 절차로 사용자 실기 테스트 진행 지원, 결과 분류 | BE-05 | 결과 기록. **Tauri 유지/WPF 폴백 ADR 작성(BE와 공동)** |
+
+## Phase 1: P0 기능
+
+| ID | 담당 | 작업 | 선행 | 완료 기준 |
+|---|---|---|---|---|
+| BE-10 | BE | 워커: NDJSON 루프(§5.5), hello/capabilities/run/cancel/ping/shutdown, 협조 취소, 임시 파일 → 원자 rename, `--selftest` | BE-02 | 프로토콜 계약 테스트(골든 JSON), 취소 3초 내 응답, 강제 종료 시 임시 파일 정리 |
+| BE-11 | BE | 코어: JobQueue, Supervisor(지연 시작, 5분 유휴 종료, 크래시 재시작 제한, 타임아웃), 이벤트 100ms 합치기, history.jsonl | BE-10 | 통합 테스트: 워커 강제 크래시 → `WORKER_CRASHED` 이벤트, 큐 20개 초과 거부 |
+| BE-12 | BE | 코어: Tauri 명령/이벤트 전체(§5.3, §5.4), HelperRegistry(`helper.json` 로드·검증), 설정 저장(§5.7), 로그(마스킹, 회전), `logs_export` | BE-02, BE-11 | 명령별 단위 테스트, capability 최소 권한(fs/shell 플러그인 없음) |
+| BE-13 | BE | 처리기 `pdf-merge`/`pdf-split` (PDFium, 암호/손상/DRM 판별, 4가지 나누기 모드) | BE-10, QA-01 | 픽스처 전체 통과(Linux CI), 500쪽 나누기 30초 이내(CI 기준), 쪽 수와 순서 검증 |
+| DS-01 | DS | 배경 제거 후보 확보: IS-Net, BiRefNet-lite, U²-Netp ONNX + 라이선스 원문 보관 + `models.lock.json`(URL, 리비전, sha256) | - | 세 모델의 라이선스 원문 파일과 해시 기록, RMBG 계열 미포함 확인 |
+| DS-02 | DS | 벤치마크: 테스트 세트 40~60장 × 모델 × fp32/fp16/int8, 저사양 프로필(스레드 2, 메모리 측정), 정성 평가 | DS-01, QA-01 | 보고서(표 + 예시 그리드), §9.1 결정 규칙에 따른 추천 1개(+빠름 모드 여부). 사용자 승인 |
+| DS-03 | DS | 전/후처리 명세: 리사이즈, 정규화, 마스크 업샘플, 가이디드 필터, 가장자리 옵션 파라미터, 기준 출력(골든 마스크) | DS-02 | BE가 구현할 수 있는 수식/파라미터 문서 + 골든 출력 5장(IoU 기준 0.98) |
+| BE-14 | BE | 처리기 `bg-remove` (ORT load-dynamic, ModelStore sha256 검증·지연 로드, EXIF, 50MP 제한, batch) | BE-10, DS-03 | 골든 IoU ≥ 0.98, 실패 코드(손상, 초과) 테스트, 워커 셀프테스트 포함 |
+| FE-10 | FE | pet 창: 스프라이트 렌더(배율별), 대기 애니메이션, 위치 드래그 이동과 저장, 움직임 줄이기 | FE-01, DS-A1 | mock에서 동작, 60초 무입력 시 애니메이션 정지 |
+| BE-15 | BE | 창 관리: pet 창 속성, 메뉴 크기 전환, HitTester(폴링+히트마스크), 드롭 이벤트 논리 px 변환 → `pet://drag`, 트레이, 프레젠테이션 모드 숨김, 단일 인스턴스 | BE-12, QA-02(ADR) | Windows CI 빌드, 사용자 실기 S1/S2 재확인 |
+| FE-11 | FE | 카드 메뉴: 호버/drag-enter 열기, 카드 판정(`elementFromPoint`), preflight 기반 강조/흐림, 카드 클릭 → 파일 선택, 키보드 탐색 | FE-10, BE-12 | mock 드래그 이벤트 시나리오 테스트, 키보드만으로 제출 가능 |
+| FE-12 | FE | stage 창: 액터 등장/걷기/작업 중/완료/실패 연출(§6.4), 말풍선 진행률, 최소 노출 0.8초 | FE-10 | mock 작업 이벤트 재생 테스트, 스토리 녹화 GIF 리뷰 |
+| FE-13 | FE | 결과 토스트: 파일명, 기능명, 요약, [폴더 열기](`shell_reveal`), [다르게](옵션 패널 → `jobs_rerun`), 오류 토스트 [자세히] | FE-12 | 오류 코드 전부의 사용자 문구 표(QA 리뷰) |
+| FE-14 | FE | 옵션 UI: JSON Schema 기반 자동 폼 + PDF 합치기 순서 정렬 UI + 나누기 범위 입력(검증 메시지) | FE-11 | 범위 문법 오류 즉시 표시, 합치기 순서 드래그로 변경 |
+| FE-15 | FE | 설정 창: 크기, 항상 위, 프레젠테이션 숨김, 클릭 동작, 로그인 시 실행, 도우미 켜기/접미사, 로그 내보내기, 앱 정보·제3자 고지 | BE-12 | 설정 저장과 재시작 후 유지 |
+| BE-16 | BE | 도우미 매니페스트 3종(`bg-remove`, `pdf-merge`, `pdf-split`)과 `redirect` 동작, speech 문구 | BE-12, FE-11 | 카드 3장 표시, PDF 1개를 합치기에 드롭 → 대기 안내 |
+| QA-10 | QA | 자동 테스트: 처리기 픽스처 매트릭스, 프로토콜 계약, E2E(tauri-driver, Windows 러너: 설정 창, 카드 클릭 → 파일 선택 → 결과 파일 존재) | BE-13, BE-14, FE-13 | `windows-build.yml`에서 E2E 녹색 |
+
+## Phase 2: 로컬 테스트 배포 (사용자 PC)
+
+| ID | 담당 | 작업 | 선행 | 완료 기준 |
+|---|---|---|---|---|
+| BE-20 | BE | MSIX local-test 매니페스트 완성: runFullTrust, StartupTask(Enabled=false), longPathAware, 로고, `resources.pri` | BE-04, DS-A2 | 러너 설치 스모크 통과 |
+| BE-21 | BE | StartupTask WinRT 연동(S7), 상태 동기화(DisabledByUser 안내) | BE-20 | 사용자 실기에서 재로그인 자동 실행 확인 |
+| BE-22 | BE | WebView2 버전 확인과 안내, `install.ps1`(인증서 등록 관리자 상승 → Add-AppxPackage), 산출물 zip 구성, ThirdPartyNotices 생성 | BE-20 | 체크리스트의 설치 단계와 일치 |
+| QA-20 | QA | `test-checklist.md` 1차 실행 지원: 설치, P0 기능, 성능, 환경 항목 결과 수집 → 이슈 등록 | BE-22, QA-10 | 체크리스트 결과표, 차단 이슈 0 |
+
+## Phase 3: P1 기능 (이번 범위)
+
+| ID | 담당 | 작업 | 선행 | 완료 기준 |
+|---|---|---|---|---|
+| DS-10 | DS | 얼굴 검출 모델 선정: YuNet(라이선스 원문 재확인), BlazeFace(ONNX 변환 검증), UltraFace 비교. 단체 사진 작은 얼굴 재현율, 타일 추론 파라미터 | QA-01 | 재현율/정밀도 표, 추천 1개 + 임계값 2단계(기본/더 꼼꼼히), 라이선스 원문 보관 |
+| BE-30 | BE | 처리기 `face-blur`: 검출(타일+NMS) → 타원 마스크 blur/mosaic/solid, 원본 포맷 보존, GPS EXIF 제거 옵션, 0개 검출 처리 | DS-10, BE-14 | 단체 사진 픽스처에서 DS 기준 재현율 충족, 0개면 파일 미생성 |
+| FE-30 | FE | 얼굴 블러 카드, 옵션(스타일, 강도, 꼼꼼히), 요약 "얼굴 N개" | BE-30, FE-14 | 다르게 → 강도 변경 재실행 |
+| BE-31 | BE | 처리기 `hwp-to-pdf`: 한글 ProgID 감지(capabilities), STA 스레드 COM, Open/SaveAs PDF, 타임아웃과 Hwp.exe 정리, 오류 매핑(`DEPENDENCY_MISSING/FAILED`) (S5) | BE-10 | Windows 러너에서는 "한글 없음" 경로만 자동 테스트. 사용자 PC(한글 설치)에서 변환 성공 |
+| BE-32 | BE | 한글 보안 승인 처리: local-test는 `unvirtualizedResources` + 보안 모듈 등록 실험, Store판은 승인 안내 모드. 채널별 매니페스트 분기 | BE-31 | 두 방식 모두 사용자 실기 결과 기록, ADR |
+| FE-31 | FE | 한글→PDF 카드: 한글 없음 상태(회색, 자물쇠, 안내), 승인 창 안내 말풍선 | BE-31 | 미설치 PC 시나리오 체크리스트 통과 |
+| QA-30 | QA | P1 체크리스트 항목 추가 실행 지원(한글 버전별, 한글 실행 중, 미설치) | BE-32, FE-31 | 결과표 |
+
+## Phase 4: Store 제출
+
+| ID | 담당 | 작업 | 선행 | 완료 기준 |
+|---|---|---|---|---|
+| BE-40 | BE | store 매니페스트 템플릿(Partner Center Identity/Publisher 변수), `release.yml`(`.msixupload`, WACK 시도) | QA-20, 사용자: Partner Center 앱 이름 예약 | 태그 푸시로 업로드 파일 생성 |
+| QA-40 | QA | §8.6 인증 체크리스트 점검, WACK(러너 또는 사용자 PC) 결과, 스크린샷 제작 | BE-40, QA-30 | 체크리스트 전 항목 확인 |
+| FE-40 | FE | Store 목록 자산: 스크린샷 연출, 설명문 초안(한글 필요 명시), 개인정보처리방침 초안(로컬 처리, 수집 없음) | QA-40 | 사용자 검토 완료 |
+| QA-41 | QA | Store판 설치 후 체크리스트 재실행(테스트판 제거 후) | 사용자: 제출과 인증 통과 | 회귀 없음 |
+
+## Phase 5: P2
+
+| ID | 담당 | 작업 | 선행 | 완료 기준 |
+|---|---|---|---|---|
+| DS-50 | DS | 해상도 키우기 모델(Real-ESRGAN general-x4v3) 변환·타일 파라미터·속도 측정 | - | 저사양 2MP 입력 x2 시간 보고 |
+| BE-50 | BE | `upscale` 처리기 + MSIX 선택적 패키지 분리 검토 | DS-50 | 기본 패키지 크기 불변 |
+| BE-51 | BE | PDF 책갈피 보존(lopdf 후처리), 이미지 → PDF 합치기 | BE-13 | 픽스처 통과 |
+| FE-50 | FE | 추가 작화 반영(frames 애니메이션), 탐색기 우클릭 메뉴 검토 | 작화 수령 | |
+
+## Phase 6: AI 에이전트 (마지막 단계)
+
+> 제공자 선정은 이 단계를 시작할 때 사용자가 결정한다. 그 전에는 아래 작업을 시작하지 않는다.
+
+| ID | 담당 | 작업 | 선행 | 완료 기준 |
+|---|---|---|---|---|
+| BE-60 | BE | `ToolRegistry`: helper.json `agentTool` + optionsSchema → 도구 정의 자동 생성, `origin:"agent"` 제출과 쓰기 전 확인 | Phase 4 완료, 사용자: 제공자 결정 | 도우미 6종이 도구로 노출되고 확인 카드가 동작 |
+| BE-61 | BE | `AgentHost` + `LlmProvider` 구현체 1개(선정된 제공자), 프록시 설정, 네트워크는 코어로만 제한 | BE-60 | 워커 네트워크 미사용 유지(감사), 개인정보처리방침과 보안성 검토 갱신 |
+| FE-60 | FE | `chat` 창, pet 클릭 동작 "대화창 열기", 도구 실행 진행/결과를 기존 stage 연출과 연결 | BE-61 | 대화에서 "이 PDF 3쪽까지 잘라 줘" → split 실행 |
+| QA-60 | QA | 에이전트 안전 테스트: 첨부 외 경로 접근 차단, 확인 없이 쓰기 금지, 오프라인 시 안내 | FE-60 | 체크리스트 추가 |
