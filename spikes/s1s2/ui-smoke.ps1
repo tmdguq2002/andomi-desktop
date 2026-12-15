@@ -11,7 +11,7 @@ using System; using System.Drawing; using System.Runtime.InteropServices; using 
 public static class Desk {
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
-  public static volatile int SinkDrops, SinkClicks, DragsDone; public static volatile string Effect = "";
+  public static volatile int SinkDrops, SinkClicks, DragsStarted, DragsDone; public static volatile string Effect = "";
   static Form sink; static string file;
   public static void Start(string path) {
     file = path;
@@ -24,6 +24,7 @@ public static class Desk {
       sink.MouseClick += (s, e) => SinkClicks++;
       var src = new Panel { Bounds = new Rectangle(10, 10, 60, 60), BackColor = Color.Gold };
       src.MouseDown += (s, e) => {
+        DragsStarted++;
         var d = new DataObject(DataFormats.FileDrop, new[] { file });
         Effect = src.DoDragDrop(d, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link).ToString();
         DragsDone++;
@@ -39,6 +40,12 @@ public static class Desk {
   public static void Glide(int x, int y) {
     var a = at; const int n = 25;
     for (int i = 1; i <= n; i++) { Jump(a.X + (x - a.X) * i / n, a.Y + (y - a.Y) * i / n); Thread.Sleep(20); }
+  }
+  // A hand is never perfectly still, and OLE looks for a new target only when the mouse moves.
+  public static void Hover(int ms) {
+    var a = at; var end = DateTime.UtcNow.AddMilliseconds(ms);
+    for (int i = 0; DateTime.UtcNow < end; i++) { Jump(a.X + i % 2, a.Y); Thread.Sleep(30); }
+    Jump(a.X, a.Y);
   }
   public static void Down() { mouse_event(2, 0, 0, 0, UIntPtr.Zero); }
   public static void Up() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
@@ -102,8 +109,13 @@ foreach ($i in 1..3) {
 function DragTo([scriptblock] $body) {
   $n = [Desk]::DragsDone
   [Desk]::Jump(40, 40); Start-Sleep -Milliseconds 300
-  [Desk]::Down(); Start-Sleep -Milliseconds 200
-  try { [Desk]::Glide($cx, $cy); Start-Sleep -Milliseconds 800; & $body } finally { [Desk]::Up() }
+  [Desk]::Down(); [Desk]::Hover(200)
+  try {
+    Check ([Desk]::DragsStarted -eq $n + 1) "OLE file drag started"
+    [Desk]::Glide($cx, $cy); [Desk]::Hover(1000)
+    Check ($null -ne (LastMode "expanded")) "S1: dragging a file onto the character opens the menu"
+    & $body
+  } finally { [Desk]::Up() }
   Start-Sleep -Milliseconds 700
   if ([Desk]::DragsDone -ne $n + 1) { throw "the OLE drag did not run" }
 }
@@ -113,8 +125,8 @@ function CardX($m, [int] $i) { $m[0] + 8 + 118 * $i + 55 }
 Mark
 DragTo {
   $script:m = (LastMode "expanded").menu
-  [Desk]::Glide((CardX $m 1), ($m[1] + 130)); Start-Sleep -Milliseconds 300; Shot "3-drag-card"
-  [Desk]::Glide(($m[0] + 8 + 118 * 2 - 4), ($m[1] + 130)); Start-Sleep -Milliseconds 800; Shot "4-drag-gap"
+  [Desk]::Glide((CardX $m 1), ($m[1] + 130)); [Desk]::Hover(300); Shot "3-drag-card"
+  [Desk]::Glide(($m[0] + 8 + 118 * 2 - 4), ($m[1] + 130)); [Desk]::Hover(1000); Shot "4-drag-gap"
 }
 $s = Since
 Check ([bool]($s | Where-Object { $_ -match "\[drag\] over .*card=pdf-merge" })) "S1: drag over card 2 is reported as pdf-merge"
@@ -130,13 +142,13 @@ Check ([Desk]::SinkClicks -eq $clicks + 1) "click in the gap reaches the window 
 
 # Drop on a card.
 [Desk]::Jump(300, 60); Start-Sleep -Milliseconds 2500; Mark
-DragTo { $m = (LastMode "expanded").menu; [Desk]::Glide((CardX $m 2), ($m[1] + 130)); Start-Sleep -Milliseconds 500 }
+DragTo { $m = (LastMode "expanded").menu; [Desk]::Glide((CardX $m 2), ($m[1] + 130)); [Desk]::Hover(500) }
 Check ([bool](Since | Where-Object { $_ -match "\[drag\] drop .*card=pdf-split files=1" })) "S1: drop on card 3 is reported as pdf-split"
 
 # Drag in, out again, release elsewhere: the session must end and the menu must close.
 [Desk]::Jump(300, 60); Start-Sleep -Milliseconds 2500; Mark
 $below = [Desk]::SinkDrops
-DragTo { [Desk]::Glide(300, 60); Start-Sleep -Milliseconds 300 }
+DragTo { [Desk]::Glide(300, 60); [Desk]::Hover(300) }
 Start-Sleep -Milliseconds 2000
 Check ([Desk]::SinkDrops -eq $below + 1) "the drop elsewhere reached the other window"
 Check ([bool](Since | Where-Object { $_ -match "session end" })) "session ended after leaving"
