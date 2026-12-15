@@ -1,3 +1,6 @@
+// Window enumeration and path reading follow wry's `webview2/drag_drop.rs` (MIT OR Apache-2.0,
+// Copyright 2020-2023 Tauri Programme within The Commons Conservancy).
+
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;

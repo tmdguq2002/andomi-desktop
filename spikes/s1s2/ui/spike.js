@@ -73,12 +73,12 @@ listen("spike://drag", (e) => {
   const card = cards.find((c) => c.dataset.card === p.card);
   const name = card ? card.dataset.name : "카드 밖";
   setHot(p.card);
-  $("l-phase").textContent = `드래그 ${p.phase}: ${name}`;
+  $("l-phase").textContent = card ? `드래그 ${p.phase}: ${name}` : "카드 위에 놓아 주세요";
   $("l-pos").textContent =
     `드래그: 화면(${p.screenX}, ${p.screenY})px → 창 논리(${fmt(p.x)}, ${fmt(p.y)})`;
   showScale(p.scale);
 
-  if (p.phase === "drop") {
+  if (p.phase === "drop" || p.phase === "refused") {
     setHot(null);
     if (card) {
       card.classList.add("dropped");

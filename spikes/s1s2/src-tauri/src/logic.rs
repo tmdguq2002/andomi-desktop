@@ -1,5 +1,5 @@
-//! Pure decision code for the spike: window placement, card hit test, position restore,
-//! event coordinate repair and the drag session. No Tauri or Win32 calls, so every display
+//! Pure decision code for the spike: window placement, card hit test, position restore and
+//! the drag session. No Tauri or Win32 calls, so every display
 //! scale can be unit tested in CI.
 //!
 //! The reference point is always the sprite's physical screen position (`anchor`). Window
@@ -254,34 +254,6 @@ pub fn restore(
     }
 }
 
-/// Drag events carry window-local coordinates and are queued. One produced just before the
-/// window grew is relative to the old origin; the origin that lands nearest to the real
-/// cursor is the right one.
-pub fn event_screen_pos(
-    event: Point,
-    origin: Point,
-    previous_origin: Option<Point>,
-    cursor: Option<Point>,
-) -> Point {
-    let at = |o: Point| Point {
-        x: o.x + event.x,
-        y: o.y + event.y,
-    };
-    let current = at(origin);
-    let (Some(prev), Some(c)) = (previous_origin.map(at), cursor) else {
-        return current;
-    };
-    let d = |p: Point| {
-        let (dx, dy) = ((p.x - c.x) as i64, (p.y - c.y) as i64);
-        dx * dx + dy * dy
-    };
-    if d(prev) < d(current) {
-        prev
-    } else {
-        current
-    }
-}
-
 /// File drag as seen by the pet window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Drag {
@@ -339,6 +311,28 @@ pub fn takes_input(p: &Placement, cursor: Point, on_sprite: bool, drag: Drag) ->
             || p.card(cursor).is_some()
             || p.on_panel(cursor)
             || (drag.active() && p.menu.is_some()))
+}
+
+/// A held mouse button, where it was first seen down.
+#[derive(Debug, Clone, Copy)]
+pub struct Press {
+    at: Point,
+    outside: bool,
+}
+
+impl Press {
+    pub fn new(at: Point, window: &Rect) -> Self {
+        Self {
+            at,
+            outside: !window.contains(at),
+        }
+    }
+
+    /// Something from elsewhere may be on its way to us. The window can then take input
+    /// everywhere without stealing a click, because the button is already down.
+    pub fn is_foreign_drag(&self, cursor: Point) -> bool {
+        self.outside && cursor != self.at
+    }
 }
 
 #[cfg(test)]
@@ -572,19 +566,16 @@ mod tests {
     }
 
     #[test]
-    fn stale_drag_event_uses_old_origin() {
-        let (old, new) = (Point { x: 1700, y: 900 }, Point { x: 1440, y: 694 });
-        let cursor = Point { x: 1745, y: 964 };
-        let stale = Point { x: 45, y: 63 };
-        assert_eq!(
-            event_screen_pos(stale, new, Some(old), Some(cursor)),
-            Point { x: 1745, y: 963 }
-        );
-        let fresh = Point { x: 305, y: 270 };
-        assert_eq!(
-            event_screen_pos(fresh, new, Some(old), Some(cursor)),
-            cursor
-        );
-        assert_eq!(event_screen_pos(fresh, new, None, None), cursor);
+    fn only_drags_from_elsewhere_make_the_window_ready_early() {
+        let window = Rect::new(100, 100, 91, 129);
+        let (out, inside) = (Point { x: 10, y: 10 }, Point { x: 101, y: 101 });
+        // Started elsewhere: ready from the first move, wherever the cursor is.
+        let p = Press::new(out, &window);
+        assert!(!p.is_foreign_drag(out), "a plain click changes nothing");
+        assert!(p.is_foreign_drag(Point { x: 11, y: 10 }));
+        assert!(p.is_foreign_drag(inside));
+        // Pressed through our transparent area: the window below keeps its mouse-up.
+        let p = Press::new(inside, &window);
+        assert!(!p.is_foreign_drag(Point { x: 102, y: 101 }));
     }
 }
