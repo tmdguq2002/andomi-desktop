@@ -149,6 +149,7 @@ pub struct UnavailableReason {
 #[serde(rename_all = "camelCase")]
 pub struct HelperAvailability {
     pub available: bool,
+    /// Present if and only if `available` is `false`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "codegen", ts(optional))]
     pub reason: Option<UnavailableReason>,

@@ -11,5 +11,11 @@
     "detail": "CF_HDROP missing",
     "retryable": true,
     "inputPath": "C:\\a\\b.pdf"
+  },
+  {
+    "code": "OUTPUT_EXISTS",
+    "message": "같은 이름의 파일이 이미 있어요",
+    "hint": "기존 파일의 이름을 바꾸거나 옮긴 뒤 다시 해 주세요",
+    "retryable": false
   }
 ]

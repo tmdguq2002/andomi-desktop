@@ -24,7 +24,7 @@ With `-- --check` the command writes nothing and fails if a file is out of date.
 2. Update or add `tests/golden/<Type>.json` (an array of examples) and list it in `tests/golden.rs`.
 3. Regenerate.
 
-A changed golden example for an existing field is a breaking change: it needs `andomi.job/2`
+Once the API has consumers, changing an existing golden example is a breaking change and needs `andomi.job/2`
 (§5.1). Adding an optional field is not.
 
 Tests: `cargo test -p andomi-api --features codegen`

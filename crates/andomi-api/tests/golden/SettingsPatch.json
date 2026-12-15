@@ -2,21 +2,60 @@
   {},
   {
     "pet": {
-      "scale": 1,
-      "alwaysOnTop": true,
-      "hideInPresentation": true,
-      "position": null,
-      "clickAction": "open-menu",
-      "reduceMotion": false
+      "scale": 1.25
     }
   },
   {
-    "schemaVersion": 1,
+    "pet": {
+      "position": {
+        "monitorId": "\\\\.\\DISPLAY1",
+        "x": 10,
+        "y": 20
+      }
+    }
+  },
+  {
+    "pet": {
+      "position": null
+    }
+  },
+  {
+    "startup": {
+      "launchAtLogin": true
+    }
+  },
+  {
+    "helpers": {
+      "bg-remove": {
+        "enabled": false
+      }
+    }
+  },
+  {
+    "helpers": {
+      "bg-remove": {
+        "suffix": null
+      },
+      "pdf-split": {
+        "lastOptions": null
+      }
+    }
+  },
+  {
+    "privacy": {
+      "logFileNames": true
+    }
+  },
+  {
     "pet": {
       "scale": 1,
       "alwaysOnTop": true,
       "hideInPresentation": true,
-      "position": null,
+      "position": {
+        "monitorId": "\\\\.\\DISPLAY1",
+        "x": -100,
+        "y": 20.5
+      },
       "clickAction": "open-menu",
       "reduceMotion": false
     },

@@ -233,7 +233,7 @@ pub enum JobOrigin {
 pub struct JobRequest {
     pub api: JobApi,
     pub helper_id: HelperId,
-    /// Absolute paths. Order is meaningful (merge order).
+    /// Absolute paths. The merge order is the order of this array and nothing else.
     pub inputs: Vec<String>,
     /// Validated against the helper's `optionsSchema`.
     #[cfg_attr(feature = "codegen", ts(type = "Record<string, unknown>"))]
@@ -346,6 +346,8 @@ pub enum ErrorCode {
     OptionInvalid,
     /// No write permission, controlled folder access, ...
     OutputDenied,
+    /// The file already exists (`onConflict: "fail"`), or no numbered name is free.
+    OutputExists,
     OutputDiskFull,
     OutputPathTooLong,
     ModelMissing,

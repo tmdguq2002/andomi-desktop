@@ -56,11 +56,11 @@ impl From<NamingError> for JobError {
             code: match error {
                 NamingError::InvalidSuffix | NamingError::InvalidPath => ErrorCode::OptionInvalid,
                 NamingError::PathTooLong => ErrorCode::OutputPathTooLong,
-                // §5.2 has no dedicated code for an existing output file.
-                NamingError::AlreadyExists => ErrorCode::OutputDenied,
+                NamingError::AlreadyExists => ErrorCode::OutputExists,
             },
             message: error.to_string(),
-            hint: None,
+            hint: (error == NamingError::AlreadyExists)
+                .then(|| "기존 파일의 이름을 바꾸거나 옮긴 뒤 다시 해 주세요".to_owned()),
             detail: None,
             retryable: false,
             input_path: None,
@@ -591,6 +591,18 @@ mod tests {
         let path =
             resolve_output_path(r"C:\a", &output, OnConflict::Overwrite, &[first], |_| false);
         assert_eq!(path.unwrap(), r"C:\a\사진_누끼 (2).png");
+    }
+
+    #[test]
+    fn existing_output_maps_to_output_exists() {
+        let error = JobError::from(NamingError::AlreadyExists);
+        assert_eq!(error.code, ErrorCode::OutputExists);
+        assert!(!error.retryable);
+        assert_eq!(error.message, "같은 이름의 파일이 이미 있어요");
+        assert_eq!(
+            error.hint.as_deref(),
+            Some("기존 파일의 이름을 바꾸거나 옮긴 뒤 다시 해 주세요")
+        );
     }
 
     #[test]

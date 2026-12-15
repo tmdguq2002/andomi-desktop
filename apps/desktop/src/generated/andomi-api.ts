@@ -60,7 +60,7 @@ export type JobOrigin = "drop" | "picker" | "rerun" | "agent" | "menu";
 
 export type JobRequest = { api: JobApi, helperId: HelperId,
 /**
- * Absolute paths. Order is meaningful (merge order).
+ * Absolute paths. The merge order is the order of this array and nothing else.
  */
 inputs: Array<string>,
 /**
@@ -111,7 +111,7 @@ title: string,
  */
 detail: string, metrics?: Record<string, MetricValue>, };
 
-export type ErrorCode = "INPUT_NOT_FOUND" | "INPUT_UNSUPPORTED" | "INPUT_TOO_LARGE" | "INPUT_TOO_MANY" | "INPUT_VIRTUAL_FILE" | "INPUT_ENCRYPTED" | "INPUT_DRM" | "INPUT_CORRUPT" | "OPTION_INVALID" | "OUTPUT_DENIED" | "OUTPUT_DISK_FULL" | "OUTPUT_PATH_TOO_LONG" | "MODEL_MISSING" | "MODEL_LOAD_FAILED" | "OUT_OF_MEMORY" | "DEPENDENCY_MISSING" | "DEPENDENCY_FAILED" | "WORKER_CRASHED" | "TIMEOUT" | "CANCELLED" | "INTERNAL";
+export type ErrorCode = "INPUT_NOT_FOUND" | "INPUT_UNSUPPORTED" | "INPUT_TOO_LARGE" | "INPUT_TOO_MANY" | "INPUT_VIRTUAL_FILE" | "INPUT_ENCRYPTED" | "INPUT_DRM" | "INPUT_CORRUPT" | "OPTION_INVALID" | "OUTPUT_DENIED" | "OUTPUT_EXISTS" | "OUTPUT_DISK_FULL" | "OUTPUT_PATH_TOO_LONG" | "MODEL_MISSING" | "MODEL_LOAD_FAILED" | "OUT_OF_MEMORY" | "DEPENDENCY_MISSING" | "DEPENDENCY_FAILED" | "WORKER_CRASHED" | "TIMEOUT" | "CANCELLED" | "INTERNAL";
 
 export type JobError = { code: ErrorCode,
 /**
@@ -180,7 +180,7 @@ reason?: JobError,
  */
 mode?: string,
 /**
- * Inputs in the default merge order (natural sort).
+ * Natural sort order if the helper's `multiMode` is `combine`, otherwise as received.
  */
 normalizedInputs?: Array<InputFile>,
 /**
@@ -195,11 +195,16 @@ export type JobsListRequest = { limit?: number, };
 export type DialogPickFilesRequest = { helperId: HelperId, };
 
 /**
- * Logical pixels.
+ * Logical pixels. The origin is the top left corner of the window's client area, so
+ * `getBoundingClientRect()` values can be used as they are. Width and height are not negative.
  */
 export type Rect = { x: number, y: number, width: number, height: number, };
 
-export type PetSetMenuOpenRequest = { open: boolean, cardRects: Array<Rect>, };
+export type PetSetMenuOpenRequest = { open: boolean,
+/**
+ * Replaces the previous list. Empty when `open` is `false`.
+ */
+cardRects: Array<Rect>, };
 
 export type AppChannel = "local-test" | "store" | "dev";
 
@@ -216,7 +221,8 @@ export type JobEvent = { "type": "accepted", api: JobApi, ts: string, snapshot: 
 export type PetDragPhase = "enter" | "over" | "drop" | "leave";
 
 /**
- * Payload of `pet://drag`. Coordinates are logical pixels.
+ * Payload of `pet://drag`. Coordinates are logical pixels from the top left corner of the
+ * window's client area, like `Rect`.
  */
 export type PetDragEvent = { phase: PetDragPhase, paths?: Array<string>, x: number, y: number, };
 
@@ -269,9 +275,36 @@ export type Settings = { schemaVersion: 1, pet: PetSettings, startup: StartupSet
 agent?: unknown, };
 
 /**
- * `Partial<Settings>`: only top-level keys may be omitted.
+ * Request of `settings_set`: only the fields to change. Omitted fields keep their value.
+ *
+ * `null` is accepted only for `position`, `suffix` and `lastOptions`, where it clears the value.
+ * `schemaVersion` and `agent` cannot be patched; like unknown fields they have no effect.
  */
-export type SettingsPatch = { schemaVersion?: 1, pet?: PetSettings, startup?: StartupSettings, helpers?: Record<HelperId, HelperSettings>, privacy?: PrivacySettings, agent?: unknown, };
+export type SettingsPatch = { pet?: PetSettingsPatch, startup?: StartupSettingsPatch,
+/**
+ * Only the listed helpers change.
+ */
+helpers?: Record<HelperId, HelperSettingsPatch>, privacy?: PrivacySettingsPatch, };
+
+export type PetSettingsPatch = { scale?: PetScale, alwaysOnTop?: boolean, hideInPresentation?: boolean,
+/**
+ * Replaced as a whole. `null`: default position.
+ */
+position?: PetPosition | null, clickAction?: PetClickAction, reduceMotion?: boolean, };
+
+export type StartupSettingsPatch = { launchAtLogin?: boolean, };
+
+export type HelperSettingsPatch = { enabled?: boolean,
+/**
+ * `null`: back to the helper's default suffix.
+ */
+suffix?: string | null,
+/**
+ * Replaced as a whole. `null`: removed.
+ */
+lastOptions?: Record<string, unknown> | null, };
+
+export type PrivacySettingsPatch = { logFileNames?: boolean, };
 
 export type HelperTier = "P0" | "P1" | "P2";
 
@@ -317,7 +350,11 @@ optionsSchema: Record<string, unknown>, uiSchema: Record<string, unknown>, defau
  */
 export type UnavailableReason = { code: ErrorCode, message: string, };
 
-export type HelperAvailability = { available: boolean, reason?: UnavailableReason, };
+export type HelperAvailability = { available: boolean,
+/**
+ * Present if and only if `available` is `false`.
+ */
+reason?: UnavailableReason, };
 
 /**
  * Manifest plus runtime `availability`.

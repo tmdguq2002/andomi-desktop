@@ -132,6 +132,11 @@
           "type": "string"
         },
         {
+          "const": "OUTPUT_EXISTS",
+          "description": "The file already exists (`onConflict: \"fail\"`), or no numbered name is free.",
+          "type": "string"
+        },
+        {
           "const": "DEPENDENCY_MISSING",
           "description": "For example Hancom Office is not installed.",
           "type": "string"
@@ -244,7 +249,8 @@
           "type": "boolean"
         },
         "reason": {
-          "$ref": "#/$defs/UnavailableReason"
+          "$ref": "#/$defs/UnavailableReason",
+          "description": "Present if and only if `available` is `false`."
         }
       },
       "required": [
@@ -525,6 +531,29 @@
       "required": [
         "enabled"
       ],
+      "type": "object"
+    },
+    "HelperSettingsPatch": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "lastOptions": {
+          "additionalProperties": true,
+          "description": "Replaced as a whole. `null`: removed.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "suffix": {
+          "description": "`null`: back to the helper's default suffix.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "HelperSpeech": {
@@ -876,7 +905,7 @@
           "$ref": "#/$defs/HelperId"
         },
         "inputs": {
-          "description": "Absolute paths. Order is meaningful (merge order).",
+          "description": "Absolute paths. The merge order is the order of this array and nothing else.",
           "items": {
             "type": "string"
           },
@@ -1234,7 +1263,7 @@
       "type": "string"
     },
     "PetDragEvent": {
-      "description": "Payload of `pet://drag`. Coordinates are logical pixels.",
+      "description": "Payload of `pet://drag`. Coordinates are logical pixels from the top left corner of the\nwindow's client area, like `Rect`.",
       "properties": {
         "paths": {
           "items": {
@@ -1303,6 +1332,7 @@
     "PetSetMenuOpenRequest": {
       "properties": {
         "cardRects": {
+          "description": "Replaces the previous list. Empty when `open` is `false`.",
           "items": {
             "$ref": "#/$defs/Rect"
           },
@@ -1354,6 +1384,37 @@
         "clickAction",
         "reduceMotion"
       ],
+      "type": "object"
+    },
+    "PetSettingsPatch": {
+      "properties": {
+        "alwaysOnTop": {
+          "type": "boolean"
+        },
+        "clickAction": {
+          "$ref": "#/$defs/PetClickAction"
+        },
+        "hideInPresentation": {
+          "type": "boolean"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PetPosition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Replaced as a whole. `null`: default position."
+        },
+        "reduceMotion": {
+          "type": "boolean"
+        },
+        "scale": {
+          "$ref": "#/$defs/PetScale"
+        }
+      },
       "type": "object"
     },
     "PetVisibilityEvent": {
@@ -1419,7 +1480,7 @@
           "type": "boolean"
         },
         "normalizedInputs": {
-          "description": "Inputs in the default merge order (natural sort).",
+          "description": "Natural sort order if the helper's `multiMode` is `combine`, otherwise as received.",
           "items": {
             "$ref": "#/$defs/InputFile"
           },
@@ -1454,6 +1515,14 @@
       "required": [
         "logFileNames"
       ],
+      "type": "object"
+    },
+    "PrivacySettingsPatch": {
+      "properties": {
+        "logFileNames": {
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "ProcessorCapability": {
@@ -1531,7 +1600,7 @@
       "type": "object"
     },
     "Rect": {
-      "description": "Logical pixels.",
+      "description": "Logical pixels. The origin is the top left corner of the window's client area, so\n`getBoundingClientRect()` values can be used as they are. Width and height are not negative.",
       "properties": {
         "height": {
           "format": "double",
@@ -1700,30 +1769,23 @@
       "type": "object"
     },
     "SettingsPatch": {
-      "description": "`Partial<Settings>`: only top-level keys may be omitted.",
+      "description": "Request of `settings_set`: only the fields to change. Omitted fields keep their value.\n\n`null` is accepted only for `position`, `suffix` and `lastOptions`, where it clears the value.\n`schemaVersion` and `agent` cannot be patched; like unknown fields they have no effect.",
       "properties": {
-        "agent": true,
         "helpers": {
           "additionalProperties": {
-            "$ref": "#/$defs/HelperSettings"
+            "$ref": "#/$defs/HelperSettingsPatch"
           },
+          "description": "Only the listed helpers change.",
           "type": "object"
         },
         "pet": {
-          "$ref": "#/$defs/PetSettings"
+          "$ref": "#/$defs/PetSettingsPatch"
         },
         "privacy": {
-          "$ref": "#/$defs/PrivacySettings"
-        },
-        "schemaVersion": {
-          "enum": [
-            1,
-            null
-          ],
-          "type": "integer"
+          "$ref": "#/$defs/PrivacySettingsPatch"
         },
         "startup": {
-          "$ref": "#/$defs/StartupSettings"
+          "$ref": "#/$defs/StartupSettingsPatch"
         }
       },
       "type": "object"
@@ -1738,6 +1800,14 @@
       "required": [
         "launchAtLogin"
       ],
+      "type": "object"
+    },
+    "StartupSettingsPatch": {
+      "properties": {
+        "launchAtLogin": {
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "UnavailableReason": {

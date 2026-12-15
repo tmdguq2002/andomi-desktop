@@ -2,11 +2,16 @@
 //!
 //! Grammar: comma-separated items, each `N`, `N-M` or `N-` (to the last page). Pages are
 //! 1-based and ranges inclusive. Whitespace around numbers, `-` and `,` is ignored. The order
-//! of the items is kept. Anything else is an error, nothing is silently corrected.
+//! of the items is kept, and so are repeated and overlapping pages: `1-3,3-5` puts page 3
+//! into both parts. Anything else is an error, nothing is silently corrected.
 
 use std::fmt;
 
 use crate::{ErrorCode, JobError};
+
+/// Most pages one input may select, counting repeats. A longer document raises the limit to its
+/// own page count.
+pub const MAX_SELECTED_PAGES: u32 = 10_000;
 
 /// Inclusive, 1-based. Displays as `1-3`, or `5` for a single page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -60,9 +65,9 @@ pub enum PageRangeError {
         item: String,
         total_pages: u32,
     },
-    /// A page appears in more than one item. `item` is the later one in page order.
-    Duplicate {
-        item: String,
+    /// All items together select more pages than allowed.
+    TooManyPages {
+        limit: u32,
     },
 }
 
@@ -78,7 +83,9 @@ impl fmt::Display for PageRangeError {
             Self::OutOfRange { item, total_pages } => {
                 write!(f, "이 문서는 {total_pages}쪽까지 있어요: \"{item}\"")
             }
-            Self::Duplicate { item } => write!(f, "같은 쪽이 두 번 들어 있어요: \"{item}\""),
+            Self::TooManyPages { limit } => {
+                write!(f, "한 번에 {limit}쪽까지만 만들 수 있어요")
+            }
         }
     }
 }
@@ -108,12 +115,14 @@ pub fn parse_page_ranges(input: &str, total_pages: u32) -> Result<Vec<PageRange>
         .map(|item| parse_item(item.trim(), total_pages))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut sorted = ranges.clone();
-    sorted.sort_unstable();
-    if let Some(pair) = sorted.windows(2).find(|pair| pair[1].start <= pair[0].end) {
-        return Err(PageRangeError::Duplicate {
-            item: pair[1].to_string(),
-        });
+    // Stops inputs like "1-,1-,1-,..." from producing endless output.
+    let limit = MAX_SELECTED_PAGES.max(total_pages);
+    let selected: u64 = ranges
+        .iter()
+        .map(|range| u64::from(range.end - range.start) + 1)
+        .sum();
+    if selected > u64::from(limit) {
+        return Err(PageRangeError::TooManyPages { limit });
     }
     Ok(ranges)
 }
@@ -243,14 +252,27 @@ mod tests {
     }
 
     #[test]
-    fn rejects_duplicates_and_overlaps() {
-        for input in ["1,1", "1-3,3", "1-3,2-5", "5,1-", "1-9,2-3,20"] {
-            let result = parse(input, 20);
-            assert!(
-                matches!(result, Err(PageRangeError::Duplicate { .. })),
-                "{input:?}: {result:?}"
-            );
-        }
+    fn keeps_duplicates_and_overlaps() {
+        assert_eq!(parse("1-3,3", 12).unwrap(), "1..3 3..3");
+        assert_eq!(parse("1-3,3-5", 12).unwrap(), "1..3 3..5");
+        assert_eq!(parse("1,1,2", 12).unwrap(), "1..1 1..1 2..2");
+        assert_eq!(parse("5,1-", 6).unwrap(), "5..5 1..6");
+    }
+
+    #[test]
+    fn limits_the_number_of_selected_pages() {
+        let error = |limit| Err(PageRangeError::TooManyPages { limit });
+        // Short document: 10,000 pages in total.
+        let hundred_times = vec!["1-"; 100].join(",");
+        assert!(parse(&hundred_times, 100).is_ok());
+        assert_eq!(parse(&format!("{hundred_times},1"), 100), error(10_000));
+        // Long document: every page once.
+        assert!(parse("1-", 10_001).is_ok());
+        assert_eq!(parse("1-,1", 10_001), error(10_001));
+        // The sum does not fit into u32.
+        assert_eq!(parse("1-,1-", u32::MAX), error(u32::MAX));
+        let job_error = JobError::from(parse_page_ranges("1-,1", 10_001).unwrap_err());
+        assert_eq!(job_error.code, ErrorCode::OptionInvalid);
     }
 
     #[test]

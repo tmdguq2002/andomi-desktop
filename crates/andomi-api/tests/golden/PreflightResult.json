@@ -24,9 +24,7 @@
       }
     ],
     "needsOptions": true,
-    "defaultOptions": {
-      "order": []
-    },
+    "defaultOptions": {},
     "warnings": [
       "파일이 커서 1분쯤 걸려요"
     ]

@@ -77,7 +77,8 @@ pub enum PetDragPhase {
     Leave,
 }
 
-/// Payload of `pet://drag`. Coordinates are logical pixels.
+/// Payload of `pet://drag`. Coordinates are logical pixels from the top left corner of the
+/// window's client area, like `Rect`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]

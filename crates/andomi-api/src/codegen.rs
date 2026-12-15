@@ -107,6 +107,10 @@ fn collect() -> Output {
         PrivacySettings,
         Settings,
         SettingsPatch,
+        PetSettingsPatch,
+        StartupSettingsPatch,
+        HelperSettingsPatch,
+        PrivacySettingsPatch,
     );
     // §7.1 helper manifest
     add!(
@@ -232,7 +236,7 @@ fn json_schema() -> String {
 }
 
 /// schemars describes an omittable `Option<T>` as `T | null`. The contract is `key?: T`: such
-/// keys are left out, never `null`.
+/// keys are left out, never `null`. Fields where `null` has a meaning carry `x-nullable`.
 fn forbid_null_in_optional_properties(schema: &mut Value) {
     match schema {
         Value::Object(map) => {
@@ -261,6 +265,9 @@ fn forbid_null_in_optional_properties(schema: &mut Value) {
 
 fn remove_null(property: &mut Value) {
     let Value::Object(map) = property else { return };
+    if map.remove("x-nullable").is_some() {
+        return;
+    }
     if let Some(Value::Array(types)) = map.get_mut("type") {
         types.retain(|t| t != "null");
         if let [only] = types.as_slice() {
@@ -332,6 +339,19 @@ mod tests {
             property("RunOutput", "suffix")["type"],
             json!(["string", "null"])
         );
+        // The three settings that can be cleared.
+        let patch = "HelperSettingsPatch";
+        assert_eq!(property(patch, "suffix")["type"], json!(["string", "null"]));
+        assert_eq!(
+            property(patch, "lastOptions")["type"],
+            json!(["object", "null"])
+        );
+        assert_eq!(
+            property("PetSettingsPatch", "position")["anyOf"][1],
+            json!({ "type": "null" })
+        );
+        assert_eq!(property(patch, "enabled")["type"], "boolean");
+        assert!(!json_schema().contains("x-nullable"));
     }
 
     #[test]

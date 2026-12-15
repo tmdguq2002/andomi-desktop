@@ -93,7 +93,7 @@ pub struct PreflightResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "codegen", ts(optional))]
     pub mode: Option<String>,
-    /// Inputs in the default merge order (natural sort).
+    /// Natural sort order if the helper's `multiMode` is `combine`, otherwise as received.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "codegen", ts(optional))]
     pub normalized_inputs: Option<Vec<InputFile>>,
@@ -134,7 +134,8 @@ pub struct DialogPickFilesRequest {
     pub helper_id: HelperId,
 }
 
-/// Logical pixels.
+/// Logical pixels. The origin is the top left corner of the window's client area, so
+/// `getBoundingClientRect()` values can be used as they are. Width and height are not negative.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +151,7 @@ pub struct Rect {
 #[serde(rename_all = "camelCase")]
 pub struct PetSetMenuOpenRequest {
     pub open: bool,
+    /// Replaces the previous list. Empty when `open` is `false`.
     pub card_rects: Vec<Rect>,
 }
 
