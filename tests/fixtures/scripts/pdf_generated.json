@@ -1,0 +1,132 @@
+{
+ "bookmarks_links_6p.pdf": {
+  "bytes": 11445,
+  "pypdf": "pages=6 sizes=1 outline",
+  "sha256": "9424056a353295c878e02f68ed4e0dd272ca03d24eb49870385b82bc6cf74cf3"
+ },
+ "corrupt_bad_startxref.pdf": {
+  "bytes": 20060,
+  "pypdf": "pages=10 sizes=1",
+  "sha256": "b1bfed0ea8281768be6820574645418cd443a8b823f1b461b8b89b5e8d50b8f2"
+ },
+ "corrupt_header_zeroed.pdf": {
+  "bytes": 20059,
+  "pypdf": "pages=10 sizes=1",
+  "sha256": "ae688111ac04827319b1837439fb336f3b3f121c83b5af4a0f4c56fc50a39226"
+ },
+ "corrupt_stream_garbage.pdf": {
+  "bytes": 20059,
+  "pypdf": "pages=10 sizes=1",
+  "sha256": "bd50ddfd42c4b677324e52d90038bcd4ccbb9c6522e761d744e72926002af332"
+ },
+ "corrupt_truncated.pdf": {
+  "bytes": 12035,
+  "pypdf": "pypdf error: PdfStreamError",
+  "sha256": "56ffc27487988ccd73981bd8e7726a3005e6492cbf08562cbb66553d17edb5ee"
+ },
+ "drm_like_encrypted.pdf": {
+  "bytes": 20086,
+  "pypdf": "pypdf error: PdfStreamError",
+  "sha256": "0679d3026b4d83fc82e85561e9cff882259cf774c9739679ba6c60f84c1d9c01"
+ },
+ "empty_0byte.pdf": {
+  "bytes": 0,
+  "pypdf": "pypdf error: EmptyFileError",
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "encrypted_open_pw_aes256.pdf": {
+  "bytes": 7331,
+  "pypdf": "encrypted (open password required)",
+  "sha256": "6143461f08fd38155f0c7589c83720ec17d5436ad4c34d9473f168aa6399a3b2"
+ },
+ "encrypted_open_pw_rc4_128.pdf": {
+  "bytes": 6265,
+  "pypdf": "encrypted (open password required)",
+  "sha256": "75d6de435d7bc7339e81aa49c8075e497fa6123f898d36b4698e0eb869e6e2a9"
+ },
+ "encrypted_owner_only_aes128.pdf": {
+  "bytes": 7074,
+  "pypdf": "encrypted (owner pw only), pages=3",
+  "sha256": "f10cd3b9a702a51f5a123bb0f578e036bcc9c4ee8789fdfaa34843e76208b896"
+ },
+ "form_acroform_2p.pdf": {
+  "bytes": 17369,
+  "pypdf": "pages=2 sizes=1 fields=7",
+  "sha256": "617551155ced1da3b5a5a15be3dbc915dbf2ea98059d7cf061a0a49a3953097b"
+ },
+ "incremental_update_4p.pdf": {
+  "bytes": 7636,
+  "pypdf": "pages=4 sizes=1",
+  "sha256": "c04e0d113e11913e3bf83406e60d79d21e8c21707ca7ad7b1c82f49fe44bf921"
+ },
+ "large_500p.pdf": {
+  "bytes": 688357,
+  "pypdf": "pages=500 sizes=1 outline",
+  "sha256": "48af69138afee99e93ff61755722c42abcb214636d003f23e651830b22b5976a"
+ },
+ "merge_a_3p.pdf": {
+  "bytes": 5977,
+  "pypdf": "pages=3 sizes=1",
+  "sha256": "6176b4820b1b04721e0517250bedf5d32bad81f88abba00388dd1f7808018cdb"
+ },
+ "merge_b_2p.pdf": {
+  "bytes": 4907,
+  "pypdf": "pages=2 sizes=1",
+  "sha256": "24e399c942d4d3c80d60cbc572bbd5932eb2603c8b3a595595024b8100bc5346"
+ },
+ "merge_c_1p_landscape.pdf": {
+  "bytes": 3854,
+  "pypdf": "pages=1 sizes=1",
+  "sha256": "bd46b055f23ecfaad78a74ebce3137d35e590660b52fe96b2fb10625251904da"
+ },
+ "merge_d_1p_letter.pdf": {
+  "bytes": 3829,
+  "pypdf": "pages=1 sizes=1",
+  "sha256": "ebae2c7978f4563eaca41e3a82a455069bbbaf70fc347f8dec54d6a4c26e3661"
+ },
+ "mixed_sizes_rotation_12p.pdf": {
+  "bytes": 11422,
+  "pypdf": "pages=12 sizes=11",
+  "sha256": "a3587f7e3c90867ba3e0bffbbe1353f5c440be7be368488f124f41da831b0138"
+ },
+ "not_pdf_html.pdf": {
+  "bytes": 157,
+  "pypdf": "pypdf error: PdfStreamError",
+  "sha256": "864a1ab12b5af8d88b385bdeaf659b7300d9d64cbf2310ebabc87bbca86a0e1f"
+ },
+ "scan_image_only_4p.pdf": {
+  "bytes": 1841204,
+  "pypdf": "pages=4 sizes=1",
+  "sha256": "20f69217334b033119793aad6c7c5a2bf6e83cc00c7299f19bced2e2c744c7fa"
+ },
+ "text_ko_10p.pdf": {
+  "bytes": 20059,
+  "pypdf": "pages=10 sizes=1",
+  "sha256": "67f6e78c47d480ade717831a6680885f484cef00a2274dff0888e1ef0c55f75c"
+ },
+ "with_attachment_3p.pdf": {
+  "bytes": 6278,
+  "pypdf": "pages=3 sizes=1 attachments=1",
+  "sha256": "085ac234cfcd9e8114858afe8f6b49da4382826c8936188f0aad4e9392dfbcef"
+ },
+ "자모분리_NFD_파일명.pdf": {
+  "bytes": 4907,
+  "pypdf": "pages=2 sizes=1",
+  "sha256": "24e399c942d4d3c80d60cbc572bbd5932eb2603c8b3a595595024b8100bc5346"
+ },
+ "공백 과 괄호 (최종) [v2] 복사본.pdf": {
+  "bytes": 5977,
+  "pypdf": "pages=3 sizes=1",
+  "sha256": "6176b4820b1b04721e0517250bedf5d32bad81f88abba00388dd1f7808018cdb"
+ },
+ "아주긴한글파일명아주긴한글파일명아주긴한글파일명아주긴한글파일명아주긴한글파일명아주긴한글파일명아주긴한글파일명아주긴한글파일명아주긴한글파일명아주긴한글파일명.pdf": {
+  "bytes": 3854,
+  "pypdf": "pages=1 sizes=1",
+  "sha256": "bd46b055f23ecfaad78a74ebce3137d35e590660b52fe96b2fb10625251904da"
+ },
+ "한글파일명_시험문서.pdf": {
+  "bytes": 4907,
+  "pypdf": "pages=2 sizes=1",
+  "sha256": "24e399c942d4d3c80d60cbc572bbd5932eb2603c8b3a595595024b8100bc5346"
+ }
+}

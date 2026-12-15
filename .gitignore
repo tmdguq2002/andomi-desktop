@@ -24,8 +24,15 @@ models/**/*.part
 # Corporate original artwork: never commit (public repository)
 assets/source/*.ai
 
-# Test fixtures are committed separately by QA-01
-tests/fixtures/
+# Fixture images: only self-generated ones are tracked. Downloaded photos (real people)
+# and anything derived from them must never be committed.
+tests/fixtures/images/**
+!tests/fixtures/images/*/
+!tests/fixtures/images/logo/logo_0[1-5]_*
+!tests/fixtures/images/png/png_0[124]_*
+!tests/fixtures/images/format/format_03_*
+!tests/fixtures/images/format/format_1[123]_*
+!tests/fixtures/images/large/large_9[01]_*
 
 # Signing material: never commit
 *.pfx

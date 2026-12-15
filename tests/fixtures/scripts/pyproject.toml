@@ -1,0 +1,15 @@
+[project]
+name = "andomi-fixtures"
+version = "0.1.0"
+description = "Andomi test fixture generators (QA-01). Permissive-licensed tools only (no PyMuPDF/AGPL)."
+requires-python = ">=3.10"
+dependencies = [
+    "pypdf>=5.0",        # BSD-3-Clause
+    "reportlab>=4.0",    # BSD-3-Clause
+    "pillow>=10.0",      # MIT-CMU (HPND)
+    "cryptography>=42",  # Apache-2.0/BSD, pypdf AES encryption
+    "python-hwpx>=7.3",
+]
+
+[tool.uv]
+package = false
