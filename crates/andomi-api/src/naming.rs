@@ -87,6 +87,14 @@ impl OutputName {
             .nfc()
             .collect();
         let ext: String = ext.chars().map(replace_forbidden).nfc().collect();
+        // Windows silently drops dots and spaces at the end of a name.
+        let trailing = ['.', ' '];
+        let ext = ext.trim_end_matches(trailing).to_owned();
+        let stem = if ext.is_empty() {
+            stem.trim_end_matches(trailing).to_owned()
+        } else {
+            stem
+        };
         // "CON.pdf" is the console device, whatever the extension.
         let stem = if is_reserved_name(&format!("{stem}{ext}")) {
             format!("_{stem}")
@@ -186,6 +194,9 @@ fn named(
         return Err(NamingError::InvalidSuffix);
     }
     let (stem, _) = split_name(file_name(input));
+    if stem.is_empty() {
+        return Err(NamingError::InvalidPath);
+    }
     Ok(OutputName::new(stem, suffix.unwrap_or(default_suffix), ext))
 }
 
@@ -196,9 +207,10 @@ pub fn temp_file_name(job_id: &JobId, n: u32) -> String {
 
 /// Chooses the final path in `dir`.
 ///
-/// `is_taken` receives a full path and reports whether it exists or is already reserved by
-/// another output of the same job. An input file is never chosen, not even with `Overwrite`:
-/// that case falls back to renaming.
+/// `is_taken` receives a full path and reports whether it exists. `protected` lists the inputs
+/// of the job and the outputs it has already produced. Those are never chosen, not even with
+/// `Overwrite`: that case falls back to renaming. Otherwise `a.jpg` and `a.png` in one batch
+/// would both end up in `a_누끼.png`.
 ///
 /// The result is meant for display and for the API. Pass it through [`to_fs_path`] before any
 /// file system call.
@@ -206,18 +218,18 @@ pub fn resolve_output_path(
     dir: &str,
     name: &OutputName,
     on_conflict: OnConflict,
-    inputs: &[String],
+    protected: &[String],
     is_taken: impl Fn(&str) -> bool,
 ) -> Result<String, NamingError> {
-    let input_keys: Vec<String> = inputs.iter().map(|input| path_key(input)).collect();
-    let is_input = |path: &str| input_keys.contains(&path_key(path));
+    let protected_keys: Vec<String> = protected.iter().map(|path| path_key(path)).collect();
+    let is_protected = |path: &str| protected_keys.contains(&path_key(path));
 
     let wanted = join(dir, &name.file_name());
     // Checked first, so that an over-long name is reported as such and not as a conflict.
     to_fs_path(&wanted)?;
     match on_conflict {
-        OnConflict::Overwrite if !is_input(&wanted) => return Ok(wanted),
-        OnConflict::Fail if is_input(&wanted) || is_taken(&wanted) => {
+        OnConflict::Overwrite if !is_protected(&wanted) => return Ok(wanted),
+        OnConflict::Fail if is_protected(&wanted) || is_taken(&wanted) => {
             return Err(NamingError::AlreadyExists)
         }
         OnConflict::Fail => return Ok(wanted),
@@ -226,7 +238,7 @@ pub fn resolve_output_path(
     let path = name
         .candidates()
         .map(|candidate| join(dir, &candidate))
-        .find(|path| !is_input(path) && !is_taken(path))
+        .find(|path| !is_protected(path) && !is_taken(path))
         .ok_or(NamingError::AlreadyExists)?;
     to_fs_path(&path)?;
     Ok(path)
@@ -570,6 +582,22 @@ mod tests {
         );
         assert_eq!(resolve(OnConflict::Rename).unwrap(), r"C:\a\사진 (2).jpg");
         assert_eq!(resolve(OnConflict::Fail), Err(NamingError::AlreadyExists));
+    }
+
+    #[test]
+    fn outputs_of_the_same_job_are_not_overwritten() {
+        let first = r"C:\a\사진_누끼.png".to_owned();
+        let output = bg_remove(r"C:\a\사진.png", None).unwrap();
+        let path =
+            resolve_output_path(r"C:\a", &output, OnConflict::Overwrite, &[first], |_| false);
+        assert_eq!(path.unwrap(), r"C:\a\사진_누끼 (2).png");
+    }
+
+    #[test]
+    fn trailing_dots_and_spaces() {
+        assert_eq!(name(face_blur(r"C:\사진", Some("_x. "))), "사진_x");
+        assert_eq!(name(face_blur("C:\\사진.jpg ", None)), "사진_블러.jpg");
+        assert_eq!(bg_remove(r"C:\a\", None), Err(NamingError::InvalidPath));
     }
 
     #[test]

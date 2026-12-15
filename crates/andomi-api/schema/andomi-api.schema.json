@@ -244,14 +244,7 @@
           "type": "boolean"
         },
         "reason": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/UnavailableReason"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/UnavailableReason"
         }
       },
       "required": [
@@ -294,14 +287,7 @@
           "$ref": "#/$defs/HelperAccepts"
         },
         "agentTool": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/HelperAgentTool"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/HelperAgentTool"
         },
         "availability": {
           "$ref": "#/$defs/HelperAvailability"
@@ -331,14 +317,7 @@
           "$ref": "#/$defs/HelperOutput"
         },
         "redirect": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/HelperRedirect"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/HelperRedirect"
         },
         "requires": {
           "$ref": "#/$defs/HelperRequires"
@@ -392,14 +371,7 @@
           "$ref": "#/$defs/HelperAccepts"
         },
         "agentTool": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/HelperAgentTool"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/HelperAgentTool"
         },
         "card": {
           "$ref": "#/$defs/HelperCard"
@@ -426,14 +398,7 @@
           "$ref": "#/$defs/HelperOutput"
         },
         "redirect": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/HelperRedirect"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/HelperRedirect"
         },
         "requires": {
           "$ref": "#/$defs/HelperRequires"
@@ -551,16 +516,10 @@
         },
         "lastOptions": {
           "additionalProperties": true,
-          "type": [
-            "object",
-            "null"
-          ]
+          "type": "object"
         },
         "suffix": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "required": [
@@ -649,23 +608,14 @@
         },
         "detail": {
           "description": "For developers: logs and the details view only.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "hint": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "inputPath": {
           "description": "Which input caused the error.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "message": {
           "description": "Korean sentence for the user.",
@@ -781,14 +731,7 @@
               "type": "array"
             },
             "partial": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/JobPartial"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/JobPartial"
             },
             "summary": {
               "$ref": "#/$defs/JobSummary"
@@ -927,10 +870,7 @@
         },
         "clientRequestId": {
           "description": "Lets the core drop duplicate submissions.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "helperId": {
           "$ref": "#/$defs/HelperId"
@@ -951,24 +891,10 @@
           "$ref": "#/$defs/JobOrigin"
         },
         "output": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/OutputPolicyPatch"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/OutputPolicyPatch"
         },
         "parentJobId": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobId"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/JobId",
           "description": "Original job when `origin` is `rerun`."
         }
       },
@@ -990,26 +916,13 @@
         "elapsedMs": {
           "format": "uint64",
           "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "error": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobError"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/JobError"
         },
         "finishedAt": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "helperId": {
           "$ref": "#/$defs/HelperId"
@@ -1021,52 +934,25 @@
           "items": {
             "$ref": "#/$defs/OutputFile"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         },
         "partial": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobPartial"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/JobPartial"
         },
         "progress": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Progress"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/Progress"
         },
         "request": {
           "$ref": "#/$defs/JobRequest"
         },
         "startedAt": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "state": {
           "$ref": "#/$defs/JobState"
         },
         "summary": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobSummary"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/JobSummary"
         }
       },
       "required": [
@@ -1098,10 +984,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/MetricValue"
           },
-          "type": [
-            "object",
-            "null"
-          ]
+          "type": "object"
         },
         "title": {
           "description": "Feature name shown to the user: \"배경 지우기\".",
@@ -1119,10 +1002,7 @@
         "limit": {
           "format": "uint32",
           "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         }
       },
       "type": "object"
@@ -1137,14 +1017,7 @@
           "type": "object"
         },
         "output": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/OutputPolicyPatch"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/OutputPolicyPatch"
         }
       },
       "required": [
@@ -1301,10 +1174,7 @@
         },
         "suffix": {
           "description": "Omitted: the helper's default suffix.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "required": [
@@ -1317,30 +1187,13 @@
       "description": "`Partial<OutputPolicy>`.",
       "properties": {
         "dir": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/OutputDir"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/OutputDir"
         },
         "onConflict": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/OnConflict"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/OnConflict"
         },
         "suffix": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "type": "object"
@@ -1387,10 +1240,7 @@
           "items": {
             "type": "string"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         },
         "phase": {
           "$ref": "#/$defs/PetDragPhase"
@@ -1562,10 +1412,7 @@
         },
         "mode": {
           "description": "Helper-defined, for example `merge` or `split`.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "needsOptions": {
           "description": "Show the options UI before submitting.",
@@ -1576,30 +1423,17 @@
           "items": {
             "$ref": "#/$defs/InputFile"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         },
         "reason": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobError"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/JobError",
           "description": "Why the helper does not accept the inputs."
         },
         "warnings": {
           "items": {
             "type": "string"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         }
       },
       "required": [
@@ -1631,20 +1465,10 @@
           "$ref": "#/$defs/HelperId"
         },
         "reason": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/UnavailableReason"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/UnavailableReason"
         },
         "version": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "required": [
@@ -1658,10 +1482,7 @@
         "current": {
           "format": "uint32",
           "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "message": {
           "description": "Korean sentence for the speech bubble.",
@@ -1684,10 +1505,7 @@
         "total": {
           "format": "uint32",
           "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         }
       },
       "required": [
@@ -1889,50 +1707,23 @@
           "additionalProperties": {
             "$ref": "#/$defs/HelperSettings"
           },
-          "type": [
-            "object",
-            "null"
-          ]
+          "type": "object"
         },
         "pet": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PetSettings"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/PetSettings"
         },
         "privacy": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PrivacySettings"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/PrivacySettings"
         },
         "schemaVersion": {
           "enum": [
             1,
             null
           ],
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "startup": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/StartupSettings"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/StartupSettings"
         }
       },
       "type": "object"
@@ -2143,10 +1934,7 @@
       ],
       "properties": {
         "id": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "v": {
           "const": 1,

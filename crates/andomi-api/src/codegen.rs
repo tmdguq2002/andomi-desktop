@@ -210,21 +210,72 @@ fn typescript() -> String {
         ts.push_str(&format!("  \"{name}\": {payload};\n"));
     }
     ts.push_str("};\n");
-    ts
+    // ts-rs leaves trailing spaces before comments.
+    ts.lines()
+        .map(|line| line.trim_end().to_owned() + "\n")
+        .collect()
 }
 
 /// One document with every type under `$defs`; refer to `#/$defs/JobRequest` and so on.
 fn json_schema() -> String {
-    let mut generator = collect().schema;
+    let mut definitions = Value::Object(collect().schema.take_definitions(true));
+    forbid_null_in_optional_properties(&mut definitions);
     let schema = sort_keys(json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "andomi-api",
         "description": "andomi.job/1 and andomi.worker/1. Generated from crates/andomi-api, do not edit.",
-        "$defs": generator.take_definitions(true),
+        "$defs": definitions,
     }));
     let mut text = serde_json::to_string_pretty(&schema).expect("schema is valid JSON");
     text.push('\n');
     text
+}
+
+/// schemars describes an omittable `Option<T>` as `T | null`. The contract is `key?: T`: such
+/// keys are left out, never `null`.
+fn forbid_null_in_optional_properties(schema: &mut Value) {
+    match schema {
+        Value::Object(map) => {
+            let required = map.get("required").cloned().unwrap_or_default();
+            let is_required = |key: &str| {
+                required
+                    .as_array()
+                    .is_some_and(|keys| keys.iter().any(|k| k == key))
+            };
+            if let Some(Value::Object(properties)) = map.get_mut("properties") {
+                for (key, property) in properties {
+                    if !is_required(key) {
+                        remove_null(property);
+                    }
+                }
+            }
+            map.values_mut()
+                .for_each(forbid_null_in_optional_properties);
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(forbid_null_in_optional_properties),
+        _ => {}
+    }
+}
+
+fn remove_null(property: &mut Value) {
+    let Value::Object(map) = property else { return };
+    if let Some(Value::Array(types)) = map.get_mut("type") {
+        types.retain(|t| t != "null");
+        if let [only] = types.as_slice() {
+            let only = only.clone();
+            map.insert("type".to_owned(), only);
+        }
+    }
+    if let Some(Value::Array(variants)) = map.get_mut("anyOf") {
+        variants.retain(|v| *v != json!({ "type": "null" }));
+        if let [Value::Object(only)] = variants.as_slice() {
+            let only = only.clone();
+            map.remove("anyOf");
+            map.extend(only);
+        }
+    }
 }
 
 /// Keeps the output stable even if another crate enables `serde_json/preserve_order`.
@@ -265,6 +316,22 @@ mod tests {
         for name in &out.referenced {
             assert!(out.declared.contains(name), "{name} is not exported");
         }
+    }
+
+    #[test]
+    fn only_required_properties_are_nullable() {
+        let schema: Value = serde_json::from_str(&json_schema()).unwrap();
+        let property = |ty: &str, key: &str| schema["$defs"][ty]["properties"][key].clone();
+        assert_eq!(property("JobError", "hint")["type"], "string");
+        assert_eq!(property("JobSnapshot", "error")["$ref"], "#/$defs/JobError");
+        assert_eq!(
+            property("Progress", "percent")["type"],
+            json!(["integer", "null"])
+        );
+        assert_eq!(
+            property("RunOutput", "suffix")["type"],
+            json!(["string", "null"])
+        );
     }
 
     #[test]

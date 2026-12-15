@@ -21,15 +21,15 @@ export type HelperId = string;
 
 export type FileKind = "image" | "pdf" | "hwp" | "hwpx" | "other";
 
-export type InputFile = { 
+export type InputFile = {
 /**
  * Absolute Windows path (drive letter or UNC).
  */
-path: string, 
+path: string,
 /**
  * Display name including the extension.
  */
-name: string, 
+name: string,
 /**
  * Lowercase, with the leading dot: `.jpg`.
  */
@@ -45,7 +45,7 @@ export type OnConflict = "rename" | "overwrite" | "fail";
 /**
  * `Default` is the documented default: same folder as the input, helper suffix, rename.
  */
-export type OutputPolicy = { dir: OutputDir, 
+export type OutputPolicy = { dir: OutputDir,
 /**
  * Omitted: the helper's default suffix.
  */
@@ -58,19 +58,19 @@ export type OutputPolicyPatch = { dir?: OutputDir, suffix?: string, onConflict?:
 
 export type JobOrigin = "drop" | "picker" | "rerun" | "agent" | "menu";
 
-export type JobRequest = { api: JobApi, helperId: HelperId, 
+export type JobRequest = { api: JobApi, helperId: HelperId,
 /**
  * Absolute paths. Order is meaningful (merge order).
  */
-inputs: Array<string>, 
+inputs: Array<string>,
 /**
  * Validated against the helper's `optionsSchema`.
  */
-options: Record<string, unknown>, output?: OutputPolicyPatch, origin: JobOrigin, 
+options: Record<string, unknown>, output?: OutputPolicyPatch, origin: JobOrigin,
 /**
  * Lets the core drop duplicate submissions.
  */
-clientRequestId?: string, 
+clientRequestId?: string,
 /**
  * Original job when `origin` is `rerun`.
  */
@@ -78,15 +78,15 @@ parentJobId?: JobId, };
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
-export type Progress = { 
+export type Progress = {
 /**
  * Machine key: `validate`, `load_model`, `infer`, `postprocess`, `write`, `open_doc`, `pages`, ...
  */
-stage: string, 
+stage: string,
 /**
  * Korean sentence for the speech bubble.
  */
-message: string, 
+message: string,
 /**
  * 0 to 100, or `null` when unknown.
  */
@@ -101,11 +101,11 @@ export type OutputFile = { path: string, name: string, kind: FileKind, sizeBytes
  */
 export type MetricValue = number | string;
 
-export type JobSummary = { 
+export type JobSummary = {
 /**
  * Feature name shown to the user: "배경 지우기".
  */
-title: string, 
+title: string,
 /**
  * "사진 3장 완료", "12쪽 → 3개 파일".
  */
@@ -113,15 +113,15 @@ detail: string, metrics?: Record<string, MetricValue>, };
 
 export type ErrorCode = "INPUT_NOT_FOUND" | "INPUT_UNSUPPORTED" | "INPUT_TOO_LARGE" | "INPUT_TOO_MANY" | "INPUT_VIRTUAL_FILE" | "INPUT_ENCRYPTED" | "INPUT_DRM" | "INPUT_CORRUPT" | "OPTION_INVALID" | "OUTPUT_DENIED" | "OUTPUT_DISK_FULL" | "OUTPUT_PATH_TOO_LONG" | "MODEL_MISSING" | "MODEL_LOAD_FAILED" | "OUT_OF_MEMORY" | "DEPENDENCY_MISSING" | "DEPENDENCY_FAILED" | "WORKER_CRASHED" | "TIMEOUT" | "CANCELLED" | "INTERNAL";
 
-export type JobError = { code: ErrorCode, 
+export type JobError = { code: ErrorCode,
 /**
  * Korean sentence for the user.
  */
-message: string, hint?: string, 
+message: string, hint?: string,
 /**
  * For developers: logs and the details view only.
  */
-detail?: string, retryable: boolean, 
+detail?: string, retryable: boolean,
 /**
  * Which input caused the error.
  */
@@ -132,7 +132,7 @@ inputPath?: string, };
  */
 export type JobPartial = { succeeded: number, failed: number, errors: Array<JobError>, };
 
-export type JobSnapshot = { jobId: JobId, helperId: HelperId, state: JobState, request: JobRequest, progress?: Progress, outputs?: Array<OutputFile>, summary?: JobSummary, error?: JobError, partial?: JobPartial, 
+export type JobSnapshot = { jobId: JobId, helperId: HelperId, state: JobState, request: JobRequest, progress?: Progress, outputs?: Array<OutputFile>, summary?: JobSummary, error?: JobError, partial?: JobPartial,
 /**
  * ISO-8601 UTC, like every timestamp in this API.
  */
@@ -170,19 +170,19 @@ export type HelperSelector = AllHelpers | HelperId;
 
 export type PreflightRequest = { helperId: HelperSelector, inputs: Array<string>, };
 
-export type PreflightResult = { helperId: HelperId, accepted: boolean, 
+export type PreflightResult = { helperId: HelperId, accepted: boolean,
 /**
  * Why the helper does not accept the inputs.
  */
-reason?: JobError, 
+reason?: JobError,
 /**
  * Helper-defined, for example `merge` or `split`.
  */
-mode?: string, 
+mode?: string,
 /**
  * Inputs in the default merge order (natural sort).
  */
-normalizedInputs?: Array<InputFile>, 
+normalizedInputs?: Array<InputFile>,
 /**
  * Show the options UI before submitting.
  */
@@ -248,7 +248,7 @@ export type PetClickAction = "open-menu" | "copy-last-result";
 
 export type PetSettings = { scale: PetScale, alwaysOnTop: boolean, hideInPresentation: boolean, position: PetPosition | null, clickAction: PetClickAction, reduceMotion: boolean, };
 
-export type StartupSettings = { 
+export type StartupSettings = {
 /**
  * Kept in sync with the StartupTask state.
  */
@@ -256,13 +256,13 @@ launchAtLogin: boolean, };
 
 export type HelperSettings = { enabled: boolean, suffix?: string, lastOptions?: Record<string, unknown>, };
 
-export type PrivacySettings = { 
+export type PrivacySettings = {
 /**
  * `false`: logs contain a hash and the extension instead of file names.
  */
 logFileNames: boolean, };
 
-export type Settings = { schemaVersion: 1, pet: PetSettings, startup: StartupSettings, helpers: Record<HelperId, HelperSettings>, privacy: PrivacySettings, 
+export type Settings = { schemaVersion: 1, pet: PetSettings, startup: StartupSettings, helpers: Record<HelperId, HelperSettings>, privacy: PrivacySettings,
 /**
  * Reserved (§10).
  */
@@ -290,7 +290,7 @@ export type NeedsOptions = "never" | "always" | "ifAmbiguous";
 
 export type HelperOutput = { suffix: string, ext: string, };
 
-export type HelperSpeech = { start: string, 
+export type HelperSpeech = { start: string,
 /**
  * Stage key -> speech bubble text.
  */
@@ -306,7 +306,7 @@ export type HelperAgentTool = { name: string, description: string, sideEffects: 
 /**
  * `helpers/<id>/helper.json`.
  */
-export type HelperManifest = { id: HelperId, version: string, tier: HelperTier, card: HelperCard, accepts: HelperAccepts, multiMode: MultiMode, redirect?: HelperRedirect, 
+export type HelperManifest = { id: HelperId, version: string, tier: HelperTier, card: HelperCard, accepts: HelperAccepts, multiMode: MultiMode, redirect?: HelperRedirect,
 /**
  * JSON Schema 2020-12, or a `$ref` to it.
  */
@@ -322,7 +322,7 @@ export type HelperAvailability = { available: boolean, reason?: UnavailableReaso
 /**
  * Manifest plus runtime `availability`.
  */
-export type HelperDescriptor = { availability: HelperAvailability, id: HelperId, version: string, tier: HelperTier, card: HelperCard, accepts: HelperAccepts, multiMode: MultiMode, redirect?: HelperRedirect, 
+export type HelperDescriptor = { availability: HelperAvailability, id: HelperId, version: string, tier: HelperTier, card: HelperCard, accepts: HelperAccepts, multiMode: MultiMode, redirect?: HelperRedirect,
 /**
  * JSON Schema 2020-12, or a `$ref` to it.
  */
@@ -338,7 +338,7 @@ export type HelloParams = { coreVersion: string, };
 /**
  * Output policy after the core resolved the directory.
  */
-export type RunOutput = { dir: string, 
+export type RunOutput = { dir: string,
 /**
  * `null`: the helper's default suffix.
  */
