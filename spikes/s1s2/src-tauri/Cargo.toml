@@ -1,0 +1,20 @@
+[package]
+name = "andomi-spike-s1s2"
+description = "Throwaway spike for S1 (drop coordinates/DPI) and S2 (hit-mask click-through)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = { workspace = true, features = [] }
+
+[dependencies]
+tauri = { workspace = true, features = ["tray-icon"] }
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+jiff = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

@@ -1,0 +1,40 @@
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100%;
+  background: transparent; overflow: hidden;
+  user-select: none; -webkit-user-select: none;
+  font-family: "Malgun Gothic", "Segoe UI", sans-serif;
+}
+#root { position: relative; width: 100%; height: 100%; }
+
+/* Sprite sits bottom-centre in both layouts, so the core can keep it fixed on screen. */
+#pet {
+  position: absolute; bottom: 0; left: 50%;
+  width: 91px; height: 129px; margin-left: -45.5px;
+  cursor: grab;
+}
+
+#panel, #cards { display: none; }
+#root.expanded #panel, #root.expanded #cards { display: block; }
+
+#panel {
+  position: absolute; left: 8px; right: 8px; top: 4px; height: 62px;
+  box-sizing: border-box; padding: 4px 8px;
+  border-radius: 8px; background: rgba(255, 255, 255, .93);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .3);
+  font-size: 11px; line-height: 13.5px; color: #222; white-space: nowrap; overflow: hidden;
+}
+#cards { position: absolute; left: 0; right: 0; top: 72px; height: 128px; }
+#root.expanded #cards { display: flex; justify-content: center; gap: 8px; }
+.card {
+  width: 110px; height: 124px; box-sizing: border-box;
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+  padding: 4px; border-radius: 12px;
+  background: rgba(255, 255, 255, .9); border: 3px solid #b9c9dd;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .25);
+  font-size: 13px; font-weight: bold; color: #24364f;
+  transition: transform .08s, border-color .08s, background .08s;
+}
+.card img { max-width: 96px; max-height: 84px; pointer-events: none; }
+.card span { margin-top: 2px; pointer-events: none; }
+.card.hot { border-color: #ff7a00; background: #fff3e0; transform: translateY(-4px) scale(1.04); }
+.card.dropped { border-color: #1b9e3e; background: #e3f7e8; }
