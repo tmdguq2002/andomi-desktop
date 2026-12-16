@@ -1,0 +1,81 @@
+[
+  {},
+  {
+    "pet": {
+      "scale": 1.25
+    }
+  },
+  {
+    "pet": {
+      "position": {
+        "monitorId": "\\\\.\\DISPLAY1",
+        "x": 10,
+        "y": 20
+      }
+    }
+  },
+  {
+    "pet": {
+      "position": null
+    }
+  },
+  {
+    "startup": {
+      "launchAtLogin": true
+    }
+  },
+  {
+    "helpers": {
+      "bg-remove": {
+        "enabled": false
+      }
+    }
+  },
+  {
+    "helpers": {
+      "bg-remove": {
+        "suffix": null
+      },
+      "pdf-split": {
+        "lastOptions": null
+      }
+    }
+  },
+  {
+    "privacy": {
+      "logFileNames": true
+    }
+  },
+  {
+    "pet": {
+      "scale": 1,
+      "alwaysOnTop": true,
+      "hideInPresentation": true,
+      "position": {
+        "monitorId": "\\\\.\\DISPLAY1",
+        "x": -100,
+        "y": 20.5
+      },
+      "clickAction": "open-menu",
+      "reduceMotion": false
+    },
+    "startup": {
+      "launchAtLogin": false
+    },
+    "helpers": {
+      "bg-remove": {
+        "enabled": true
+      },
+      "pdf-split": {
+        "enabled": false,
+        "suffix": "_나눔",
+        "lastOptions": {
+          "mode": "each"
+        }
+      }
+    },
+    "privacy": {
+      "logFileNames": false
+    }
+  }
+]

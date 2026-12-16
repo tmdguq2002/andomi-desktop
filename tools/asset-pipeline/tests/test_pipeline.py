@@ -103,3 +103,51 @@ def test_flip_is_mirror(two_builds):
         x = np.asarray(Image.open(a / "sprites" / f"turn-left@{s}.png"))
         y = np.asarray(Image.open(a / "sprites" / f"turn-left-flipR@{s}.png"))
         assert (x[:, ::-1] == y).all()
+
+
+def _pose(m, pid):
+    return next(p for p in m["poses"] if p["id"] == pid)
+
+
+def test_goggles_anchor_is_under_the_head(two_builds):
+    """QA-R1 M2: the auto rule picked the splash tip (x=38.5 at 1x); the hood centre is at about 46."""
+    _, _, m, _, _ = two_builds
+    cfg = yaml.safe_load(bs.DEFAULT_POSES.read_text(encoding="utf-8"))
+    assert next(p for p in cfg["poses"] if p["id"] == "app-goggles")["anchor"] == [353.70, 680.20]
+    for im in _pose(m, "app-goggles")["frames"][0]["images"]:
+        assert abs(im["anchor"]["x"] / im["scale"] - 46.0) < 0.5
+
+
+def _build_with(tmp_path, pid, **changes):
+    cfg = yaml.safe_load(bs.DEFAULT_POSES.read_text(encoding="utf-8"))
+    cfg["poses"] = [{**p, **changes} for p in cfg["poses"] if p["id"] == pid]
+    poses = tmp_path / "poses.yaml"
+    poses.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    return bs.build(poses, tmp_path / "out", None, log=lambda *_: None)
+
+
+def test_manual_anchor_changes_only_the_anchor_and_mirrors(tmp_path, two_builds):
+    a, _, auto, _, _ = two_builds
+    an = bs.analyse(bs.Renderer(SOURCE.read_bytes(), 0), ["INFO"], 4, 2)
+    cfg = yaml.safe_load(bs.DEFAULT_POSES.read_text(encoding="utf-8"))
+    pose = next(p for p in cfg["poses"] if p["id"] == "turn-left")
+    (c,) = bs.select_components(pose, an, 5000)
+    x0, y0, _, _ = an.boxes_pt[c]
+    scale = _pose(auto, "turn-left")["pxPerPt"]
+    m = _build_with(
+        tmp_path, "turn-left", matchScale=None, anchor=[float(x0) + 10, float(y0) + 20], targetHeight=120
+    )
+    for pid in ("turn-left", "turn-left-flipR"):
+        for im, ref in zip(_pose(m, pid)["frames"][0]["images"], _pose(auto, pid)["frames"][0]["images"]):
+            assert im["sha256"] == ref["sha256"]
+            s = im["scale"]
+            x = im["anchor"]["x"] if pid == "turn-left" else im["width"] - im["anchor"]["x"]
+            # 4 px padding, plus up to 1 pt/4 analysis rounding and 1 px trim rounding
+            assert abs(x - (4 + 10 * scale) * s) <= 1 + scale * s / 4
+            assert abs(im["anchor"]["y"] - (4 + 20 * scale) * s) <= 2 + scale * s / 4
+
+
+@pytest.mark.parametrize("bad", ["feet", [1], [1, "2"], [0, 0], None])
+def test_invalid_anchor_aborts(tmp_path, bad):
+    with pytest.raises(bs.PipelineError, match="anchor"):
+        _build_with(tmp_path, "info-bust", anchor=bad)

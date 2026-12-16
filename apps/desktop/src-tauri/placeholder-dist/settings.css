@@ -1,0 +1,38 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font: 14px/1.55 "Malgun Gothic", "Segoe UI", sans-serif;
+  background: #f5f6fc;
+  color: #202345;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+main { max-width: 500px; padding: 22px clamp(14px, 5vw, 24px); margin: auto; }
+header, .actions, .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+header { justify-content: space-between; }
+.brand { font-size: 16px; font-weight: 800; }
+.brand::before { content: ""; width: 11px; height: 11px; background: #ec722f; border-radius: 50%; }
+.brand span { font-size: 13px; color: #605e7c; font-weight: 500; }
+#status { padding: 4px 10px; border-radius: 20px; background: #e7e8f3; color: #464962; font-size: 13px; }
+#status.active { background: #dcf4ec; color: #126445; }
+h1 { font-size: 22px; margin: 18px 0 4px; letter-spacing: -.6px; }
+p { margin: 0; color: #515571; font-size: 13px; }
+section { margin: 18px 0; padding: 18px; border-radius: 16px; background: white; border: 1px solid #dedfea; }
+label, button { font-weight: 700; }
+input, button { border-radius: 9px; font-family: inherit; font-size: 14px; }
+input { display: block; width: 100%; margin: 8px 0 14px; border: 1px solid #9397af; padding: 12px; }
+input::placeholder { color: #666a82; }
+button { min-height: 42px; border: 1px solid transparent; padding: 8px 16px; cursor: pointer; }
+#save { flex: 1; background: #41368e; color: white; }
+#remove { color: #952f23; background: white; border-color: #d8c5c5; }
+button:disabled { opacity: .52; cursor: default; }
+button:enabled:hover { filter: brightness(.92); }
+:focus-visible { outline: 3px solid #6254bb; outline-offset: 2px; }
+#feedback:not(:empty) { margin-top: 10px; color: #126445; }
+#feedback.error:not(:empty) { color: #982a20; }
+aside { padding: 0 5px 0 12px; border-left: 3px solid #ed8946; }
+h2 { margin: 0 0 4px; font-size: 14px; }
+dialog { border: none; border-radius: 15px; padding: 22px; color: inherit; }
+dialog::backdrop { background: #20234577; }
+dialog .actions { margin-top: 18px; justify-content: flex-end; }
+#confirm { background: #992f22; color: white; }

@@ -1,0 +1,12 @@
+[
+  {
+    "helperId": "*",
+    "inputs": [
+      "C:\\a.pdf"
+    ]
+  },
+  {
+    "helperId": "pdf-merge",
+    "inputs": []
+  }
+]

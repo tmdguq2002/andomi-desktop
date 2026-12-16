@@ -1,0 +1,127 @@
+[
+  {
+    "schemaVersion": 1,
+    "pet": {
+      "scale": 1,
+      "alwaysOnTop": true,
+      "hideInPresentation": true,
+      "position": null,
+      "clickAction": "open-menu",
+      "reduceMotion": false
+    },
+    "startup": {
+      "launchAtLogin": false
+    },
+    "helpers": {
+      "bg-remove": {
+        "enabled": true
+      },
+      "pdf-split": {
+        "enabled": false,
+        "suffix": "_나눔",
+        "lastOptions": {
+          "mode": "each"
+        }
+      }
+    },
+    "privacy": {
+      "logFileNames": false
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "pet": {
+      "scale": 1.25,
+      "alwaysOnTop": true,
+      "hideInPresentation": true,
+      "position": {
+        "monitorId": "\\\\.\\DISPLAY1",
+        "x": -100,
+        "y": 20.5
+      },
+      "clickAction": "copy-last-result",
+      "reduceMotion": false
+    },
+    "startup": {
+      "launchAtLogin": false
+    },
+    "helpers": {
+      "bg-remove": {
+        "enabled": true
+      },
+      "pdf-split": {
+        "enabled": false,
+        "suffix": "_나눔",
+        "lastOptions": {
+          "mode": "each"
+        }
+      }
+    },
+    "privacy": {
+      "logFileNames": false
+    },
+    "agent": {
+      "network": {
+        "proxy": null
+      }
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "pet": {
+      "scale": 0.75,
+      "alwaysOnTop": true,
+      "hideInPresentation": true,
+      "position": null,
+      "clickAction": "open-menu",
+      "reduceMotion": false
+    },
+    "startup": {
+      "launchAtLogin": false
+    },
+    "helpers": {
+      "bg-remove": {
+        "enabled": true
+      },
+      "pdf-split": {
+        "enabled": false,
+        "suffix": "_나눔",
+        "lastOptions": {
+          "mode": "each"
+        }
+      }
+    },
+    "privacy": {
+      "logFileNames": false
+    }
+  },
+  {
+    "schemaVersion": 1,
+    "pet": {
+      "scale": 1.5,
+      "alwaysOnTop": true,
+      "hideInPresentation": true,
+      "position": null,
+      "clickAction": "open-menu",
+      "reduceMotion": false
+    },
+    "startup": {
+      "launchAtLogin": false
+    },
+    "helpers": {
+      "bg-remove": {
+        "enabled": true
+      },
+      "pdf-split": {
+        "enabled": false,
+        "suffix": "_나눔",
+        "lastOptions": {
+          "mode": "each"
+        }
+      }
+    },
+    "privacy": {
+      "logFileNames": false
+    }
+  }
+]

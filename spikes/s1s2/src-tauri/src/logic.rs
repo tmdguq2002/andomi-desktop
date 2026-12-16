@@ -1,5 +1,5 @@
-//! Pure decision code for the spike: window placement, card hit test, position restore,
-//! event coordinate repair and the drag session. No Tauri or Win32 calls, so every display
+//! Pure decision code for the spike: window placement, card hit test, position restore and
+//! the drag session. No Tauri or Win32 calls, so every display
 //! scale can be unit tested in CI.
 //!
 //! The reference point is always the sprite's physical screen position (`anchor`). Window
@@ -254,34 +254,6 @@ pub fn restore(
     }
 }
 
-/// Drag events carry window-local coordinates and are queued. One produced just before the
-/// window grew is relative to the old origin; the origin that lands nearest to the real
-/// cursor is the right one.
-pub fn event_screen_pos(
-    event: Point,
-    origin: Point,
-    previous_origin: Option<Point>,
-    cursor: Option<Point>,
-) -> Point {
-    let at = |o: Point| Point {
-        x: o.x + event.x,
-        y: o.y + event.y,
-    };
-    let current = at(origin);
-    let (Some(prev), Some(c)) = (previous_origin.map(at), cursor) else {
-        return current;
-    };
-    let d = |p: Point| {
-        let (dx, dy) = ((p.x - c.x) as i64, (p.y - c.y) as i64);
-        dx * dx + dy * dy
-    };
-    if d(prev) < d(current) {
-        prev
-    } else {
-        current
-    }
-}
-
 /// File drag as seen by the pet window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Drag {
@@ -339,6 +311,38 @@ pub fn takes_input(p: &Placement, cursor: Point, on_sprite: bool, drag: Drag) ->
             || p.card(cursor).is_some()
             || p.on_panel(cursor)
             || (drag.active() && p.menu.is_some()))
+}
+
+/// Arm as soon as a press starts elsewhere. Waiting for motion can miss the
+/// first OLE hit test, and returning to the starting pixel must not disarm us.
+#[derive(Debug, Default)]
+pub struct Press {
+    outside: Option<bool>,
+}
+
+impl Press {
+    pub fn update(&mut self, down: bool, inside: bool) -> bool {
+        if !down {
+            self.outside = None;
+            return false;
+        }
+        *self.outside.get_or_insert(!inside)
+    }
+}
+
+/// How long to wait before looking at the mouse again.
+///
+/// `engaged`: cursor over the window, menu open or a button held. `idle_for`: time since the
+/// last mouse or keyboard input. A drag needs input first, so a PC nobody touches stays at
+/// 4 Hz, while a new drag is noticed within 50 ms.
+pub fn poll_interval(engaged: bool, idle_for: Duration) -> Duration {
+    Duration::from_millis(if engaged {
+        33 // ~30 Hz (architecture.md §4.3)
+    } else if idle_for < Duration::from_secs(2) {
+        50
+    } else {
+        250
+    })
 }
 
 #[cfg(test)]
@@ -572,19 +576,25 @@ mod tests {
     }
 
     #[test]
-    fn stale_drag_event_uses_old_origin() {
-        let (old, new) = (Point { x: 1700, y: 900 }, Point { x: 1440, y: 694 });
-        let cursor = Point { x: 1745, y: 964 };
-        let stale = Point { x: 45, y: 63 };
-        assert_eq!(
-            event_screen_pos(stale, new, Some(old), Some(cursor)),
-            Point { x: 1745, y: 963 }
-        );
-        let fresh = Point { x: 305, y: 270 };
-        assert_eq!(
-            event_screen_pos(fresh, new, Some(old), Some(cursor)),
-            cursor
-        );
-        assert_eq!(event_screen_pos(fresh, new, None, None), cursor);
+    fn outside_press_arms_until_release_even_without_motion() {
+        let mut press = Press::default();
+        assert!(!press.update(false, false));
+        assert!(press.update(true, false));
+        assert!(press.update(true, false));
+        assert!(press.update(true, true));
+        assert!(press.update(true, false));
+        assert!(!press.update(false, true));
+        // A press through our transparent area keeps its mouse-up below.
+        assert!(!press.update(true, true));
+        assert!(!press.update(true, false));
+        assert!(!press.update(false, false));
+    }
+
+    #[test]
+    fn polling_slows_down_when_nobody_uses_the_pc() {
+        let ms = Duration::from_millis;
+        assert_eq!(poll_interval(true, ms(60_000)), ms(33));
+        assert_eq!(poll_interval(false, ms(100)), ms(50));
+        assert_eq!(poll_interval(false, ms(2_000)), ms(250));
     }
 }

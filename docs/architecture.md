@@ -16,14 +16,14 @@
 |---|---|---|
 | D1 | UI 셸은 **Tauri v2**(Rust 코어 + WebView2), 프런트는 **TypeScript + React + Vite**, 패키지 매니저는 bun | 설치 용량이 작다(앱 10~15MB, 추정). Linux에서 UI와 처리기를 대부분 개발·테스트할 수 있다. 투명/항상 위/작업표시줄 숨김/네이티브 파일 드롭(좌표 포함)을 지원한다 |
 | D2 | 작업 처리는 **별도 프로세스 `andomi-worker.exe`(Rust)**가 맡는다. 코어와는 stdio NDJSON으로 통신한다 | 모델 OOM이나 손상 PDF로 죽어도 캐릭터 UI는 살아 있다. 강제 취소가 가능하다. UI 셸을 바꿔도(예: WPF 폴백) 처리기는 그대로 쓴다 |
-| D3 | 배경 제거는 **ONNX Runtime(CPU EP)**에 **IS-Net general-use(Apache-2.0)**를 기본 후보로 두고, **BiRefNet-lite(MIT)**와 실측 비교해 하나를 확정한다. RMBG-1.4/2.0은 **배제** | 상업·공공 사용 가능 라이선스이고 오프라인으로 동작한다 |
+| D3 | 배경 제거 기본 모델은 **IS-Net general-use fp16**이다. ONNX Runtime CPU EP로 실행한다. BiRefNet-lite는 경량화 실험 전용이며 RMBG-1.4/2.0은 배제한다 | §9.1 실측 및 사용자 선택 2A. 데이터셋 조건은 별도 확인 대상이다 |
 | D4 | 얼굴 검출은 **YuNet(OpenCV Zoo)**을 1순위로, **MediaPipe BlazeFace(Apache-2.0)**를 2순위로 둔다. InsightFace 계열(SCRFD, RetinaFace 가중치)은 **배제** | 용량이 작고(수백 KB) CPU에서 빠르다. InsightFace 가중치는 비상업 조건이다 |
 | D5 | PDF는 **PDFium(BSD/Apache) + `pdfium-render`(MIT/Apache)**로 처리한다. iText, MuPDF/PyMuPDF, Ghostscript(AGPL)와 poppler/pdftk(GPL)은 앱에 넣지 않는다 | 크롬 엔진이라 호환성이 좋고, 나누기 UI용 썸네일 렌더링도 된다 |
 | D6 | 한글→PDF는 **사용자 PC에 설치된 한컴오피스 한글을 COM 자동화**로 호출한다. 한글이 없으면 도우미 카드를 "한글 필요" 상태로 비활성화하고 안내한다 | 쓸 만한 비AGPL 오픈소스 HWP 렌더러가 없다. MSIX(full trust)에서 out-of-proc COM 호출은 가능하다. 보안 모듈 등록 문제는 §8.3 참고 |
 | D7 | 패키징은 **MSIX 하나의 매니페스트에 채널 2개**(`local-test`: 자체 서명 사이드로드, `store`: Store 제출용 `.msixupload`)를 둔다. 빠른 UI 반복 확인용으로 **NSIS 개발 설치본**(관리자 불필요)을 보조로 만든다 | 사용자 결정 1을 반영 |
 | D8 | 캐릭터 애니메이션은 **정지 스프라이트 + 변형(바운스/기울기/좌우 이동/좌우 반전/포즈 교체)**으로 P0을 만든다. 추가 작화는 "있으면 좋음"으로 별도 요청한다 | 원본에 프레임이 없다. 턴어라운드(측면/뒷면)와 응용 포즈 4종으로 상태 표현이 가능하다 |
 | D9 | 자산 파이프라인은 **PyMuPDF(빌드 도구 전용, 앱 미번들)**로 OCG 레이어를 끄고 켜며 영역 클립 렌더링 → 투명 PNG 다중 배율 + 히트 마스크 + 메타데이터를 만든다 | 스파이크로 확인함(§6.1) |
-| D10 | AI 에이전트는 **`ToolRegistry`(도우미 매니페스트에서 도구 자동 생성) + `AgentHost`/`LlmProvider` 인터페이스 + `chat` 창 슬롯**만 예약한다. 제공자는 정하지 않는다 | 요구사항 |
+| D10 | 앱에는 `ToolRegistry`, `AgentHost`/`LlmProvider`, `chat` 확장 지점만 예약한다. K-EXAONE 2.5 API는 별도 개발 도구에서 먼저 검증한다 | 2026-12-16 사용자 결정 |
 
 ---
 
@@ -177,6 +177,7 @@ flowchart LR
 - 경로: **Windows 절대 경로 문자열**(UNC `\\server\share\...` 포함). 프런트는 경로를 해석하지 않고 표시용으로만 쓴다. 표시용 파일명은 `name` 필드를 쓴다.
 - 사용자 문구(`message`)는 한국어 완성 문장이다. 기계 판단에는 `code`/`stage`를 쓴다.
 - 버전: 모든 최상위 메시지에 `api: "andomi.job/1"`. 깨지는 변경은 `/2`로 올린다. 필드 추가는 깨지지 않는 변경으로 보고, 수신 측은 모르는 필드를 무시한다.
+- 좌표와 크기는 논리 px다. `pet` 창 관련 값(`Rect`, `pet://drag`의 `x`/`y`)은 모두 **창 클라이언트 영역의 왼쪽 위가 원점**이라서 `getBoundingClientRect()` 값을 그대로 쓸 수 있다.
 
 ### 5.2 공통 타입 (TypeScript 표기)
 
@@ -196,7 +197,7 @@ interface InputFile {
 interface OutputPolicy {
   dir: "same-as-input" | { path: string };   // 기본 same-as-input (여러 입력이면 첫 입력 폴더)
   suffix?: string;                            // 생략 시 도우미 기본 접미사
-  onConflict: "rename" | "overwrite" | "fail"; // 기본 "rename" → "이름 (2).ext"
+  onConflict: "rename" | "overwrite" | "fail"; // 기본 "rename" → "이름 (2).ext". 세부 규칙은 §5.6
 }
 
 type JobOrigin = "drop" | "picker" | "rerun" | "agent" | "menu";
@@ -204,7 +205,7 @@ type JobOrigin = "drop" | "picker" | "rerun" | "agent" | "menu";
 interface JobRequest {
   api: "andomi.job/1";
   helperId: HelperId;
-  inputs: string[];             // 절대 경로 목록, 순서 의미 있음 (합치기 순서)
+  inputs: string[];             // 절대 경로 목록. 합치기 순서는 이 배열의 순서로만 정한다 (§5.3)
   options: Record<string, unknown>; // 도우미 optionsSchema로 검증
   output?: Partial<OutputPolicy>;
   origin: JobOrigin;
@@ -244,6 +245,7 @@ type ErrorCode =
   | "INPUT_CORRUPT"
   | "OPTION_INVALID"            // 예: 페이지 범위 문법 오류
   | "OUTPUT_DENIED"             // 쓰기 권한 없음, 랜섬웨어 보호(제어된 폴더 액세스) 등
+  | "OUTPUT_EXISTS"             // 같은 이름의 파일이 이미 있음 (onConflict: "fail", 또는 빈 번호 없음)
   | "OUTPUT_DISK_FULL" | "OUTPUT_PATH_TOO_LONG"
   | "MODEL_MISSING" | "MODEL_LOAD_FAILED" | "OUT_OF_MEMORY"
   | "DEPENDENCY_MISSING"        // 한글 미설치 등
@@ -282,14 +284,14 @@ interface JobSnapshot {
 | `jobs_preflight` | `{ helperId: HelperId \| "*", inputs: string[] }` | `PreflightResult[]` (아래) | 경로 문제는 결과 안에 담는다 |
 | `jobs_submit` | `JobRequest` | `{ jobId }` | `OPTION_INVALID`, `INPUT_*`(동기 검증 실패) |
 | `jobs_cancel` | `{ jobId }` | `{ ok: boolean }` | - |
-| `jobs_rerun` | `{ jobId, options, output? }` | `{ jobId }` (새 작업, `parentJobId` 설정) | 원본 입력이 없으면 `INPUT_NOT_FOUND` |
+| `jobs_rerun` | `{ jobId, options, output? }` | `{ jobId }` (새 작업, `parentJobId` 설정). 입력과 순서는 원 작업과 같다 | 원본 입력이 없으면 `INPUT_NOT_FOUND` |
 | `jobs_get` | `{ jobId }` | `JobSnapshot` | - |
 | `jobs_list` | `{ limit?: number }` | `JobSnapshot[]` (최근 50개, 디스크에 보존) | - |
 | `shell_reveal` | `{ path }` | `{ ok }` | 탐색기에서 파일을 선택한 상태로 연다(`explorer /select,`) |
 | `dialog_pick_files` | `{ helperId }` | `string[]` | 도우미 accepts로 필터 |
-| `settings_get` / `settings_set` | `{}` / `Partial<Settings>` | `Settings` | 스키마 검증 |
+| `settings_get` / `settings_set` | `{}` / `SettingsPatch` (바꿀 필드만, §5.7) | `Settings` (반영 후 전체) | `OPTION_INVALID`(값이 잘못되면 패치 전체를 거부) |
 | `clipboard_copy_image` | `{ path }` | `{ ok }` | 클릭 동작 "결과 복사" |
-| `pet_set_menu_open` | `{ open: boolean, cardRects: Rect[] }` | `{}` | 창 크기 변경과 히트 영역 갱신 |
+| `pet_set_menu_open` | `{ open: boolean, cardRects: Rect[] }` | `{}` | 창 크기 변경과 히트 영역 갱신. 마지막 호출이 이전 `cardRects`를 통째로 대체하므로 배치가 바뀌면 다시 보낸다. `open: false`면 `cardRects`는 `[]` |
 | `app_info` | `{}` | `{ version, channel: "local-test"\|"store"\|"dev", webview2Version, workerStatus }` | - |
 | `logs_export` | `{}` | `{ path }` | 로그를 zip으로 바탕화면에 저장 |
 
@@ -299,12 +301,26 @@ interface PreflightResult {
   accepted: boolean;
   reason?: JobError;            // 미수락 사유 (예: INPUT_UNSUPPORTED "PDF만 받아요")
   mode?: string;                // 도우미별 해석: pdf 계열 "merge" | "split"
-  normalizedInputs?: InputFile[]; // 합치기 기본 순서(자연 정렬) 적용 결과
+  normalizedInputs?: InputFile[]; // multiMode "combine"이면 자연 정렬, 그 외에는 받은 순서
   needsOptions: boolean;        // true면 제출 전에 옵션 UI를 띄운다
   defaultOptions: Record<string, unknown>;
   warnings?: string[];          // "파일이 커서 1분쯤 걸려요"
 }
+
+interface HelperAvailability {  // HelperDescriptor.availability
+  available: boolean;
+  reason?: { code: ErrorCode; message: string }; // available=false면 반드시 있고, true면 없다
+}
+
+interface Rect { x: number; y: number; width: number; height: number } // 논리 px (§5.1), width/height >= 0
 ```
+
+- `HelperAvailability`는 워커 `capabilities` 응답(§5.5)의 `available`/`reason`과 값이 같다. 카드 상태 표시에만 쓰므로 `JobError` 전체가 아니라 `code`와 `message`만 담는다.
+- **합치기 순서**
+  - 기본 순서는 코어가 `jobs_preflight`에서 정해 `normalizedInputs`로 준다. 프런트는 따로 정렬하지 않는다.
+  - 프런트는 이 순서를 보여 주고, 사용자가 확정한 순서대로 `jobs_submit.inputs`에 담는다. 코어(submit)와 워커는 다시 정렬하지 않는다.
+  - 완료된 합치기를 **순서를 바꿔** 다시 실행할 때는 `jobs_rerun` 대신 `origin: "rerun"`과 `parentJobId`를 넣은 `jobs_submit`을 쓴다.
+- **자연 정렬 규칙**: 경로가 아닌 파일명을 NFC로 맞추고 대소문자를 무시해 비교한다. 연속된 ASCII 숫자는 자릿수 제한 없이 수로 비교한다(`2월.pdf` < `10월.pdf`). 나머지 문자는 코드포인트 순이다. 파일명이 같으면 앞자리 0이 적은 쪽, 그다음 전체 경로 순으로 정한다. `andomi-api`의 순수 함수로 두고 코어가 호출한다(BE-12).
 
 ### 5.4 코어 → 프런트 이벤트 (Tauri `emit`)
 
@@ -313,7 +329,7 @@ interface PreflightResult {
 | `andomi://job` | `JobEvent` (아래) | 모든 창이 구독. `jobId`로 거른다 |
 | `pet://drag` | `{ phase: "enter"\|"over"\|"drop"\|"leave", paths?: string[], x: number, y: number }` | 논리 px |
 | `pet://visibility` | `{ visible: boolean, reason: "user"\|"presentation"\|"fullscreen" }` | |
-| `app://settings` | `Settings` | 변경 브로드캐스트 |
+| `app://settings` | `Settings` | 저장할 때마다 보낸 창을 포함한 모든 창에, 저장된 순서대로 보낸다 (§5.7) |
 | `app://worker` | `{ status: "idle"\|"starting"\|"ready"\|"busy"\|"crashed"\|"stopped" }` | 디버그와 설정 화면 |
 | `agent://*` | **예약** | §10 |
 
@@ -362,7 +378,7 @@ type JobEvent =
 - 취소: `cancel`을 받으면 워커는 단계/페이지/파일 경계에서 협조적으로 중단하고 `error.code="CANCELLED"`로 응답한다. 3초 안에 응답이 없으면 코어가 프로세스를 강제 종료하고 재시작한다.
 - 타임아웃: 도우미 매니페스트의 `timeoutMs`(기본값: 배경 제거 120초/파일, PDF 300초, HWP 180초/파일). 넘으면 강제 종료하고 `TIMEOUT`.
 - 크래시: 워커가 비정상 종료하면 진행 중인 작업은 `WORKER_CRASHED`(retryable=true)가 된다. 1분에 3번 넘게 죽으면 재시작을 멈추고 트레이에 경고를 띄운다.
-- 출력 원자성: 결과는 같은 폴더의 `.~andomi-<jobId>-<n>.tmp`에 쓰고 완료 후 최종 이름으로 rename한다. 실패하거나 취소되면 임시 파일을 지운다. 시작할 때 남은 임시 파일을 지우는 일은 앱 데이터 `tmp/`에만 한다(사용자 폴더는 작업 시점에만 건드린다).
+- 출력 원자성: 결과는 같은 폴더의 `.~andomi-<jobId>-<n>.tmp`에 쓰고 완료 후 최종 이름으로 rename한다. `onConflict`가 `rename`/`fail`이면 이 rename은 **기존 파일을 교체하지 않는 방식**이어야 한다(Rust `std::fs::rename`은 교체하므로 쓰지 않는다). 그 사이 같은 이름이 생겼으면 `rename`은 다음 번호로 다시 시도하고 `fail`은 `OUTPUT_EXISTS`로 끝낸다. 실패하거나 취소되면 임시 파일을 지운다. 시작할 때 남은 임시 파일을 지우는 일은 앱 데이터 `tmp/`에만 한다(사용자 폴더는 작업 시점에만 건드린다).
 - 메모리: 모델은 첫 사용 때 로드하고, 워커가 유휴 종료될 때 해제된다. ORT 스레드 수는 `min(물리 코어, 4)`.
 
 ### 5.6 출력 명명 규칙 (공용 crate `andomi-api::naming`)
@@ -377,7 +393,19 @@ type JobEvent =
 | 한글→PDF | `<stem>.pdf`(충돌하면 `<stem>_변환.pdf`) | `공문.pdf` |
 | 해상도 키우기(P2) | `<stem>_x2.<ext>` | |
 
-- 충돌하면 `이름 (2).ext`, `이름 (3).ext` 식으로 붙인다(탐색기 관례).
+- 같은 이름이 이미 있을 때(`onConflict`)
+
+| 값 | 다른 파일이 이미 있음 | 이 작업의 입력 원본이거나 이 작업이 앞서 만든 결과임 |
+|---|---|---|
+| `rename`(기본) | `이름 (2).ext`, `이름 (3).ext` … (탐색기 관례) | 왼쪽과 같음 |
+| `overwrite` | 덮어쓴다 | **덮어쓰지 않고** 비어 있는 번호를 붙인다 |
+| `fail` | `OUTPUT_EXISTS` | `OUTPUT_EXISTS` |
+
+- 원본 보호는 작업의 **모든 입력**에 적용한다(아직 처리하지 않은 입력 포함). [다르게]로 만든 새 작업이 이전 작업의 결과를 `overwrite`로 덮어쓰는 것은 허용한다.
+- 경로 문자열 비교만으로는 같은 파일을 놓칠 수 있다(매핑 드라이브와 UNC, 8.3 짧은 이름, 링크). 워커는 기존 파일을 덮어쓰기 직전에 파일 ID(볼륨 일련번호 + 파일 번호)도 입력과 비교하고, 같으면 보호 대상으로 처리한다.
+- `fail`인 `pdf-split`은 결과를 쓰기 전에 모든 이름을 먼저 확인해 일부만 저장되는 일을 줄인다. batch 도우미는 파일마다 따로 판정하고 실패를 `partial`에 담는다.
+- `OUTPUT_EXISTS`는 `retryable: false`다. 문구는 "같은 이름의 파일이 이미 있어요", 힌트는 "기존 파일의 이름을 바꾸거나 옮긴 뒤 다시 해 주세요"다. 권한 문제인 `OUTPUT_DENIED`와 합치지 않는다.
+- 실제 저장된 이름은 항상 `OutputFile`로 알린다. 프런트가 이름을 추측하지 않는다.
 - 경로 길이가 260자를 넘으면 `\\?\` 접두 경로를 쓴다. 매니페스트에 `longPathAware`를 넣는다. 그래도 실패하면 `OUTPUT_PATH_TOO_LONG`.
 - 접미사는 설정에서 바꿀 수 있다(`settings.helpers.<id>.suffix`).
 
@@ -395,7 +423,26 @@ interface Settings {
   privacy: { logFileNames: boolean };    // 기본 false: 로그에 파일명 대신 해시와 확장자만 남김
   agent?: unknown;                       // 예약 (§10)
 }
+
+// settings_set 요청. 모든 필드가 선택이고, 생략한 필드는 바뀌지 않는다.
+interface SettingsPatch {
+  pet?: Partial<Settings["pet"]>;        // position은 통째로 교체, null이면 기본 위치
+  startup?: Partial<Settings["startup"]>;
+  helpers?: Record<HelperId, {           // 적은 도우미만 바뀐다
+    enabled?: boolean;
+    suffix?: string | null;              // null이면 지우고 도우미 기본값으로
+    lastOptions?: Record<string, unknown> | null; // 통째로 교체, null이면 지움
+  }>;
+  privacy?: Partial<Settings["privacy"]>;
+}
 ```
+
+- **null**: 위에서 `null`을 적은 세 필드(`position`, `suffix`, `lastOptions`)만 받는다. 다른 필드의 `null`은 "생략"으로 넘기지 않고 `OPTION_INVALID`로 거부한다.
+- `schemaVersion`과 `agent`는 패치할 수 없다. 등록되지 않은 도우미 ID와 파일명에 쓸 수 없는 `suffix`는 `OPTION_INVALID`다. 저장된 항목이 없는 도우미는 `enabled: true`에서 시작한다.
+- **동시 저장**: 설정은 코어만 소유한다. 코어는 잠금 하나 안에서 `최신 설정에 병합 → 검증 → 임시 파일 저장 → 교체 → app://settings 발행`을 처리한다. 검증이나 저장에 실패하면 이전 설정을 그대로 둔다.
+- 그래서 `pet` 창이 `position`을, `settings` 창이 `scale`을 동시에 저장해도 둘 다 남는다. **같은 필드**를 동시에 바꾸면 나중에 처리된 값이 남는다. 버전 번호나 충돌 오류는 두지 않는다.
+- 프런트 규칙: 사용자가 바꾼 필드만 보낸다. 가지고 있던 `Settings` 전체를 패치로 되돌려 보내면 다른 창의 변경을 덮어쓴다.
+- 화면 상태는 `app://settings`로 갱신한다. 시작할 때는 이벤트를 먼저 구독한 뒤 `settings_get`을 부르고, 응답 전에 이벤트가 왔으면 응답을 버린다.
 
 ---
 
@@ -550,13 +597,19 @@ pub trait Processor: Send + Sync {
 | ID | 티어 | 입력 | 핵심 옵션 | 처리 | 결과 요약 예 |
 |---|---|---|---|---|---|
 | `bg-remove` | P0 | png/jpg/jpeg/bmp/webp/tif(첫 쪽), 최대 20개(batch), 50MP 이하 | `trim`(피사체에 맞춰 자르기, 기본 끔), `edge`(부드러움 0~3), `quality`(모델 2개를 쓸 때만) | EXIF 회전 보정 → 1024 리사이즈 추론 → 마스크를 원본 크기로 업샘플(가이디드 필터 보정) → RGBA PNG | "사진 3장 배경을 지웠어요" |
-| `pdf-merge` | P0 | pdf 2~50개 (+ P1: 이미지를 PDF 쪽으로) | `order`(파일 경로 배열, 옵션 UI에서 드래그로 순서 변경. 기본은 파일명 자연 정렬. **탐색기 드롭 순서는 선택 순서와 다를 수 있어서 신뢰하지 않는다**) | PDFium `FPDF_ImportPages` → 저장 | "3개 → 27쪽 합본" |
+| `pdf-merge` | P0 | pdf 2~50개 (+ P1: 이미지를 PDF 쪽으로) | 옵션 없음. 순서는 `JobRequest.inputs`로만 정한다(옵션 UI에서 드래그로 변경, 기본은 자연 정렬, §5.3). **탐색기 드롭 순서는 선택 순서와 다를 수 있어서 신뢰하지 않는다** | PDFium `FPDF_ImportPages` → 저장 | "3개 → 27쪽 합본" |
 | `pdf-split` | P0 | pdf 1개 | `mode`: `ranges`(예 "1-3,5,7-") / `every`(N쪽마다) / `each`(한 쪽씩) / `extract`(범위를 한 파일로), `oneFilePerRange` | 범위 파서(공용) → 쪽 가져오기. 옵션 UI에 쪽 썸네일(PDFium 렌더, 워커 `thumbnails` 메서드 추가 필요 시) | "12쪽 → 3개 파일" |
 | `face-blur` | P1 | 이미지(bg-remove와 같음), batch | `style`: `blur`/`mosaic`/`solid`, `strength`, `padding`(얼굴 상자 확장 %), `minFaceSize`, [다르게]로 강도 조절 | 얼굴 검출(§9.2) → 타원 마스크 블러 → 원본 포맷으로 저장(JPEG 품질 95, EXIF의 GPS 제거 옵션) | "얼굴 20개 가렸어요" (0개면 "얼굴을 못 찾았어요", 원본 미변경) |
 | `hwp-to-pdf` | P1 | hwp/hwpx, batch(최대 20) | `openPassword?`(P2) | 한글 COM 자동화(§8.3) | "공문 2건 PDF로 바꿨어요" |
 | `upscale` | P2 | 이미지 | `scale`: 2/4 | Real-ESRGAN 계열 타일 추론 | |
 
 - PDF 드롭 UX 제안: "합치기" 카드에 PDF 1개를 놓으면 "하나 더 끌어다 놓아 주세요" 대기 상태(30초)가 되고, "나누기" 카드에 여러 개를 놓으면 "합칠까요?"라고 묻는다(`redirect`).
+- 페이지 범위 문법(`ranges`, `extract` 공통)
+  - 쉼표로 나눈 `N`, `N-M`, `N-`(끝까지). 쪽은 1부터 세고, 적은 순서를 유지한다.
+  - **겹치거나 중복된 범위는 허용하고 적은 그대로 처리한다.** `1-3,3-5`는 경계 쪽을 두 파일에 모두 넣고, `extract`의 `1,1,2`는 1쪽을 두 번 넣는다. 합치거나 지우지 않는다. 똑같은 범위를 파일별로 나누면 두 번째 파일은 §5.6에 따라 `(2)`가 된다(`fail`이면 `OUTPUT_EXISTS`).
+  - 오타일 수도 있으므로 프런트는 입력 중에 "3쪽이 두 번 들어가요"라고 알리되 실행은 막지 않는다.
+  - 결과 쪽수의 합이 `max(10,000, 문서 쪽수)`를 넘으면 `OPTION_INVALID`다. `1-,1-,…` 같은 입력으로 출력이 끝없이 커지는 것을 막는다.
+  - 빈 입력, 문법 오류, 0쪽, 거꾸로 쓴 범위, 문서 쪽수 초과는 `OPTION_INVALID`다. 문서 쪽수는 워커가 파일을 열어야 알 수 있으므로 최종 검증은 워커가 한다.
 - 암호 PDF: 열기 암호가 있으면 `INPUT_ENCRYPTED`. 권한 암호만 있으면 PDFium이 열 수 있으므로 처리한다(결과에 원본 권한이 유지되지 않는다는 점은 알려진 제약).
 - 알려진 제약: PDFium 쪽 가져오기는 **책갈피(outline)와 일부 문서 수준 양식/첨부를 옮기지 않는다**. 필요하면 P2에서 lopdf 후처리로 보완한다.
 - DRM: 공공기관 문서보안(DRM) 솔루션이 적용된 파일은 디스크 내용이 암호화돼 있어서 헤더가 맞지 않는다. 이때는 `INPUT_DRM`("보안 문서는 처리할 수 없어요. 보안 해제 후 다시 시도해 주세요")으로 안내한다.
@@ -649,12 +702,17 @@ CI가 세 가지 산출물을 만든다. 사용자는 GitHub Actions 실행 결�
 
 ## 9. 모델과 런타임
 
-### 9.1 배경 제거 후보
+### 9.1 배경 제거 모델 결정
 
-| 모델 | 라이선스(가중치) | 크기(fp32) | 입력 | CPU 추론(4코어 노트북, 1장) | 품질/비고 | 판정 |
+사용자가 [DS-02](reports/ds-02-bg-benchmark.md) 및 [QA 검토](reports/qa-ds02.md) 후 2A를 선택했다. 기존 보고서의 승인 대기 표시는 당시 상태다. **IS-Net general-use fp16**(90.4 MB, CPU 스레드 2, 메모리 아레나 끔)을 기본으로 채택했다. Linux N100에서 48장 추론 중앙값 4.22초, 최대 RSS 1,186 MiB였다. Windows 성능은 미확인이다. 어두운 옷이나 머리카락을 배경으로 잘못 판정할 수 있다. BiRefNet-lite는 메모리 한도를 둔 별도 실험에서만 입력 해상도 축소 가능성과 효과를 검증한다. 실험 결과는 기본 모델 적용의 선행 조건이 아니다.
+
+[DS-02A](reports/ds-02a.md)에서 확인한 IS-Net fp16 변환본은 90,447,799바이트다. BiRefNet-lite의 512² 입력 실험은 원본과 입출력 크기만 수정한 모델 모두 추론 전 실패했다. 저해상도 메모리 절감률과 품질은 미확인이다. 아래 실측 시간은 Linux N100, 2스레드, 아레나 해제 기준이다.
+
+| 모델 | 라이선스(가중치) | 파일 크기(별도 표기 없으면 fp32) | 입력 | CPU 추론(1장) | 품질/비고 | 판정 |
 |---|---|---|---|---|---|---|
-| **IS-Net general-use** (DIS, xuebinqin) | Apache-2.0 | ~170MB(rembg 배포본 기준, 미확인 정확값) | 1024² | 3~8초(추정, 미확인) | 일반 사물/인물 고르게 양호 | **1순위 후보** |
-| **BiRefNet-lite** (ZhengPeng7, swin-T) | MIT | 미확인(200MB 내외 추정) | 1024² | 5~20초(추정, 미확인) | 경계 품질 우수, 무겁다 | **비교 후보** |
+| **IS-Net general-use fp16** | Apache-2.0 | **90.4 MB 실측** | 1024² | 4.22초(48장 중앙값) | 어두운 옷·머리카락 손실 주의 | **기본 모델** |
+| IS-Net general-use fp32 원본 | Apache-2.0 | 178.6 MB 실측 | 1024² | 4.11초(48장 중앙값) | 변환 전 비교 기준 | 미동봉 |
+| **BiRefNet-lite fp32 원본** (ZhengPeng7, swin-T) | MIT | 224.0 MB 실측 | 1024² | 18.21초(12장 중앙값) | 최대 RSS 6,537 MiB | **경량화 실험 전용** |
 | BiRefNet(일반, swin-L) | MIT | ~900MB(추정) | 1024² | 매우 느림 | 저사양 부적합 | 배제(용량) |
 | U²-Net | Apache-2.0 | ~176MB | 320² | 1~2초(추정) | 경계가 거칠다 | 폴백 후보 |
 | U²-Netp | Apache-2.0 | ~4.7MB | 320² | 0.2~0.5초(추정) | 품질 낮음 | 초저사양 "빠름" 모드 후보 |
@@ -693,13 +751,69 @@ CI가 세 가지 산출물을 만든다. 사용자는 GitHub Actions 실행 결�
 
 ---
 
-## 10. AI 에이전트 확장 지점 (예약만, 구현과 제공자 선택 없음)
+## 10. AI 에이전트 확장 지점
+
+### 10.1 개발용 EXAONE 검증 계약 (AR-60)
+
+- 별도 Rust 도구 `tools/exaone-smoke`에 요청 생성, 전송, 응답 판정을 분리한다. 앱과 워커에서 의존하지 않고 설치 파일에도 넣지 않는다. 기본 테스트는 메모리에서 모의 전송기를 사용한다.
+- 인자가 없으면 가상 문장과 전송 대상을 미리 보여 주고 종료한다. 정확히 `--live`를 지정한 경우에만 표준 입력 파이프에서 키 한 줄을 받아 한 번 호출한다. 잘못된 인자, 취소, 빈 키, 임시 값은 전송 전에 거부한다. 키는 Bitwarden의 `ANDOMI_EXAONE_API_KEY`에서 실행자가 주입하며 명령 인자, 파일, 로그에 남기지 않는다.
+- [공식 API](https://docs.exaone.ai/en/docs/k-exaone)의 `POST https://api.exaone.ai/v1/chat/completions`에 Bearer 인증을 사용한다. 주소 고정, 리디렉션과 자동 재시도 금지, 유한 타임아웃과 응답 크기 제한을 적용한다. `model=k-exaone`, `stream=false`, `reasoning_effort=low` 및 토큰 상한을 지정한다.
+- 단일 사용자 메시지는 “가상 회의가 오후 3시에 시작합니다. 30분 전 알림 시각만 HH:MM 형식으로 답하세요.”로 고정한다. 임의 입력, 첨부, 도구 호출, 일정 등록은 지원하지 않는다.
+- HTTP 200에서 모델이 일치하고 첫 답변이 정상 종료되며 도구 요청 없이 공백 제거 후 `14:30`과 일치해야 성공이다. 원문, 추론 내용, 서버 오류 본문은 출력하지 않는다. 인증 실패, 한도 초과, 연결 실패, 시간 초과, 기타 HTTP 오류, 잘못된 응답은 구분 가능한 오류로 종료한다.
+
+### 10.2 개인 EXAONE 키 관리 (KEY-01)
+
+개발용 Bitwarden 키와 직원 개인 키는 분리한다. 기존 데스크톱 골격의 `pet` 창에 임시 설정 화면을 둔다. 창은 460×540, 일반 제목 표시줄, 불투명, 항상 위 해제로 설정한다. 스파이크는 변경하지 않는다. 로컬 화면에서만 `window.__TAURI__.core.invoke`로 호출하며 외부 네트워크를 쓰지 않는다.
+
+| IPC | 동작 |
+|---|---|
+| `exaone_key_status()` | 저장 상태만 확인 |
+| `exaone_key_save({key})` | 양끝 공백 제거 후 ASCII 0x21–0x7e 1~1024자 검증, `PENDING_USER_INPUT` 거부. 메모리의 기존 키 교체 |
+| `exaone_key_delete()` | 확인 후 메모리에서 즉시 삭제. 이미 없으면 성공 |
+
+성공은 `none`, `session` 중 하나, 실패는 `invalid_key`, `storage_error` 중 하나로 응답한다. 마스킹한 입력은 요청 직후 비운다. 키 조회 IPC, 자격 증명 관리자·일반 설정·로그·웹 저장소 기록, 클라우드 동기화와 유효성 확인용 API 전송은 금지한다.
+
+- PC 인계 시 Windows 계정 분리가 보장되지 않아 프로세스 메모리에만 보관한다. 앱을 다시 실행할 때마다 키를 재입력한다.
+- 인계 전에 이전 PC에서 키를 즉시 삭제하고 앱을 완전히 종료한다. 새 PC에서는 재입력한다. 로컬 삭제는 발급처의 키 폐기가 아니다. 이전 PC에 접근할 수 없거나 노출이 의심되면 발급처에서 기존 키를 폐기하고 재발급한다.
+
+### 10.3 개인 일정과 인사이동 시 백업·복원 (MOVE-01 설계 확정)
+
+사용자 선택 1A에 따라 서버 없이 개인 암호로 로컬 데이터를 보호하고 암호화 파일로 이동한다. 아래는 구현 기준이다. 일정과 알림은 오프라인에서 동작하며 EXAONE 키를 잃어버리거나 교체·폐기해도 조회, 알림, 백업과 복원에 영향을 주지 않는다. API 키를 사용자 식별이나 암호화에 사용하지 않는다.
+
+1. **개인 데이터 잠금**. 공용 PC와 공용 Windows 계정에서도 개인별 로컬 일정 저장소를 별도 잠금 암호로 암호화한다. 시작 시 잠그고 자리 비움·Windows 잠금·사용자 전환 때 다시 잠근다. 잠금 중에는 일정 내용과 개인 알림을 노출하지 않고 잠금을 해제할 때 놓친 알림을 보여 준다. 공용 계정에서 다른 사람이 앱을 사용할 수 있으므로 인계 전에는 수동으로도 잠근다.
+2. **내보내기**. 잠금을 해제한 사용자의 일정 ID, 내용, 시간대, 반복·예외, 완료 상태, 알림 규칙과 발송 이력만 내보낸다. API 키, 인증정보, 잠금 암호, 첨부 파일과 로컬 경로는 제외한다. 별도 백업 암호로 무결성을 검증할 수 있게 암호화하고 기관이 허용한 위치에 저장한다. 평문 임시 파일을 만들지 않는다. 백업 암호를 잃으면 해당 파일은 복구할 수 없다. 원본에 접근할 수 있을 때 새 백업을 만든다.
+3. **불러오기**. 새 PC에서 대상 개인 저장소를 만들거나 잠금을 해제한다. 백업 암호와 무결성, 형식 버전, 크기, 일정 필드와 반복 규칙을 검증한 뒤 추가·중복·충돌 건수를 먼저 표시한다. ID와 내용이 같으면 건너뛰고 동일 ID의 내용이 다르면 사용자가 기존 유지 또는 교체를 고른다. 확인 후 일정과 알림 상태를 한 트랜잭션에 반영한다. 실패·취소 시 기존 데이터를 유지한다. 성공 후 발송 이력에 따라 알림을 재구성해 중복 발송을 방지한다.
+4. **이전 PC 정리**. 새 PC에서 일정 건수, 반복 일정, 다음 알림을 확인한다. 백업이나 복원만으로 원본을 자동 삭제하지 않는다. 이전 PC에서 본인 저장소 잠금을 해제하고 별도 삭제 확인을 거쳐 해당 사용자 데이터와 예약 알림을 정리한다. API 키도 따로 지우고 앱을 종료한다. 이전 PC에 접근할 수 없으면 담당 부서에 정리를 요청한다. 새 PC에서 기존 PC를 원격 삭제하지 않는다.
+
+#### 일정 및 개인 데이터 설정 화면 계약
+
+초기 화면 모형은 기존 앱과 분리한다. 가상 데이터와 메모리 상태만 사용하며 실제 암호 입력, 파일 접근, 영구 저장, 알림 발송, 네트워크 호출을 하지 않는다. 모의 동작임을 표시한다.
+
+| 타입 | 화면에서 사용하는 값 |
+|---|---|
+| VaultState | `'empty' \| 'locked' \| 'unlocked'` |
+| Schedule | `{id:string,title:string,startAt:string,timeZone:string,repeat:'none'\|'daily'\|'weekly'\|'monthly',remindMinutes:number[],done:boolean}` |
+| Preview | `{added:number,duplicates:number,conflicts:{id:string,current:Schedule,incoming:Schedule}[]}` |
+| 충돌별 선택 | 일정 ID별 `'keep'`(기본) 또는 `'replace'` |
+
+- **일정**. 저장소가 없으면 생성 안내, 기존 저장소는 잠금 상태로 시작한다. 잠금을 풀면 목록, 추가, 완료 표시를 제공한다. ID는 생성 후 유지한다. 제목은 공백만 입력할 수 없다. 시작 시각은 UTC 오프셋을 포함한 ISO 8601, 시간대는 IANA 이름(기본 `Asia/Seoul`)이다. 알림은 시작 시각에서 뺄 0 이상의 정수 분 목록이며 중복은 제거한다. 빈 목록은 알림 없음이다. 반복 완료는 화면의 해당 회차에만 적용한다. 회차 및 알림 발송 이력은 저장소에서 별도로 관리한다.
+- **설정 → 개인 데이터**. 직접 잠금, 내보내기, 불러오기, 이전 PC 정리를 분리한다. 잠그면 목록, 편집 내용, 미리보기와 충돌 선택을 지운다. 잠긴 상태에서는 코어도 데이터 접근을 거절한다. 불러오기 확정 전 저장소가 바뀌면 다시 미리 본다. 인계 정리는 복원 확인 안내 후 별도로 재인증하고 삭제 대상을 확인한다. 공유 Windows 계정에서 다른 직원이 이미 잠금 해제된 세션을 인수하는 상황은 암호로 막을 수 없으므로 인계 전 잠그거나 앱을 완전히 종료한다.
+
+#### 저장소와 파일 형식의 경계
+
+Rust 코어만 데이터 파일과 암호를 다룬다. 암호·복호화 키·일정 내용을 일반 설정, 작업 이력, 로그나 오류 메시지에 기록하지 않는다. UI의 Schedule은 저장 파일 전체를 나타내지 않는다. 백업 본문은 허용된 일정·회차·알림 필드만 명시적으로 직렬화한다. 형식 버전과 용도를 구분하고 개인 저장소와 내보내기 파일은 각각 독립적으로 암호화한다. [MOVE-02A v1 명세](move-format.md)에 Argon2id와 ChaCha20-Poly1305 매개변수, 크기 상한, IPC, 회차 식별과 검증값을 정의했다.
+
+복원 시 헤더 크기, 허용된 버전과 키 유도 비용을 먼저 제한한다. 인증 성공 전 본문을 처리하지 않는다. 손상·암호 오류는 동일한 오류로 처리한다. 동일 백업 내 중복 ID는 거부한다. 백업 파일은 새 이름으로만 쓰고 검증 실패 시 기존 파일을 보존한다. 개인 잠금 암호를 잃으면 해당 저장소에서 복구할 수 없으며, 별도 백업과 백업 암호가 있을 때만 새 저장소로 옮길 수 있다. 서버 재설정이나 원격 복구는 제공하지 않는다.
+
+### 10.4 Phase 6 앱 연동 (예약)
+
+외부 전송은 기본으로 끈다. 전송할 문장을 먼저 보여 주고 사용자가 확인한 경우에만 전송한다. 개인정보와 내부 문서는 전송하지 않는다. 첨부 경로와 도구 실행 결과는 로컬에 유지한다.
 
 ```mermaid
 flowchart LR
   PET[pet 클릭] -->|clickAction=open-chat| CHAT[chat 창]
   CHAT -->|agent_send| AH[AgentHost]
-  AH -->|LlmProvider trait| LLM[(제공자: 미정)]
+  AH -->|LlmProvider trait| LLM[(K-EXAONE 2.5 API)]
   AH -->|tool call| TR[ToolRegistry]
   TR -->|helper.json agentTool + optionsSchema| JQ[JobQueue: jobs_submit origin=agent]
   JQ --> WK[worker]
@@ -893,4 +1007,3 @@ S1/S2 결과에 따라 Tauri 유지 또는 WPF 셸 폴백을 결정한다(ADR로
 5. GitHub 저장소(비공개)와 Actions 사용, 테스트 인증서 Secret 등록.
 6. 한글→PDF Store판의 보안 승인 창 처리: 안내 방식(기본) 또는 `unvirtualizedResources` 신청.
 7. 추가 작화 요청 여부(§6.4 목록).
-8. 배경 제거 모델 최종 선택은 DS 벤치마크 결과를 보고 승인한다.

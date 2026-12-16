@@ -18,6 +18,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -30,7 +31,7 @@ import yaml
 from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage as ndi
 
-PIPELINE_VERSION = "1.0.0"
+PIPELINE_VERSION = "1.1.0"  # 1.1.0: manual anchors ([x, y] pt) are honoured
 SCHEMA_VERSION = 1
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -193,8 +194,11 @@ def select_components(pose: dict, an: Analysis, min_area: int) -> set[int]:
 # --------------------------------------------------------------------------- per-sprite processing
 
 
-def render_selection(renderer: Renderer, layers, an: Analysis, sel: set[int], zoom: float) -> np.ndarray:
-    """Render the selected components at `zoom`, masking out every non-selected component."""
+def render_selection(renderer: Renderer, layers, an: Analysis, sel: set[int], zoom: float):
+    """Render the selected components at `zoom`, masking out every non-selected component.
+
+    Returns (premultiplied RGBA, pixel origin (x, y) of the array on the zoomed page).
+    """
     x0 = min(an.boxes_pt[i][0] for i in sel)
     y0 = min(an.boxes_pt[i][1] for i in sel)
     x1 = max(an.boxes_pt[i][2] for i in sel)
@@ -210,16 +214,17 @@ def render_selection(renderer: Renderer, layers, an: Analysis, sel: set[int], zo
     lab = an.labels[np.ix_(ay, ax)]
     foreign = (lab != 0) & ~np.isin(lab, list(sel))
     rgba[foreign] = 0
-    return rgba
+    return rgba, (ox, oy)
 
 
-def trim_and_pad(rgba: np.ndarray, pad: int) -> np.ndarray:
+def trim_and_pad(rgba: np.ndarray, pad: int) -> tuple[np.ndarray, tuple[int, int]]:
+    """Returns (trimmed + padded array, offset (x, y) of its top-left corner in the input array)."""
     a = rgba[..., 3]
     ys, xs = np.nonzero(a)
     if len(ys) == 0:
         raise PipelineError("empty sprite after masking")
     crop = rgba[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
-    return np.pad(crop, ((pad, pad), (pad, pad), (0, 0)))
+    return np.pad(crop, ((pad, pad), (pad, pad), (0, 0))), (int(xs.min()) - pad, int(ys.min()) - pad)
 
 
 def anchor_of(rgba: np.ndarray) -> tuple[float, int]:
@@ -229,6 +234,34 @@ def anchor_of(rgba: np.ndarray) -> tuple[float, int]:
     y = int(rows.max())
     xs = np.nonzero(a[y])[0]
     return (float(round((int(xs.min()) + int(xs.max()) + 1) / 2, 1)), y + 1)
+
+
+def manual_anchor(pose: dict) -> tuple[float, float] | None:
+    """The pose's `anchor`: None for "auto" (or absent), else the validated [x, y] in pt."""
+    a = pose.get("anchor", "auto")
+    if a == "auto":
+        return None
+    if (
+        isinstance(a, list)
+        and len(a) == 2
+        and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in a)
+    ):
+        return (float(a[0]), float(a[1]))
+    raise PipelineError(f"{pose['id']}: anchor must be 'auto' or [x, y] in pt, got {a!r}")
+
+
+def anchor_from_pt(
+    pid: str, pt: tuple[float, float], zoom: float, origin: tuple[int, int], shape: tuple[int, ...]
+) -> tuple[float, int]:
+    """Page point -> sprite px, same precision as anchor_of.
+
+    x to 0.1 px; y is the lower edge of the pixel row containing the point (ceil), because the
+    auto rule also counts a partially covered bottom row as a full one.
+    """
+    x, y = round(float(pt[0] * zoom - origin[0]), 1), math.ceil(pt[1] * zoom - origin[1])
+    if not (0 <= x <= shape[1] and 0 <= y <= shape[0]):
+        raise PipelineError(f"{pid}: anchor {list(pt)} pt lies outside the sprite")
+    return (x, y)
 
 
 def png_bytes(rgba: np.ndarray) -> bytes:
@@ -339,23 +372,37 @@ def build(poses_path: Path, out_dir: Path, sheet_path: Path | None, log=print) -
         else:
             raise PipelineError(f"{pid}: needs targetHeight or matchScale")
 
+        manual = manual_anchor(pose)
         straight: dict[float, np.ndarray] = {}
+        anchors: dict[float, tuple[float, int]] = {}
         for s in scales:
-            rgba = render_selection(renderer, layers, an, sel, pt_scale[pid] * s)
-            straight[s] = unpremultiply(trim_and_pad(rgba, round(r["padding"] * s)))
+            zoom = pt_scale[pid] * s
+            rgba, (ox, oy) = render_selection(renderer, layers, an, sel, zoom)
+            arr, (dx, dy) = trim_and_pad(rgba, round(r["padding"] * s))
+            straight[s] = unpremultiply(arr)
+            anchors[s] = (
+                anchor_of(straight[s])
+                if manual is None
+                else anchor_from_pt(pid, manual, zoom, (ox + dx, oy + dy), arr.shape)
+            )
 
-        variants = [(pid, None, straight)]
+        variants = [(pid, None, straight, anchors)]
         if pose.get("flip"):
-            variants.append((f"{pid}-flipR", pid, {s: np.ascontiguousarray(a[:, ::-1]) for s, a in straight.items()}))
+            mirrored = {s: np.ascontiguousarray(a[:, ::-1]) for s, a in straight.items()}
+            m_anchors = {
+                s: anchor_of(a) if manual is None else (round(a.shape[1] - anchors[s][0], 1), anchors[s][1])
+                for s, a in mirrored.items()
+            }
+            variants.append((f"{pid}-flipR", pid, mirrored, m_anchors))
 
-        for vid, flip_of, imgs in variants:
+        for vid, flip_of, imgs, anch in variants:
             images = []
             for s in scales:
                 arr = imgs[s]
                 b = png_bytes(arr)
                 name = f"{vid}@{scale_tag(s)}.png"
                 files[name] = b
-                ax, ay = anchor_of(arr)
+                ax, ay = anch[s]
                 images.append(
                     {
                         "scale": s,
@@ -376,7 +423,7 @@ def build(poses_path: Path, out_dir: Path, sheet_path: Path | None, log=print) -
                     "use": pose.get("use"),
                     "pxPerPt": round(pt_scale[pid], 6),
                     "size": {"width": int(one.shape[1]), "height": int(one.shape[0])},
-                    "anchor": dict(zip(("x", "y"), anchor_of(one))),
+                    "anchor": dict(zip(("x", "y"), anch[1.0])),
                     "frames": [
                         {
                             "images": images,
@@ -385,7 +432,7 @@ def build(poses_path: Path, out_dir: Path, sheet_path: Path | None, log=print) -
                     ],
                 }
             )
-            log(f"pose {vid:<20} 1x {one.shape[1]}x{one.shape[0]}  anchor={anchor_of(one)}")
+            log(f"pose {vid:<20} 1x {one.shape[1]}x{one.shape[0]}  anchor={anch[1.0]}")
 
     manifest = {
         "schemaVersion": SCHEMA_VERSION,
@@ -394,7 +441,7 @@ def build(poses_path: Path, out_dir: Path, sheet_path: Path | None, log=print) -
         "renderer": {"pymupdf": pymupdf.__version__, "mupdf": pymupdf.mupdf_version},
         "scales": scales,
         "padding": r["padding"],
-        "anchorRule": "centre of bottom-most non-transparent row, px from sprite top-left",
+        "anchorRule": "px from sprite top-left; centre of bottom-most non-transparent row unless poses.yaml sets the anchor in pt",
         "hitMask": {
             "alphaThreshold": hm["alphaThreshold"],
             "downsample": hm["downsample"],

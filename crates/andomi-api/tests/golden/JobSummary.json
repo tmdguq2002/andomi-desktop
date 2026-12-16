@@ -1,0 +1,16 @@
+[
+  {
+    "title": "배경 지우기",
+    "detail": "사진 3장 완료"
+  },
+  {
+    "title": "PDF 나누기",
+    "detail": "12쪽 → 3개 파일",
+    "metrics": {
+      "files": 3,
+      "pages": 12,
+      "ratio": 0.5,
+      "mode": "ranges"
+    }
+  }
+]

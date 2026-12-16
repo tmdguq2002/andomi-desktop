@@ -45,6 +45,15 @@ jobs:
       - name: cargo test
         run: cargo test --workspace --locked
 
+      # The generator is behind a feature, so the workspace steps above do not cover it.
+      - name: andomi-api codegen (clippy, test)
+        run: |
+          cargo clippy -p andomi-api --all-targets --features codegen --locked -- -D warnings
+          cargo test -p andomi-api --features codegen --locked
+
+      - name: Generated TypeScript types and JSON Schema are up to date
+        run: cargo run -p andomi-api --features codegen --bin andomi-api-codegen --locked -- --check
+
   licenses:
     name: cargo-deny (licenses, bans, sources)
     runs-on: ubuntu-latest

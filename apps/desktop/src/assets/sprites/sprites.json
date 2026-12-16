@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pipelineVersion": "1.0.0",
+  "pipelineVersion": "1.1.0",
   "source": {
     "path": "assets/source/andomi_original.ai",
     "sha256": "b85a6ef4293d6d65a04bd6996b3ac940bc9cd85cc8763d49825e238473b6e9e4"
@@ -16,7 +16,7 @@
     3.0
   ],
   "padding": 4,
-  "anchorRule": "centre of bottom-most non-transparent row, px from sprite top-left",
+  "anchorRule": "px from sprite top-left; centre of bottom-most non-transparent row unless poses.yaml sets the anchor in pt",
   "hitMask": {
     "alphaThreshold": 32,
     "downsample": 2,
@@ -852,7 +852,7 @@
         "height": 110
       },
       "anchor": {
-        "x": 38.5,
+        "x": 46.1,
         "y": 106
       },
       "frames": [
@@ -864,7 +864,7 @@
               "width": 133,
               "height": 110,
               "anchor": {
-                "x": 38.5,
+                "x": 46.1,
                 "y": 106
               },
               "sha256": "1c5b1f79e8809f87bbd454609b2c6c9bbeb646dd3011e58827cd5e9003ee5e5e"
@@ -875,7 +875,7 @@
               "width": 199,
               "height": 164,
               "anchor": {
-                "x": 58.0,
+                "x": 68.7,
                 "y": 158
               },
               "sha256": "b95884af4f2d647ed14becf37981265c0fda4d1a0394eb8b5cc3c62536b016e3"
@@ -886,7 +886,7 @@
               "width": 265,
               "height": 218,
               "anchor": {
-                "x": 77.0,
+                "x": 91.2,
                 "y": 210
               },
               "sha256": "b833275fcbfe5dd7295517d8cb61db3af7b3b1d178e3f6dec78797370e6c5e25"
@@ -897,7 +897,7 @@
               "width": 398,
               "height": 327,
               "anchor": {
-                "x": 116.0,
+                "x": 137.3,
                 "y": 315
               },
               "sha256": "3ab1a3450c8248c2debcb7c9ee0fb57708329b2eee0848d99437fa7823f9de78"

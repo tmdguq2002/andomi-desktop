@@ -16,6 +16,9 @@
 mod hitmask;
 mod logger;
 mod logic;
+mod trial;
+mod trial_ai;
+mod trial_store;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -23,21 +26,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use andomi_drop::{DropEvent, ScreenPoint};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{
-    AppHandle, DragDropEvent, Emitter, Manager, PhysicalPosition, WebviewWindow, WindowEvent,
-};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
 
 use hitmask::HitMask;
 use logger::Logger;
-use logic::{Drag, DragInput, LRect, Placement, Point, Rect, Screen};
+use logic::{Drag, DragInput, LRect, Placement, Point, Press, Rect, Screen};
 
 const POSE: &str = "turn-front";
 const SPRITES_JSON: &str = include_str!("../../../../apps/desktop/src/assets/sprites/sprites.json");
 
-const POLL_NEAR: Duration = Duration::from_millis(33); // ~30 Hz (§4.3)
-const POLL_FAR: Duration = Duration::from_millis(250); // 4 Hz outside the window
+/// Wait after failing to read the cursor (lock screen, UAC prompt).
+const RETRY: Duration = Duration::from_millis(250);
 const HOVER_OPEN: Duration = Duration::from_millis(300);
 const LEAVE_CLOSE: Duration = Duration::from_millis(1200);
 const SETTLE: Duration = Duration::from_millis(300);
@@ -46,8 +48,6 @@ struct State {
     /// Sprite top-left on screen, physical px. Only the user, a reset or startup changes it.
     anchor: Point,
     placed: Placement,
-    /// Window origin before the last open/close, for drag events queued across the change.
-    previous_origin: Option<(Point, Instant)>,
     drag: Drag,
     /// Display scale changed: place the window again once the mouse is released.
     relayout: Option<Instant>,
@@ -70,8 +70,9 @@ struct Spike {
 mod native {
     use super::*;
     use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
+        GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
@@ -95,6 +96,22 @@ mod native {
 
     pub fn escape_down() -> bool {
         down(VK_ESCAPE)
+    }
+
+    /// Time since the last mouse or keyboard input of this user.
+    pub fn idle_for() -> Duration {
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: `info` is valid and carries its size.
+        let ok = unsafe { GetLastInputInfo(&mut info) };
+        if ok == 0 {
+            return Duration::ZERO;
+        }
+        // Both are 32-bit tick counts that wrap together.
+        let now = unsafe { GetTickCount() };
+        Duration::from_millis(now.wrapping_sub(info.dwTime) as u64)
     }
 
     /// Where the window really is now; queued Moved events may be out of date.
@@ -137,6 +154,9 @@ mod native {
     }
     pub fn escape_down() -> bool {
         false
+    }
+    pub fn idle_for() -> Duration {
+        Duration::ZERO
     }
     pub fn window_rect(win: &WebviewWindow) -> Option<Rect> {
         let (p, s) = (win.outer_position().ok()?, win.inner_size().ok()?);
@@ -200,8 +220,6 @@ fn apply(app: &AppHandle, spike: &Spike, open: bool, reason: &str) {
         if next == st.placed {
             return;
         }
-        let w = st.placed.window;
-        st.previous_origin = Some((Point { x: w.x, y: w.y }, Instant::now()));
         st.placed = next;
         next
     };
@@ -271,12 +289,22 @@ fn poll_loop(app: AppHandle, spike: Arc<Spike>) {
     let mut hover_since: Option<Instant> = None;
     let mut outside_since: Option<Instant> = None;
     let mut released_since = Some(Instant::now());
+    let mut press = Press::default();
+    let mut logged_hit = None;
     let mut last_status = Instant::now();
     loop {
         let Some(cursor) = native::cursor(&app) else {
-            std::thread::sleep(POLL_FAR);
+            if let Some(settings) = app.get_webview_window("trial") {
+                let _ = settings.close();
+            }
+            std::thread::sleep(RETRY);
             continue;
         };
+        if native::idle_for() >= Duration::from_secs(300) {
+            if let Some(settings) = app.get_webview_window("trial") {
+                let _ = settings.close();
+            }
+        }
         let now = Instant::now();
         released_since = if native::mouse_down() {
             None
@@ -296,10 +324,16 @@ fn poll_loop(app: AppHandle, spike: Arc<Spike>) {
         let (sx, sy) = placed.sprite_local(cursor);
         let on_sprite = inside && spike.mask.hit(sx, sy);
         let hit = logic::takes_input(&placed, cursor, on_sprite, drag);
+        let armed = press.update(released_since.is_none(), inside);
+        let takes = hit || armed;
 
-        if spike.passthrough.load(Ordering::SeqCst) == hit {
-            let _ = win.set_ignore_cursor_events(!hit);
-            spike.passthrough.store(!hit, Ordering::SeqCst);
+        if spike.passthrough.load(Ordering::SeqCst) == takes {
+            let _ = win.set_ignore_cursor_events(!takes);
+            spike.passthrough.store(!takes, Ordering::SeqCst);
+        }
+        // Drags elsewhere on the desktop are none of the log's business.
+        if logged_hit != Some(hit) {
+            logged_hit = Some(hit);
             spike.log.line(
                 "hit",
                 format!(
@@ -348,14 +382,17 @@ fn poll_loop(app: AppHandle, spike: Arc<Spike>) {
                 "spike://status",
                 serde_json::json!({
                     "screenX": cursor.x, "screenY": cursor.y, "x": x, "y": y,
-                    "scale": placed.scale, "onSprite": on_sprite, "passthrough": !hit,
+                    "scale": placed.scale, "onSprite": on_sprite, "passthrough": !takes,
                 }),
             );
         }
 
         save_anchor_if_idle(&spike);
 
-        std::thread::sleep(if inside || open { POLL_NEAR } else { POLL_FAR });
+        std::thread::sleep(logic::poll_interval(
+            inside || open || released_since.is_none(),
+            native::idle_for(),
+        ));
     }
 }
 
@@ -420,30 +457,9 @@ fn describe_files(paths: &[PathBuf]) -> String {
     format!("{} ({})", paths.len(), list.join(", "))
 }
 
-fn report_drag(
-    app: &AppHandle,
-    spike: &Spike,
-    phase: &str,
-    paths: Option<&[PathBuf]>,
-    event: PhysicalPosition<f64>,
-) {
-    let cursor = native::cursor(app);
-    let (placed, at, log_it) = {
+fn report_drag(app: &AppHandle, spike: &Spike, phase: &str, paths: Option<&[PathBuf]>, at: Point) {
+    let (placed, log_it) = {
         let mut st = spike.state.lock().unwrap();
-        let w = st.placed.window;
-        let previous = st
-            .previous_origin
-            .filter(|(_, t)| t.elapsed() < SETTLE)
-            .map(|(p, _)| p);
-        let at = logic::event_screen_pos(
-            Point {
-                x: event.x.round() as i32,
-                y: event.y.round() as i32,
-            },
-            Point { x: w.x, y: w.y },
-            previous,
-            cursor,
-        );
         let due = phase != "over"
             || st
                 .last_over_log
@@ -451,18 +467,16 @@ fn report_drag(
         if due {
             st.last_over_log = Some(Instant::now());
         }
-        (st.placed, at, due)
+        (st.placed, due)
     };
-    let card = placed.card(at);
+    let card = placed.card(at).filter(|_| phase != "refused");
     let (x, y) = placed.local(at);
     if log_it {
-        let diff = cursor.map(|c| (at.x - c.x, at.y - c.y));
+        let diff = native::cursor(app).map(|c| (at.x - c.x, at.y - c.y));
         spike.log.line(
             "drag",
             format!(
-                "{phase} event_phys=({:.1},{:.1}) screen=({},{}) logical=({x:.1},{y:.1}) scale={} minus_cursor={diff:?} card={}{}",
-                event.x,
-                event.y,
+                "{phase} screen=({},{}) logical=({x:.1},{y:.1}) scale={} minus_cursor={diff:?} card={}{}",
                 at.x,
                 at.y,
                 placed.scale,
@@ -523,29 +537,70 @@ fn on_window_event(app: &AppHandle, spike: &Spike, event: &WindowEvent) {
                 .log
                 .line("dpi", format!("scale factor changed to {scale_factor}"));
         }
-        WindowEvent::DragDrop(ev) => match ev {
-            DragDropEvent::Enter { paths, position } => {
-                set_drag(app, spike, |d| d.on_event(DragInput::Enter));
-                apply(app, spike, true, "drag-enter");
-                report_drag(app, spike, "enter", Some(paths), *position);
-            }
-            DragDropEvent::Over { position } => {
-                set_drag(app, spike, |d| d.on_event(DragInput::Over));
-                report_drag(app, spike, "over", None, *position);
-            }
-            DragDropEvent::Drop { paths, position } => {
-                report_drag(app, spike, "drop", Some(paths), *position);
-                set_drag(app, spike, |d| d.on_event(DragInput::Drop));
-            }
-            DragDropEvent::Leave => {
-                set_drag(app, spike, |d| d.on_event(DragInput::Leave));
-                spike.log.line("drag", "leave");
-                let _ = app.emit("spike://drag", serde_json::json!({ "phase": "leave" }));
-            }
-            _ => {}
-        },
         _ => {}
     }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn point(p: ScreenPoint) -> Point {
+    Point { x: p.x, y: p.y }
+}
+
+/// Main thread, outside the OLE callback.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn on_drop_event(app: &AppHandle, spike: &Spike, event: DropEvent) {
+    match event {
+        DropEvent::Enter { paths, at } => {
+            set_drag(app, spike, |d| d.on_event(DragInput::Enter));
+            apply(app, spike, true, "drag-enter");
+            report_drag(app, spike, "enter", Some(&paths), point(at));
+        }
+        DropEvent::Over { at } => {
+            set_drag(app, spike, |d| d.on_event(DragInput::Over));
+            report_drag(app, spike, "over", None, point(at));
+        }
+        DropEvent::Drop { paths, at } => {
+            report_drag(app, spike, "drop", Some(&paths), point(at));
+            set_drag(app, spike, |d| d.on_event(DragInput::Drop));
+        }
+        DropEvent::Refused { at } => {
+            report_drag(app, spike, "refused", None, point(at));
+            set_drag(app, spike, |d| d.on_event(DragInput::Drop));
+        }
+        DropEvent::Leave => {
+            set_drag(app, spike, |d| d.on_event(DragInput::Leave));
+            spike.log.line("drag", "leave");
+            let _ = app.emit("spike://drag", serde_json::json!({ "phase": "leave" }));
+        }
+    }
+}
+
+/// Only a point on a card takes a drop. Events go through a thread, because the window must
+/// not be resized inside the OLE callback (`run_on_main_thread` from there runs at once).
+#[cfg(windows)]
+fn install_drops(app: &AppHandle, win: &WebviewWindow, spike: &Arc<Spike>) -> tauri::Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (to_app, to_spike) = (app.clone(), spike.clone());
+    std::thread::Builder::new()
+        .name("drop-events".into())
+        .spawn(move || {
+            for event in rx {
+                let (app, spike) = (to_app.clone(), to_spike.clone());
+                let _ = to_app.run_on_main_thread(move || on_drop_event(&app, &spike, event));
+            }
+        })?;
+    let (cards, log) = (spike.clone(), spike.clone());
+    andomi_drop::install(
+        win,
+        move |at| cards.state.lock().unwrap().placed.card(point(at)).is_some(),
+        move |event| {
+            let _ = tx.send(event);
+        },
+        move |count| {
+            let tag = if count == 0 { "error" } else { "app" };
+            log.log.line(tag, format!("drop target on {count} windows"));
+        },
+    )
 }
 
 /// Mouse down on the character: close the menu, then let Windows move the small window.
@@ -637,11 +692,12 @@ fn build_tray(app: &AppHandle, spike: Arc<Spike>) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
+    let settings = MenuItem::with_id(app, "trial", "일정 및 AI 설정", true, None::<&str>)?;
     let open_log = MenuItem::with_id(app, "log", "로그 폴더 열기", true, None::<&str>)?;
     let reset = MenuItem::with_id(app, "reset", "위치 초기화", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&pin, &open_log, &reset, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&settings, &pin, &open_log, &reset, &sep, &quit])?;
     let mut tray = TrayIconBuilder::with_id("spike")
         .tooltip("안도미 스파이크 S1/S2")
         .menu(&menu);
@@ -650,6 +706,7 @@ fn build_tray(app: &AppHandle, spike: Arc<Spike>) -> tauri::Result<()> {
     }
     let pin_item = pin.clone();
     tray.on_menu_event(move |app, event| match event.id().as_ref() {
+        "trial" => trial::show(app),
         "pin" => {
             let on = pin_item.is_checked().unwrap_or(false);
             spike.pinned.store(on, Ordering::SeqCst);
@@ -665,6 +722,7 @@ fn build_tray(app: &AppHandle, spike: Arc<Spike>) -> tauri::Result<()> {
         }
         "reset" => reset_position(app, &spike),
         "quit" => {
+            trial::clear(app);
             spike.log.line("app", "quit from tray");
             app.exit(0);
         }
@@ -679,7 +737,21 @@ fn main() {
     let sprite = (size.width, size.height);
 
     tauri::Builder::default()
+        .manage(trial::Trial::default())
+        .manage(trial_ai::AiState::default())
+        .on_window_event(trial::cleanup)
         .invoke_handler(tauri::generate_handler![
+            trial::trial_status,
+            trial::trial_create,
+            trial::trial_lock,
+            trial::trial_unlock,
+            trial::trial_add,
+            trial::trial_export,
+            trial::trial_import,
+            trial_ai::exaone_key_status,
+            trial_ai::exaone_key_save,
+            trial_ai::exaone_key_delete,
+            trial_ai::exaone_test,
             spike_begin_move,
             spike_layout,
             spike_log,
@@ -703,7 +775,6 @@ fn main() {
                 state: Mutex::new(State {
                     anchor: Point::default(),
                     placed: logic::collapsed(Point::default(), sprite, 1.0),
-                    previous_origin: None,
                     drag: Drag::Idle,
                     relayout: None,
                     unsaved: None,
@@ -760,6 +831,8 @@ fn main() {
             let ev_app = handle.clone();
             win.on_window_event(move |e| on_window_event(&ev_app, &ev_spike, e));
 
+            #[cfg(windows)]
+            install_drops(&handle, &win, &spike)?;
             build_tray(&handle, spike.clone())?;
 
             std::thread::Builder::new()

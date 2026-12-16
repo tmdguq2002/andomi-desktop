@@ -2,8 +2,10 @@
 resolver = "2"
 members = [
     "crates/andomi-api",
+    "crates/andomi-drop",
     "crates/andomi-processors",
     "crates/andomi-worker",
+    "crates/andomi-vault",
     "apps/desktop/src-tauri",
     "spikes/s1s2/src-tauri",
 ]
@@ -11,8 +13,10 @@ members = [
 # the pure crates; CI installs the system packages and runs `--workspace`.
 default-members = [
     "crates/andomi-api",
+    "crates/andomi-drop",
     "crates/andomi-processors",
     "crates/andomi-worker",
+    "crates/andomi-vault",
 ]
 
 [workspace.package]
@@ -23,6 +27,7 @@ publish = false
 
 [workspace.dependencies]
 andomi-api = { path = "crates/andomi-api" }
+andomi-drop = { path = "crates/andomi-drop" }
 andomi-processors = { path = "crates/andomi-processors" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

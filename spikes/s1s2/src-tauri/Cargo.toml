@@ -10,11 +10,18 @@ publish.workspace = true
 tauri-build = { workspace = true, features = [] }
 
 [dependencies]
+andomi-drop.workspace = true
 tauri = { workspace = true, features = ["tray-icon"] }
 serde.workspace = true
 serde_json.workspace = true
 base64 = "0.22"
 jiff = "0.2"
+andomi-vault = { path = "../../../crates/andomi-vault" }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+rfd = { version = "0.15", default-features = false }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
