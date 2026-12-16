@@ -23,7 +23,7 @@
 | D7 | 패키징은 **MSIX 하나의 매니페스트에 채널 2개**(`local-test`: 자체 서명 사이드로드, `store`: Store 제출용 `.msixupload`)를 둔다. 빠른 UI 반복 확인용으로 **NSIS 개발 설치본**(관리자 불필요)을 보조로 만든다 | 사용자 결정 1을 반영 |
 | D8 | 캐릭터 애니메이션은 **정지 스프라이트 + 변형(바운스/기울기/좌우 이동/좌우 반전/포즈 교체)**으로 P0을 만든다. 추가 작화는 "있으면 좋음"으로 별도 요청한다 | 원본에 프레임이 없다. 턴어라운드(측면/뒷면)와 응용 포즈 4종으로 상태 표현이 가능하다 |
 | D9 | 자산 파이프라인은 **PyMuPDF(빌드 도구 전용, 앱 미번들)**로 OCG 레이어를 끄고 켜며 영역 클립 렌더링 → 투명 PNG 다중 배율 + 히트 마스크 + 메타데이터를 만든다 | 스파이크로 확인함(§6.1) |
-| D10 | AI 에이전트는 **`ToolRegistry`(도우미 매니페스트에서 도구 자동 생성) + `AgentHost`/`LlmProvider` 인터페이스 + `chat` 창 슬롯**만 예약한다. 제공자는 정하지 않는다 | 요구사항 |
+| D10 | 앱에는 `ToolRegistry`, `AgentHost`/`LlmProvider`, `chat` 확장 지점만 예약한다. K-EXAONE 2.5 API는 별도 개발 도구에서 먼저 검증한다 | 2026-12-16 사용자 결정 |
 
 ---
 
@@ -746,13 +746,25 @@ CI가 세 가지 산출물을 만든다. 사용자는 GitHub Actions 실행 결�
 
 ---
 
-## 10. AI 에이전트 확장 지점 (예약만, 구현과 제공자 선택 없음)
+## 10. AI 에이전트 확장 지점
+
+### 10.1 개발용 EXAONE 검증 계약 (AR-60)
+
+- 별도 Rust 도구 `tools/exaone-smoke`에 요청 생성, 전송, 응답 판정을 분리한다. 앱과 워커에서 의존하지 않고 설치 파일에도 넣지 않는다. 기본 테스트는 메모리에서 모의 전송기를 사용한다.
+- 인자가 없으면 가상 문장과 전송 대상을 미리 보여 주고 종료한다. 정확히 `--live`를 지정한 경우에만 표준 입력 파이프에서 키 한 줄을 받아 한 번 호출한다. 잘못된 인자, 취소, 빈 키, 임시 값은 전송 전에 거부한다. 키는 Bitwarden의 `ANDOMI_EXAONE_API_KEY`에서 실행자가 주입하며 명령 인자, 파일, 로그에 남기지 않는다.
+- [공식 API](https://docs.exaone.ai/en/docs/k-exaone)의 `POST https://api.exaone.ai/v1/chat/completions`에 Bearer 인증을 사용한다. 주소 고정, 리디렉션과 자동 재시도 금지, 유한 타임아웃과 응답 크기 제한을 적용한다. `model=k-exaone`, `stream=false`, `reasoning_effort=low` 및 토큰 상한을 지정한다.
+- 단일 사용자 메시지는 “가상 회의가 오후 3시에 시작합니다. 30분 전 알림 시각만 HH:MM 형식으로 답하세요.”로 고정한다. 임의 입력, 첨부, 도구 호출, 일정 등록은 지원하지 않는다.
+- HTTP 200에서 모델이 일치하고 첫 답변이 정상 종료되며 도구 요청 없이 공백 제거 후 `14:30`과 일치해야 성공이다. 원문, 추론 내용, 서버 오류 본문은 출력하지 않는다. 인증 실패, 한도 초과, 연결 실패, 시간 초과, 기타 HTTP 오류, 잘못된 응답은 구분 가능한 오류로 종료한다.
+
+### 10.2 Phase 6 앱 연동 (예약)
+
+외부 전송은 기본으로 끈다. 전송할 문장을 먼저 보여 주고 사용자가 확인한 경우에만 전송한다. 개인정보와 내부 문서는 전송하지 않는다. 첨부 경로와 도구 실행 결과는 로컬에 유지한다.
 
 ```mermaid
 flowchart LR
   PET[pet 클릭] -->|clickAction=open-chat| CHAT[chat 창]
   CHAT -->|agent_send| AH[AgentHost]
-  AH -->|LlmProvider trait| LLM[(제공자: 미정)]
+  AH -->|LlmProvider trait| LLM[(K-EXAONE 2.5 API)]
   AH -->|tool call| TR[ToolRegistry]
   TR -->|helper.json agentTool + optionsSchema| JQ[JobQueue: jobs_submit origin=agent]
   JQ --> WK[worker]
