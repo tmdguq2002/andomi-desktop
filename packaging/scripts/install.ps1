@@ -23,7 +23,11 @@ $store = "Cert:\LocalMachine\TrustedPeople"
 $subject = "CN=Andomi Test"
 
 function Finish([int] $code) {
-  if (-not $Yes) { Read-Host "Enter를 누르면 닫힙니다" | Out-Null }
+  if (-not $Yes) {
+    # Read-Host can omit its prompt when standard input is redirected.
+    Write-Host "Enter를 누르면 닫힙니다"
+    Read-Host | Out-Null
+  }
   exit $code
 }
 # 10 tells uninstall.cmd that the message has been shown and confirmed.
