@@ -122,6 +122,7 @@ poses:
     layers: [APP]
     clip: {bbox: [306, 582, 437, 693]}
     matchScale: app-soccer
-    anchor: auto
+    anchor: [353.70, 680.20]   # x = centre of the hood (path bbox 321.02..386.37), as in the other
+                               # front poses; auto would pick the splash tip. y = bottom of the splash
     style: flat
     use: background removal helper, splash included
