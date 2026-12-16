@@ -286,7 +286,7 @@ fn poll_loop(app: AppHandle, spike: Arc<Spike>) {
     let mut hover_since: Option<Instant> = None;
     let mut outside_since: Option<Instant> = None;
     let mut released_since = Some(Instant::now());
-    let mut press: Option<Press> = None;
+    let mut press = Press::default();
     let mut logged_hit = None;
     let mut last_status = Instant::now();
     loop {
@@ -313,12 +313,8 @@ fn poll_loop(app: AppHandle, spike: Arc<Spike>) {
         let (sx, sy) = placed.sprite_local(cursor);
         let on_sprite = inside && spike.mask.hit(sx, sy);
         let hit = logic::takes_input(&placed, cursor, on_sprite, drag);
-        press = match released_since {
-            Some(_) => None,
-            None => press.or(Some(Press::new(cursor, &placed.window))),
-        };
-        // Get ready before a dragged file arrives, so a quick drop cannot miss us.
-        let takes = hit || press.is_some_and(|p| p.is_foreign_drag(cursor));
+        let armed = press.update(released_since.is_none(), inside);
+        let takes = hit || armed;
 
         if spike.passthrough.load(Ordering::SeqCst) == takes {
             let _ = win.set_ignore_cursor_events(!takes);
@@ -383,7 +379,7 @@ fn poll_loop(app: AppHandle, spike: Arc<Spike>) {
         save_anchor_if_idle(&spike);
 
         std::thread::sleep(logic::poll_interval(
-            inside || open || press.is_some(),
+            inside || open || released_since.is_none(),
             native::idle_for(),
         ));
     }

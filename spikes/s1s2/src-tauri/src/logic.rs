@@ -313,25 +313,20 @@ pub fn takes_input(p: &Placement, cursor: Point, on_sprite: bool, drag: Drag) ->
             || (drag.active() && p.menu.is_some()))
 }
 
-/// A held mouse button, where it was first seen down.
-#[derive(Debug, Clone, Copy)]
+/// Arm as soon as a press starts elsewhere. Waiting for motion can miss the
+/// first OLE hit test, and returning to the starting pixel must not disarm us.
+#[derive(Debug, Default)]
 pub struct Press {
-    at: Point,
-    outside: bool,
+    outside: Option<bool>,
 }
 
 impl Press {
-    pub fn new(at: Point, window: &Rect) -> Self {
-        Self {
-            at,
-            outside: !window.contains(at),
+    pub fn update(&mut self, down: bool, inside: bool) -> bool {
+        if !down {
+            self.outside = None;
+            return false;
         }
-    }
-
-    /// Something from elsewhere may be on its way to us. The window can then take input
-    /// everywhere without stealing a click, because the button is already down.
-    pub fn is_foreign_drag(&self, cursor: Point) -> bool {
-        self.outside && cursor != self.at
+        *self.outside.get_or_insert(!inside)
     }
 }
 
@@ -581,17 +576,18 @@ mod tests {
     }
 
     #[test]
-    fn only_drags_from_elsewhere_make_the_window_ready_early() {
-        let window = Rect::new(100, 100, 91, 129);
-        let (out, inside) = (Point { x: 10, y: 10 }, Point { x: 101, y: 101 });
-        // Started elsewhere: ready from the first move, wherever the cursor is.
-        let p = Press::new(out, &window);
-        assert!(!p.is_foreign_drag(out), "a plain click changes nothing");
-        assert!(p.is_foreign_drag(Point { x: 11, y: 10 }));
-        assert!(p.is_foreign_drag(inside));
-        // Pressed through our transparent area: the window below keeps its mouse-up.
-        let p = Press::new(inside, &window);
-        assert!(!p.is_foreign_drag(Point { x: 102, y: 101 }));
+    fn outside_press_arms_until_release_even_without_motion() {
+        let mut press = Press::default();
+        assert!(!press.update(false, false));
+        assert!(press.update(true, false));
+        assert!(press.update(true, false));
+        assert!(press.update(true, true));
+        assert!(press.update(true, false));
+        assert!(!press.update(false, true));
+        // A press through our transparent area keeps its mouse-up below.
+        assert!(!press.update(true, true));
+        assert!(!press.update(true, false));
+        assert!(!press.update(false, false));
     }
 
     #[test]

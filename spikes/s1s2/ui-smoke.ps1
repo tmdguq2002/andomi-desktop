@@ -25,8 +25,8 @@ public static class Desk {
       sink.MouseClick += (s, e) => SinkClicks++;
       var src = new Panel { Bounds = new Rectangle(10, 10, 60, 60), BackColor = Color.Gold };
       src.MouseDown += (s, e) => {
-        DragsStarted++;
         var d = new DataObject(DataFormats.FileDrop, new[] { file });
+        DragsStarted++;
         var result = src.DoDragDrop(d, Offer);
         // What a simple drag source does: the target says it moved the file, so delete ours.
         if ((result & DragDropEffects.Move) != 0) System.IO.File.Delete(file);
@@ -122,13 +122,20 @@ foreach ($i in 1..3) {
   Check (($null -ne $closed) -and (($closed.sprite -join ",") -eq ($home0 -join ","))) "M3: sprite back at ($home0) after close"
 }
 
+function WaitForDrag([int] $before) {
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  while ([Desk]::DragsStarted -eq $before -and $timer.ElapsedMilliseconds -lt 2000) {
+    [Desk]::Hover(30)
+  }
+  Check (([Desk]::DragsStarted -eq $before + 1) -and ([Desk]::DragsDone -eq $before)) "OLE file drag started"
+}
 function DragTo([scriptblock] $body) {
   Set-Content $file "smoke"
   $n = [Desk]::DragsDone
   [Desk]::Jump(40, 40); Start-Sleep -Milliseconds 300
   [Desk]::Down(); [Desk]::Hover(200)
   try {
-    Check ([Desk]::DragsStarted -eq $n + 1) "OLE file drag started"
+    WaitForDrag $n
     [Desk]::Glide($cx, $cy); [Desk]::Hover(1000)
     Check ($null -ne (LastMode "expanded")) "S1: dragging a file onto the character opens the menu"
     & $body
@@ -187,7 +194,7 @@ CloseMenu
 foreach ($i in 1..12) {
   $n = [Desk]::DragsDone
   [Desk]::Jump(40, 40); Start-Sleep -Milliseconds (400 + 23 * $i)
-  [Desk]::Down(); [Desk]::Hover(250)
+  [Desk]::Down(); [Desk]::Hover(250); WaitForDrag $n
   [Desk]::Jump($cx, $cy); Start-Sleep -Milliseconds 15; [Desk]::Up(); DragEnded $n
   Check ([Desk]::SinkDrops -eq 0) "N2: quick drop $i did not fall through to the window below"
   CheckSource "None" "quick drop $i"
