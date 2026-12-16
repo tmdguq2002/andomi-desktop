@@ -8,16 +8,17 @@
     "frontendDist": "placeholder-dist"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "label": "pet",
         "title": "Andomi",
         "url": "index.html",
-        "width": 240,
-        "height": 200,
-        "transparent": true,
-        "decorations": false,
-        "alwaysOnTop": true,
+        "width": 460,
+        "height": 540,
+        "transparent": false,
+        "decorations": true,
+        "alwaysOnTop": false,
         "skipTaskbar": false,
         "shadow": false,
         "resizable": false,
@@ -25,7 +26,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {

@@ -1,20 +1,42 @@
 <!doctype html>
 <html lang="ko">
 <head>
-<meta charset="utf-8">
-<title>Andomi</title>
-<style>
-  html, body { margin: 0; background: transparent; font-family: "Malgun Gothic", sans-serif; }
-  .box { margin: 8px; padding: 12px; border-radius: 12px; background: rgba(255,255,255,.92);
-         box-shadow: 0 1px 4px rgba(0,0,0,.25); font-size: 13px; line-height: 1.5; }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>안도미 · 개인 API 키 설정</title>
+  <link rel="stylesheet" href="settings.css">
+  <script src="settings.js" defer></script>
 </head>
 <body>
-  <!-- Replaced by the Vite build once FE-01 lands (tauri.conf.json build.frontendDist). -->
-  <div class="box">
-    <b>안도미 골격 빌드</b><br>
-    화면 구현 전 단계입니다(FE-01).<br>
-    S1/S2 확인은 스파이크 빌드를 쓰세요.<br>닫기: 작업표시줄 아이콘 오른쪽 클릭 > 창 닫기
-  </div>
+  <main>
+    <header>
+      <div class="brand">안도미 <span>AI 설정</span></div>
+      <span id="status" role="status">확인 중</span>
+    </header>
+    <h1>EXAONE 개인 API 키</h1>
+    <p id="scope">안도미를 종료하면 키가 사라집니다.<br>키 등록 시 EXAONE에 전송하거나 인증하지 않습니다.</p>
+    <section aria-label="키 관리">
+      <label for="key">본인이 발급받은 API 키</label>
+      <input id="key" type="password" placeholder="개인 키를 입력하세요" autocomplete="off"
+             autocapitalize="off" spellcheck="false" aria-describedby="scope feedback" disabled>
+      <div class="actions">
+        <button id="save" type="button" disabled>키 등록</button>
+        <button id="remove" type="button" disabled>키 삭제</button>
+      </div>
+      <p role="status" id="feedback"></p>
+    </section>
+    <dialog aria-labelledby="question">
+      <h2 id="question">이번 실행에서 개인 키를 삭제할까요?</h2>
+      <p>EXAONE에서 발급한 키 자체는 유지됩니다.</p>
+      <div class="actions">
+        <button id="cancel" type="button" autofocus>취소</button>
+        <button id="confirm" type="button">삭제 확인</button>
+      </div>
+    </dialog>
+    <aside>
+      <h2>다른 직원에게 PC를 넘기기 전에</h2>
+      <p>실행 중인 안도미에서 <strong>키 삭제</strong>를 누르고 앱을 종료하세요. 새 PC에서는 본인 키를 다시 입력하세요.</p>
+    </aside>
+  </main>
 </body>
 </html>
