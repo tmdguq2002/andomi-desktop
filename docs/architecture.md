@@ -177,6 +177,7 @@ flowchart LR
 - 경로: **Windows 절대 경로 문자열**(UNC `\\server\share\...` 포함). 프런트는 경로를 해석하지 않고 표시용으로만 쓴다. 표시용 파일명은 `name` 필드를 쓴다.
 - 사용자 문구(`message`)는 한국어 완성 문장이다. 기계 판단에는 `code`/`stage`를 쓴다.
 - 버전: 모든 최상위 메시지에 `api: "andomi.job/1"`. 깨지는 변경은 `/2`로 올린다. 필드 추가는 깨지지 않는 변경으로 보고, 수신 측은 모르는 필드를 무시한다.
+- 좌표와 크기는 논리 px다. `pet` 창 관련 값(`Rect`, `pet://drag`의 `x`/`y`)은 모두 **창 클라이언트 영역의 왼쪽 위가 원점**이라서 `getBoundingClientRect()` 값을 그대로 쓸 수 있다.
 
 ### 5.2 공통 타입 (TypeScript 표기)
 
@@ -196,7 +197,7 @@ interface InputFile {
 interface OutputPolicy {
   dir: "same-as-input" | { path: string };   // 기본 same-as-input (여러 입력이면 첫 입력 폴더)
   suffix?: string;                            // 생략 시 도우미 기본 접미사
-  onConflict: "rename" | "overwrite" | "fail"; // 기본 "rename" → "이름 (2).ext"
+  onConflict: "rename" | "overwrite" | "fail"; // 기본 "rename" → "이름 (2).ext". 세부 규칙은 §5.6
 }
 
 type JobOrigin = "drop" | "picker" | "rerun" | "agent" | "menu";
@@ -204,7 +205,7 @@ type JobOrigin = "drop" | "picker" | "rerun" | "agent" | "menu";
 interface JobRequest {
   api: "andomi.job/1";
   helperId: HelperId;
-  inputs: string[];             // 절대 경로 목록, 순서 의미 있음 (합치기 순서)
+  inputs: string[];             // 절대 경로 목록. 합치기 순서는 이 배열의 순서로만 정한다 (§5.3)
   options: Record<string, unknown>; // 도우미 optionsSchema로 검증
   output?: Partial<OutputPolicy>;
   origin: JobOrigin;
@@ -244,6 +245,7 @@ type ErrorCode =
   | "INPUT_CORRUPT"
   | "OPTION_INVALID"            // 예: 페이지 범위 문법 오류
   | "OUTPUT_DENIED"             // 쓰기 권한 없음, 랜섬웨어 보호(제어된 폴더 액세스) 등
+  | "OUTPUT_EXISTS"             // 같은 이름의 파일이 이미 있음 (onConflict: "fail", 또는 빈 번호 없음)
   | "OUTPUT_DISK_FULL" | "OUTPUT_PATH_TOO_LONG"
   | "MODEL_MISSING" | "MODEL_LOAD_FAILED" | "OUT_OF_MEMORY"
   | "DEPENDENCY_MISSING"        // 한글 미설치 등
@@ -282,14 +284,14 @@ interface JobSnapshot {
 | `jobs_preflight` | `{ helperId: HelperId \| "*", inputs: string[] }` | `PreflightResult[]` (아래) | 경로 문제는 결과 안에 담는다 |
 | `jobs_submit` | `JobRequest` | `{ jobId }` | `OPTION_INVALID`, `INPUT_*`(동기 검증 실패) |
 | `jobs_cancel` | `{ jobId }` | `{ ok: boolean }` | - |
-| `jobs_rerun` | `{ jobId, options, output? }` | `{ jobId }` (새 작업, `parentJobId` 설정) | 원본 입력이 없으면 `INPUT_NOT_FOUND` |
+| `jobs_rerun` | `{ jobId, options, output? }` | `{ jobId }` (새 작업, `parentJobId` 설정). 입력과 순서는 원 작업과 같다 | 원본 입력이 없으면 `INPUT_NOT_FOUND` |
 | `jobs_get` | `{ jobId }` | `JobSnapshot` | - |
 | `jobs_list` | `{ limit?: number }` | `JobSnapshot[]` (최근 50개, 디스크에 보존) | - |
 | `shell_reveal` | `{ path }` | `{ ok }` | 탐색기에서 파일을 선택한 상태로 연다(`explorer /select,`) |
 | `dialog_pick_files` | `{ helperId }` | `string[]` | 도우미 accepts로 필터 |
-| `settings_get` / `settings_set` | `{}` / `Partial<Settings>` | `Settings` | 스키마 검증 |
+| `settings_get` / `settings_set` | `{}` / `SettingsPatch` (바꿀 필드만, §5.7) | `Settings` (반영 후 전체) | `OPTION_INVALID`(값이 잘못되면 패치 전체를 거부) |
 | `clipboard_copy_image` | `{ path }` | `{ ok }` | 클릭 동작 "결과 복사" |
-| `pet_set_menu_open` | `{ open: boolean, cardRects: Rect[] }` | `{}` | 창 크기 변경과 히트 영역 갱신 |
+| `pet_set_menu_open` | `{ open: boolean, cardRects: Rect[] }` | `{}` | 창 크기 변경과 히트 영역 갱신. 마지막 호출이 이전 `cardRects`를 통째로 대체하므로 배치가 바뀌면 다시 보낸다. `open: false`면 `cardRects`는 `[]` |
 | `app_info` | `{}` | `{ version, channel: "local-test"\|"store"\|"dev", webview2Version, workerStatus }` | - |
 | `logs_export` | `{}` | `{ path }` | 로그를 zip으로 바탕화면에 저장 |
 
@@ -299,12 +301,26 @@ interface PreflightResult {
   accepted: boolean;
   reason?: JobError;            // 미수락 사유 (예: INPUT_UNSUPPORTED "PDF만 받아요")
   mode?: string;                // 도우미별 해석: pdf 계열 "merge" | "split"
-  normalizedInputs?: InputFile[]; // 합치기 기본 순서(자연 정렬) 적용 결과
+  normalizedInputs?: InputFile[]; // multiMode "combine"이면 자연 정렬, 그 외에는 받은 순서
   needsOptions: boolean;        // true면 제출 전에 옵션 UI를 띄운다
   defaultOptions: Record<string, unknown>;
   warnings?: string[];          // "파일이 커서 1분쯤 걸려요"
 }
+
+interface HelperAvailability {  // HelperDescriptor.availability
+  available: boolean;
+  reason?: { code: ErrorCode; message: string }; // available=false면 반드시 있고, true면 없다
+}
+
+interface Rect { x: number; y: number; width: number; height: number } // 논리 px (§5.1), width/height >= 0
 ```
+
+- `HelperAvailability`는 워커 `capabilities` 응답(§5.5)의 `available`/`reason`과 값이 같다. 카드 상태 표시에만 쓰므로 `JobError` 전체가 아니라 `code`와 `message`만 담는다.
+- **합치기 순서**
+  - 기본 순서는 코어가 `jobs_preflight`에서 정해 `normalizedInputs`로 준다. 프런트는 따로 정렬하지 않는다.
+  - 프런트는 이 순서를 보여 주고, 사용자가 확정한 순서대로 `jobs_submit.inputs`에 담는다. 코어(submit)와 워커는 다시 정렬하지 않는다.
+  - 완료된 합치기를 **순서를 바꿔** 다시 실행할 때는 `jobs_rerun` 대신 `origin: "rerun"`과 `parentJobId`를 넣은 `jobs_submit`을 쓴다.
+- **자연 정렬 규칙**: 경로가 아닌 파일명을 NFC로 맞추고 대소문자를 무시해 비교한다. 연속된 ASCII 숫자는 자릿수 제한 없이 수로 비교한다(`2월.pdf` < `10월.pdf`). 나머지 문자는 코드포인트 순이다. 파일명이 같으면 앞자리 0이 적은 쪽, 그다음 전체 경로 순으로 정한다. `andomi-api`의 순수 함수로 두고 코어가 호출한다(BE-12).
 
 ### 5.4 코어 → 프런트 이벤트 (Tauri `emit`)
 
@@ -313,7 +329,7 @@ interface PreflightResult {
 | `andomi://job` | `JobEvent` (아래) | 모든 창이 구독. `jobId`로 거른다 |
 | `pet://drag` | `{ phase: "enter"\|"over"\|"drop"\|"leave", paths?: string[], x: number, y: number }` | 논리 px |
 | `pet://visibility` | `{ visible: boolean, reason: "user"\|"presentation"\|"fullscreen" }` | |
-| `app://settings` | `Settings` | 변경 브로드캐스트 |
+| `app://settings` | `Settings` | 저장할 때마다 보낸 창을 포함한 모든 창에, 저장된 순서대로 보낸다 (§5.7) |
 | `app://worker` | `{ status: "idle"\|"starting"\|"ready"\|"busy"\|"crashed"\|"stopped" }` | 디버그와 설정 화면 |
 | `agent://*` | **예약** | §10 |
 
@@ -362,7 +378,7 @@ type JobEvent =
 - 취소: `cancel`을 받으면 워커는 단계/페이지/파일 경계에서 협조적으로 중단하고 `error.code="CANCELLED"`로 응답한다. 3초 안에 응답이 없으면 코어가 프로세스를 강제 종료하고 재시작한다.
 - 타임아웃: 도우미 매니페스트의 `timeoutMs`(기본값: 배경 제거 120초/파일, PDF 300초, HWP 180초/파일). 넘으면 강제 종료하고 `TIMEOUT`.
 - 크래시: 워커가 비정상 종료하면 진행 중인 작업은 `WORKER_CRASHED`(retryable=true)가 된다. 1분에 3번 넘게 죽으면 재시작을 멈추고 트레이에 경고를 띄운다.
-- 출력 원자성: 결과는 같은 폴더의 `.~andomi-<jobId>-<n>.tmp`에 쓰고 완료 후 최종 이름으로 rename한다. 실패하거나 취소되면 임시 파일을 지운다. 시작할 때 남은 임시 파일을 지우는 일은 앱 데이터 `tmp/`에만 한다(사용자 폴더는 작업 시점에만 건드린다).
+- 출력 원자성: 결과는 같은 폴더의 `.~andomi-<jobId>-<n>.tmp`에 쓰고 완료 후 최종 이름으로 rename한다. `onConflict`가 `rename`/`fail`이면 이 rename은 **기존 파일을 교체하지 않는 방식**이어야 한다(Rust `std::fs::rename`은 교체하므로 쓰지 않는다). 그 사이 같은 이름이 생겼으면 `rename`은 다음 번호로 다시 시도하고 `fail`은 `OUTPUT_EXISTS`로 끝낸다. 실패하거나 취소되면 임시 파일을 지운다. 시작할 때 남은 임시 파일을 지우는 일은 앱 데이터 `tmp/`에만 한다(사용자 폴더는 작업 시점에만 건드린다).
 - 메모리: 모델은 첫 사용 때 로드하고, 워커가 유휴 종료될 때 해제된다. ORT 스레드 수는 `min(물리 코어, 4)`.
 
 ### 5.6 출력 명명 규칙 (공용 crate `andomi-api::naming`)
@@ -377,7 +393,19 @@ type JobEvent =
 | 한글→PDF | `<stem>.pdf`(충돌하면 `<stem>_변환.pdf`) | `공문.pdf` |
 | 해상도 키우기(P2) | `<stem>_x2.<ext>` | |
 
-- 충돌하면 `이름 (2).ext`, `이름 (3).ext` 식으로 붙인다(탐색기 관례).
+- 같은 이름이 이미 있을 때(`onConflict`)
+
+| 값 | 다른 파일이 이미 있음 | 이 작업의 입력 원본이거나 이 작업이 앞서 만든 결과임 |
+|---|---|---|
+| `rename`(기본) | `이름 (2).ext`, `이름 (3).ext` … (탐색기 관례) | 왼쪽과 같음 |
+| `overwrite` | 덮어쓴다 | **덮어쓰지 않고** 비어 있는 번호를 붙인다 |
+| `fail` | `OUTPUT_EXISTS` | `OUTPUT_EXISTS` |
+
+- 원본 보호는 작업의 **모든 입력**에 적용한다(아직 처리하지 않은 입력 포함). [다르게]로 만든 새 작업이 이전 작업의 결과를 `overwrite`로 덮어쓰는 것은 허용한다.
+- 경로 문자열 비교만으로는 같은 파일을 놓칠 수 있다(매핑 드라이브와 UNC, 8.3 짧은 이름, 링크). 워커는 기존 파일을 덮어쓰기 직전에 파일 ID(볼륨 일련번호 + 파일 번호)도 입력과 비교하고, 같으면 보호 대상으로 처리한다.
+- `fail`인 `pdf-split`은 결과를 쓰기 전에 모든 이름을 먼저 확인해 일부만 저장되는 일을 줄인다. batch 도우미는 파일마다 따로 판정하고 실패를 `partial`에 담는다.
+- `OUTPUT_EXISTS`는 `retryable: false`다. 문구는 "같은 이름의 파일이 이미 있어요", 힌트는 "기존 파일의 이름을 바꾸거나 옮긴 뒤 다시 해 주세요"다. 권한 문제인 `OUTPUT_DENIED`와 합치지 않는다.
+- 실제 저장된 이름은 항상 `OutputFile`로 알린다. 프런트가 이름을 추측하지 않는다.
 - 경로 길이가 260자를 넘으면 `\\?\` 접두 경로를 쓴다. 매니페스트에 `longPathAware`를 넣는다. 그래도 실패하면 `OUTPUT_PATH_TOO_LONG`.
 - 접미사는 설정에서 바꿀 수 있다(`settings.helpers.<id>.suffix`).
 
@@ -395,7 +423,26 @@ interface Settings {
   privacy: { logFileNames: boolean };    // 기본 false: 로그에 파일명 대신 해시와 확장자만 남김
   agent?: unknown;                       // 예약 (§10)
 }
+
+// settings_set 요청. 모든 필드가 선택이고, 생략한 필드는 바뀌지 않는다.
+interface SettingsPatch {
+  pet?: Partial<Settings["pet"]>;        // position은 통째로 교체, null이면 기본 위치
+  startup?: Partial<Settings["startup"]>;
+  helpers?: Record<HelperId, {           // 적은 도우미만 바뀐다
+    enabled?: boolean;
+    suffix?: string | null;              // null이면 지우고 도우미 기본값으로
+    lastOptions?: Record<string, unknown> | null; // 통째로 교체, null이면 지움
+  }>;
+  privacy?: Partial<Settings["privacy"]>;
+}
 ```
+
+- **null**: 위에서 `null`을 적은 세 필드(`position`, `suffix`, `lastOptions`)만 받는다. 다른 필드의 `null`은 "생략"으로 넘기지 않고 `OPTION_INVALID`로 거부한다.
+- `schemaVersion`과 `agent`는 패치할 수 없다. 등록되지 않은 도우미 ID와 파일명에 쓸 수 없는 `suffix`는 `OPTION_INVALID`다. 저장된 항목이 없는 도우미는 `enabled: true`에서 시작한다.
+- **동시 저장**: 설정은 코어만 소유한다. 코어는 잠금 하나 안에서 `최신 설정에 병합 → 검증 → 임시 파일 저장 → 교체 → app://settings 발행`을 처리한다. 검증이나 저장에 실패하면 이전 설정을 그대로 둔다.
+- 그래서 `pet` 창이 `position`을, `settings` 창이 `scale`을 동시에 저장해도 둘 다 남는다. **같은 필드**를 동시에 바꾸면 나중에 처리된 값이 남는다. 버전 번호나 충돌 오류는 두지 않는다.
+- 프런트 규칙: 사용자가 바꾼 필드만 보낸다. 가지고 있던 `Settings` 전체를 패치로 되돌려 보내면 다른 창의 변경을 덮어쓴다.
+- 화면 상태는 `app://settings`로 갱신한다. 시작할 때는 이벤트를 먼저 구독한 뒤 `settings_get`을 부르고, 응답 전에 이벤트가 왔으면 응답을 버린다.
 
 ---
 
@@ -550,13 +597,19 @@ pub trait Processor: Send + Sync {
 | ID | 티어 | 입력 | 핵심 옵션 | 처리 | 결과 요약 예 |
 |---|---|---|---|---|---|
 | `bg-remove` | P0 | png/jpg/jpeg/bmp/webp/tif(첫 쪽), 최대 20개(batch), 50MP 이하 | `trim`(피사체에 맞춰 자르기, 기본 끔), `edge`(부드러움 0~3), `quality`(모델 2개를 쓸 때만) | EXIF 회전 보정 → 1024 리사이즈 추론 → 마스크를 원본 크기로 업샘플(가이디드 필터 보정) → RGBA PNG | "사진 3장 배경을 지웠어요" |
-| `pdf-merge` | P0 | pdf 2~50개 (+ P1: 이미지를 PDF 쪽으로) | `order`(파일 경로 배열, 옵션 UI에서 드래그로 순서 변경. 기본은 파일명 자연 정렬. **탐색기 드롭 순서는 선택 순서와 다를 수 있어서 신뢰하지 않는다**) | PDFium `FPDF_ImportPages` → 저장 | "3개 → 27쪽 합본" |
+| `pdf-merge` | P0 | pdf 2~50개 (+ P1: 이미지를 PDF 쪽으로) | 옵션 없음. 순서는 `JobRequest.inputs`로만 정한다(옵션 UI에서 드래그로 변경, 기본은 자연 정렬, §5.3). **탐색기 드롭 순서는 선택 순서와 다를 수 있어서 신뢰하지 않는다** | PDFium `FPDF_ImportPages` → 저장 | "3개 → 27쪽 합본" |
 | `pdf-split` | P0 | pdf 1개 | `mode`: `ranges`(예 "1-3,5,7-") / `every`(N쪽마다) / `each`(한 쪽씩) / `extract`(범위를 한 파일로), `oneFilePerRange` | 범위 파서(공용) → 쪽 가져오기. 옵션 UI에 쪽 썸네일(PDFium 렌더, 워커 `thumbnails` 메서드 추가 필요 시) | "12쪽 → 3개 파일" |
 | `face-blur` | P1 | 이미지(bg-remove와 같음), batch | `style`: `blur`/`mosaic`/`solid`, `strength`, `padding`(얼굴 상자 확장 %), `minFaceSize`, [다르게]로 강도 조절 | 얼굴 검출(§9.2) → 타원 마스크 블러 → 원본 포맷으로 저장(JPEG 품질 95, EXIF의 GPS 제거 옵션) | "얼굴 20개 가렸어요" (0개면 "얼굴을 못 찾았어요", 원본 미변경) |
 | `hwp-to-pdf` | P1 | hwp/hwpx, batch(최대 20) | `openPassword?`(P2) | 한글 COM 자동화(§8.3) | "공문 2건 PDF로 바꿨어요" |
 | `upscale` | P2 | 이미지 | `scale`: 2/4 | Real-ESRGAN 계열 타일 추론 | |
 
 - PDF 드롭 UX 제안: "합치기" 카드에 PDF 1개를 놓으면 "하나 더 끌어다 놓아 주세요" 대기 상태(30초)가 되고, "나누기" 카드에 여러 개를 놓으면 "합칠까요?"라고 묻는다(`redirect`).
+- 페이지 범위 문법(`ranges`, `extract` 공통)
+  - 쉼표로 나눈 `N`, `N-M`, `N-`(끝까지). 쪽은 1부터 세고, 적은 순서를 유지한다.
+  - **겹치거나 중복된 범위는 허용하고 적은 그대로 처리한다.** `1-3,3-5`는 경계 쪽을 두 파일에 모두 넣고, `extract`의 `1,1,2`는 1쪽을 두 번 넣는다. 합치거나 지우지 않는다. 똑같은 범위를 파일별로 나누면 두 번째 파일은 §5.6에 따라 `(2)`가 된다(`fail`이면 `OUTPUT_EXISTS`).
+  - 오타일 수도 있으므로 프런트는 입력 중에 "3쪽이 두 번 들어가요"라고 알리되 실행은 막지 않는다.
+  - 결과 쪽수의 합이 `max(10,000, 문서 쪽수)`를 넘으면 `OPTION_INVALID`다. `1-,1-,…` 같은 입력으로 출력이 끝없이 커지는 것을 막는다.
+  - 빈 입력, 문법 오류, 0쪽, 거꾸로 쓴 범위, 문서 쪽수 초과는 `OPTION_INVALID`다. 문서 쪽수는 워커가 파일을 열어야 알 수 있으므로 최종 검증은 워커가 한다.
 - 암호 PDF: 열기 암호가 있으면 `INPUT_ENCRYPTED`. 권한 암호만 있으면 PDFium이 열 수 있으므로 처리한다(결과에 원본 권한이 유지되지 않는다는 점은 알려진 제약).
 - 알려진 제약: PDFium 쪽 가져오기는 **책갈피(outline)와 일부 문서 수준 양식/첨부를 옮기지 않는다**. 필요하면 P2에서 lopdf 후처리로 보완한다.
 - DRM: 공공기관 문서보안(DRM) 솔루션이 적용된 파일은 디스크 내용이 암호화돼 있어서 헤더가 맞지 않는다. 이때는 `INPUT_DRM`("보안 문서는 처리할 수 없어요. 보안 해제 후 다시 시도해 주세요")으로 안내한다.

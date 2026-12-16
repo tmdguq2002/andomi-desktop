@@ -12,7 +12,7 @@
 |---|---|---|---|---|
 | BE-01 | BE | 저장소 골격: Cargo workspace(`andomi-api`, `andomi-processors`, `andomi-worker`, `src-tauri`), `cargo-deny` 설정(AGPL/GPL 차단) | 사용자: GitHub 저장소 생성 | `cargo test` 녹색, deny 규칙이 GPL crate 추가 시 실패하는 것 확인 |
 | FE-01 | FE | 프런트 골격: Vite + React + TS + bun, 창별 엔트리(pet/stage/settings/options), `ipc/mock.ts` | BE-01 | `bun run dev`로 브라우저에서 mock 코어 기반 pet 화면 표시, vitest 녹색 |
-| BE-02 | BE | `andomi-api`: §5 타입 전체, 오류 코드, 명명 규칙(§5.6), 페이지 범위 파서, JSON Schema/TS 생성, 생성물 diff CI 검사 | BE-01 | 명명/범위 파서 단위 테스트(충돌 `(2)`, 한글 파일명, UNC, 260자 초과), TS 타입이 `apps/desktop/src/generated`에 생성됨 |
+| BE-02 | BE | `andomi-api`: §5 타입 전체, 오류 코드, 명명 규칙(§5.6), 페이지 범위 파서, JSON Schema/TS 생성, 생성물 diff CI 검사 | BE-01 | 명명/범위 파서 단위 테스트(충돌 `(2)`, 한글 파일명, UNC, 260자 초과), TS 타입이 `apps/desktop/src/generated`에 생성됨. `OUTPUT_EXISTS`, 필드 단위 `SettingsPatch`와 병합 함수(§5.7), 겹치는 쪽 범위 허용과 쪽수 상한(§7.3) 테스트 |
 | BE-03 | BE | CI `ci.yml`(ubuntu): fmt/clippy/test, 프런트 lint/test, 라이선스 검사 | BE-01, FE-01 | PR에서 자동 실행 |
 | BE-04 | BE | CI `windows-build.yml` 뼈대 + `make-test-cert.yml`: `--no-bundle` → stage-layout → makeappx → signtool → NSIS → 러너 설치/실행/제거 스모크 (S6) | BE-01, 사용자: Secret 등록 | Artifacts에 msix+cer+install.ps1 zip, dev-setup.exe 생성. 러너에서 설치와 10초 생존 확인 |
 | DS-A1 | DS | 자산 파이프라인 v1 (§6.2): `poses.yaml`, 레이어 제어 렌더, 트림, 앵커, 다중 배율, 히트마스크, `sprites.json`, contact sheet. PyMuPDF는 `tools/` 전용 | - | 11개 포즈(§6.1 표 + 턴어라운드 분리 + 반전본) 산출, 원본 sha256 검증, 원본 파일 불변(해시 동일), 재실행 시 바이트 동일 |
@@ -25,21 +25,21 @@
 
 | ID | 담당 | 작업 | 선행 | 완료 기준 |
 |---|---|---|---|---|
-| BE-10 | BE | 워커: NDJSON 루프(§5.5), hello/capabilities/run/cancel/ping/shutdown, 협조 취소, 임시 파일 → 원자 rename, `--selftest` | BE-02 | 프로토콜 계약 테스트(골든 JSON), 취소 3초 내 응답, 강제 종료 시 임시 파일 정리 |
+| BE-10 | BE | 워커: NDJSON 루프(§5.5), hello/capabilities/run/cancel/ping/shutdown, 협조 취소, 임시 파일 → 원자 rename, `--selftest` | BE-02 | 프로토콜 계약 테스트(골든 JSON), 취소 3초 내 응답, 강제 종료 시 임시 파일 정리. 저장 직전에 같은 이름이 생겨도 덮어쓰지 않음, 다른 경로로 가리킨 원본도 파일 ID로 보호(§5.5, §5.6, Windows CI) |
 | BE-11 | BE | 코어: JobQueue, Supervisor(지연 시작, 5분 유휴 종료, 크래시 재시작 제한, 타임아웃), 이벤트 100ms 합치기, history.jsonl | BE-10 | 통합 테스트: 워커 강제 크래시 → `WORKER_CRASHED` 이벤트, 큐 20개 초과 거부 |
-| BE-12 | BE | 코어: Tauri 명령/이벤트 전체(§5.3, §5.4), HelperRegistry(`helper.json` 로드·검증), 설정 저장(§5.7), 로그(마스킹, 회전), `logs_export` | BE-02, BE-11 | 명령별 단위 테스트, capability 최소 권한(fs/shell 플러그인 없음) |
-| BE-13 | BE | 처리기 `pdf-merge`/`pdf-split` (PDFium, 암호/손상/DRM 판별, 4가지 나누기 모드) | BE-10, QA-01 | 픽스처 전체 통과(Linux CI), 500쪽 나누기 30초 이내(CI 기준), 쪽 수와 순서 검증 |
+| BE-12 | BE | 코어: Tauri 명령/이벤트 전체(§5.3, §5.4), HelperRegistry(`helper.json` 로드·검증), 설정 저장(§5.7), `jobs_preflight`의 합치기 기본 순서(자연 정렬 함수는 `andomi-api`에 추가, §5.3), 로그(마스킹, 회전), `logs_export` | BE-02, BE-11 | 명령별 단위 테스트, 서로 다른 설정 필드를 동시에 저장해도 둘 다 유지, `2월.pdf`가 `10월.pdf`보다 앞, capability 최소 권한(fs/shell 플러그인 없음) |
+| BE-13 | BE | 처리기 `pdf-merge`/`pdf-split` (PDFium, 암호/손상/DRM 판별, 4가지 나누기 모드) | BE-10, QA-01 | 픽스처 전체 통과(Linux CI), 500쪽 나누기 30초 이내(CI 기준), 쪽 수와 순서 검증. 합치기는 `inputs` 순서 그대로, 겹친 범위(`1-3,3-5`)와 중복 쪽(`1,1,2`) 처리 |
 | DS-01 | DS | 배경 제거 후보 확보: IS-Net, BiRefNet-lite, U²-Netp ONNX + 라이선스 원문 보관 + `models.lock.json`(URL, 리비전, sha256) | - | 세 모델의 라이선스 원문 파일과 해시 기록, RMBG 계열 미포함 확인 |
 | DS-02 | DS | 벤치마크: 테스트 세트 40~60장 × 모델 × fp32/fp16/int8, 저사양 프로필(스레드 2, 메모리 측정), 정성 평가 | DS-01, QA-01 | 보고서(표 + 예시 그리드), §9.1 결정 규칙에 따른 추천 1개(+빠름 모드 여부). 사용자 승인 |
 | DS-03 | DS | 전/후처리 명세: 리사이즈, 정규화, 마스크 업샘플, 가이디드 필터, 가장자리 옵션 파라미터, 기준 출력(골든 마스크) | DS-02 | BE가 구현할 수 있는 수식/파라미터 문서 + 골든 출력 5장(IoU 기준 0.98) |
 | BE-14 | BE | 처리기 `bg-remove` (ORT load-dynamic, ModelStore sha256 검증·지연 로드, EXIF, 50MP 제한, batch) | BE-10, DS-03 | 골든 IoU ≥ 0.98, 실패 코드(손상, 초과) 테스트, 워커 셀프테스트 포함 |
-| FE-10 | FE | pet 창: 스프라이트 렌더(배율별), 대기 애니메이션, 위치 드래그 이동과 저장, 움직임 줄이기 | FE-01, DS-A1 | mock에서 동작, 60초 무입력 시 애니메이션 정지 |
+| FE-10 | FE | pet 창: 스프라이트 렌더(배율별), 대기 애니메이션, 위치 드래그 이동과 저장(`position`만 패치), 움직임 줄이기 | FE-01, DS-A1 | mock에서 동작, 60초 무입력 시 애니메이션 정지 |
 | BE-15 | BE | 창 관리: pet 창 속성, 메뉴 크기 전환, HitTester(폴링+히트마스크), 드롭 이벤트 논리 px 변환 → `pet://drag`, 트레이, 프레젠테이션 모드 숨김, 단일 인스턴스 | BE-12, QA-02(ADR) | Windows CI 빌드, 사용자 실기 S1/S2 재확인 |
 | FE-11 | FE | 카드 메뉴: 호버/drag-enter 열기, 카드 판정(`elementFromPoint`), preflight 기반 강조/흐림, 카드 클릭 → 파일 선택, 키보드 탐색 | FE-10, BE-12 | mock 드래그 이벤트 시나리오 테스트, 키보드만으로 제출 가능 |
 | FE-12 | FE | stage 창: 액터 등장/걷기/작업 중/완료/실패 연출(§6.4), 말풍선 진행률, 최소 노출 0.8초 | FE-10 | mock 작업 이벤트 재생 테스트, 스토리 녹화 GIF 리뷰 |
-| FE-13 | FE | 결과 토스트: 파일명, 기능명, 요약, [폴더 열기](`shell_reveal`), [다르게](옵션 패널 → `jobs_rerun`), 오류 토스트 [자세히] | FE-12 | 오류 코드 전부의 사용자 문구 표(QA 리뷰) |
-| FE-14 | FE | 옵션 UI: JSON Schema 기반 자동 폼 + PDF 합치기 순서 정렬 UI + 나누기 범위 입력(검증 메시지) | FE-11 | 범위 문법 오류 즉시 표시, 합치기 순서 드래그로 변경 |
-| FE-15 | FE | 설정 창: 크기, 항상 위, 프레젠테이션 숨김, 클릭 동작, 로그인 시 실행, 도우미 켜기/접미사, 로그 내보내기, 앱 정보·제3자 고지 | BE-12 | 설정 저장과 재시작 후 유지 |
+| FE-13 | FE | 결과 토스트: 파일명, 기능명, 요약, [폴더 열기](`shell_reveal`), [다르게](옵션 패널 → `jobs_rerun`), 오류 토스트 [자세히] | FE-12 | 오류 코드 전부의 사용자 문구 표(QA 리뷰). `OUTPUT_EXISTS`와 `OUTPUT_DENIED` 문구 구분 |
+| FE-14 | FE | 옵션 UI: JSON Schema 기반 자동 폼 + PDF 합치기 순서 정렬 UI + 나누기 범위 입력(검증 메시지) | FE-11 | 범위 문법 오류 즉시 표시, 겹친 쪽은 알리되 실행 허용, 합치기는 `normalizedInputs`로 시작해 드래그로 변경하고 `inputs` 순서로 제출 |
+| FE-15 | FE | 설정 창: 크기, 항상 위, 프레젠테이션 숨김, 클릭 동작, 로그인 시 실행, 도우미 켜기/접미사, 로그 내보내기, 앱 정보·제3자 고지 | BE-12 | 설정 저장과 재시작 후 유지, 바꾼 필드만 전송, `app://settings`로 다른 창의 변경 반영 |
 | BE-16 | BE | 도우미 매니페스트 3종(`bg-remove`, `pdf-merge`, `pdf-split`)과 `redirect` 동작, speech 문구 | BE-12, FE-11 | 카드 3장 표시, PDF 1개를 합치기에 드롭 → 대기 안내 |
 | QA-10 | QA | 자동 테스트: 처리기 픽스처 매트릭스, 프로토콜 계약, E2E(tauri-driver, Windows 러너: 설정 창, 카드 클릭 → 파일 선택 → 결과 파일 존재) | BE-13, BE-14, FE-13 | `windows-build.yml`에서 E2E 녹색 |
 

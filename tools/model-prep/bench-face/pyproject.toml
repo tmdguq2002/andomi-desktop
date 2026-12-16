@@ -1,0 +1,14 @@
+[project]
+name = "andomi-face-bench"
+version = "0.1.0"
+description = "DS-10 face detection benchmark (kept separate from the model-prep project)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "ai-edge-litert==2.4.1",
+    "numpy>=2",
+    "onnxruntime==1.32.0",
+    "pillow>=11",
+]
+
+[tool.uv]
+package = false
