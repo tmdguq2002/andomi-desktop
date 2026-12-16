@@ -18,9 +18,29 @@ fn app_info() -> serde_json::Value {
     })
 }
 
+/// Takes over file drops from Tauri (see `andomi_drop`) and refuses all of them until BE-15
+/// adds the cards: pass the card hit test as `accepts` and a queue as `notify`.
+#[cfg(windows)]
+fn refuse_drops(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::Manager;
+    for window in app.webview_windows().values() {
+        andomi_drop::install(window, |_| false, |_| {}, |_| {})?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn refuse_drops(_app: &tauri::AppHandle) -> tauri::Result<()> {
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![app_info])
+        .setup(|app| {
+            refuse_drops(app.handle())?;
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running andomi");
 }
