@@ -1,0 +1,14 @@
+[
+  {
+    "stage": "pages",
+    "message": "쪽을 나누는 중이에요",
+    "percent": 40,
+    "current": 5,
+    "total": 12
+  },
+  {
+    "stage": "load_model",
+    "message": "준비하는 중이에요",
+    "percent": null
+  }
+]

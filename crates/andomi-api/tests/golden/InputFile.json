@@ -1,0 +1,37 @@
+[
+  {
+    "path": "C:\\Users\\a\\Desktop\\보고서.pdf",
+    "name": "보고서.pdf",
+    "ext": ".pdf",
+    "kind": "pdf",
+    "sizeBytes": 123456
+  },
+  {
+    "path": "C:\\Users\\a\\Desktop\\보고서.pdf",
+    "name": "보고서.pdf",
+    "ext": ".pdf",
+    "kind": "image",
+    "sizeBytes": 123456
+  },
+  {
+    "path": "C:\\Users\\a\\Desktop\\보고서.pdf",
+    "name": "보고서.pdf",
+    "ext": ".pdf",
+    "kind": "hwp",
+    "sizeBytes": 123456
+  },
+  {
+    "path": "C:\\Users\\a\\Desktop\\보고서.pdf",
+    "name": "보고서.pdf",
+    "ext": ".pdf",
+    "kind": "hwpx",
+    "sizeBytes": 123456
+  },
+  {
+    "path": "C:\\Users\\a\\Desktop\\보고서.pdf",
+    "name": "보고서.pdf",
+    "ext": ".pdf",
+    "kind": "other",
+    "sizeBytes": 123456
+  }
+]

@@ -1,0 +1,14 @@
+[
+  {
+    "visible": false,
+    "reason": "user"
+  },
+  {
+    "visible": false,
+    "reason": "presentation"
+  },
+  {
+    "visible": false,
+    "reason": "fullscreen"
+  }
+]

@@ -1,0 +1,26 @@
+[
+  {
+    "processors": [
+      {
+        "helperId": "bg-remove",
+        "version": "1.0.0",
+        "available": true
+      },
+      {
+        "helperId": "hwp-to-pdf",
+        "available": false,
+        "reason": {
+          "code": "DEPENDENCY_MISSING",
+          "message": "한글 프로그램이 설치돼 있지 않아요"
+        }
+      }
+    ],
+    "models": [
+      {
+        "id": "isnet-general-use",
+        "sha256": "0f",
+        "loaded": false
+      }
+    ]
+  }
+]

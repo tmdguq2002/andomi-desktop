@@ -1,0 +1,48 @@
+[
+  {
+    "outputs": [
+      {
+        "path": "C:\\a\\보고서_p1-3.pdf",
+        "name": "보고서_p1-3.pdf",
+        "kind": "pdf",
+        "sizeBytes": 4096,
+        "role": "primary"
+      }
+    ],
+    "summary": {
+      "title": "PDF 나누기",
+      "detail": "12쪽 → 3개 파일",
+      "metrics": {
+        "files": 3,
+        "pages": 12,
+        "ratio": 0.5,
+        "mode": "ranges"
+      }
+    },
+    "partial": null
+  },
+  {
+    "outputs": [],
+    "summary": {
+      "title": "PDF 나누기",
+      "detail": "12쪽 → 3개 파일",
+      "metrics": {
+        "files": 3,
+        "pages": 12,
+        "ratio": 0.5,
+        "mode": "ranges"
+      }
+    },
+    "partial": {
+      "succeeded": 2,
+      "failed": 1,
+      "errors": [
+        {
+          "code": "INPUT_ENCRYPTED",
+          "message": "암호가 걸린 PDF예요",
+          "retryable": false
+        }
+      ]
+    }
+  }
+]

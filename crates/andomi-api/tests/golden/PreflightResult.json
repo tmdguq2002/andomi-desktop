@@ -1,0 +1,32 @@
+[
+  {
+    "helperId": "bg-remove",
+    "accepted": false,
+    "reason": {
+      "code": "INPUT_ENCRYPTED",
+      "message": "암호가 걸린 PDF예요",
+      "retryable": false
+    },
+    "needsOptions": false,
+    "defaultOptions": {}
+  },
+  {
+    "helperId": "pdf-merge",
+    "accepted": true,
+    "mode": "merge",
+    "normalizedInputs": [
+      {
+        "path": "C:\\Users\\a\\Desktop\\보고서.pdf",
+        "name": "보고서.pdf",
+        "ext": ".pdf",
+        "kind": "pdf",
+        "sizeBytes": 123456
+      }
+    ],
+    "needsOptions": true,
+    "defaultOptions": {},
+    "warnings": [
+      "파일이 커서 1분쯤 걸려요"
+    ]
+  }
+]

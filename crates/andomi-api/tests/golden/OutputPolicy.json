@@ -1,0 +1,13 @@
+[
+  {
+    "dir": "same-as-input",
+    "onConflict": "rename"
+  },
+  {
+    "dir": {
+      "path": "D:\\결과"
+    },
+    "suffix": "_누끼",
+    "onConflict": "overwrite"
+  }
+]
