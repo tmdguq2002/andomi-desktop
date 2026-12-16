@@ -6,7 +6,7 @@ name: windows-build
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   workflow_dispatch:
 
 permissions:
@@ -47,8 +47,8 @@ jobs:
             appId: AndomiSpike
             displayName: 안도미 스파이크 S1·S2
             msixPrefix: AndomiSpikeS1S2
-            artifact: Andomi-spike-s1s2-localtest
-            setup: Andomi-spike-s1s2-dev-setup
+            artifact: Andomi-spike-s1s2-integrated-localtest
+            setup: Andomi-spike-s1s2-integrated-dev-setup
     defaults:
       run:
         shell: pwsh
@@ -73,6 +73,10 @@ jobs:
           New-Item -ItemType Directory -Force build | Out-Null
           @{ version = $short } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM build/version.conf.json
           Write-Host "version $short (msix $short.0)"
+
+      - name: Integrated trial unit tests (offline fixtures, no API key)
+        if: matrix.app == 'spike-s1s2'
+        run: cargo test -p andomi-spike-s1s2 --release --locked
 
       - name: tauri build (exe + NSIS dev installer)
         working-directory: ${{ matrix.dir }}
@@ -152,6 +156,15 @@ jobs:
             "",
             "체크리스트: https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/test-checklist.md"
           )
+          if ("${{ matrix.app }}" -eq "spike-s1s2") {
+            $readme += @(
+              "",
+              "통합 시험판 · 작업 표시줄 알림 영역의 안도미 메뉴에서 '일정 및 AI 설정'을 엽니다.",
+              "개인 PC에서 가상 일정으로만 시험하세요. 일정이 없는 저장소에만 백업을 불러올 수 있습니다.",
+              "EXAONE 연결 시험은 선택 사항입니다. 승인 시 고정 인사말 요청만 전송합니다.",
+              "통합 시험 안내 https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/integration-trial.md"
+            )
+          }
           Set-Content -Encoding utf8BOM -Path "$a/README.txt" -Value $readme
           $nsis = Get-ChildItem target/release/bundle/nsis -Filter *-setup.exe | Select-Object -First 1
           if (-not $nsis) { throw "NSIS installer not found" }

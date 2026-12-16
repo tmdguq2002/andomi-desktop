@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>안도미 · 일정 및 AI 설정</title>
+  <link rel="stylesheet" href="trial.css">
+  <script src="trial.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <img src="sprites/turn-front@2x.png" alt="" draggable="false">
+    <div><span class="brand">안도미 <small>통합 시험판</small></span><h1>일정 및 AI 설정</h1></div>
+    <button id="lock" hidden>잠금 · 키 지우기</button>
+  </header>
+  <aside>시험용 자료만 입력하세요. 공용 PC에서는 자리를 비우기 전에 이 창을 닫아 일정과 키를 보호하세요.</aside>
+  <nav aria-label="설정 화면">
+    <button aria-pressed="true" aria-controls="agenda">내 일정</button>
+    <button aria-pressed="false" aria-controls="transfer">백업 및 복원</button>
+    <button aria-pressed="false" aria-controls="ai">AI 연결</button>
+  </nav>
+  <p id="feedback" role="status" aria-live="polite">저장소 확인 중…</p>
+  <section id="access" hidden>
+    <h2 id="access-heading"></h2>
+    <p id="access-note"></p>
+    <label for="password">개인 암호</label>
+    <input type="password" id="password" autocomplete="off" spellcheck="false">
+    <div id="confirm-group">
+      <label for="confirmation">개인 암호 확인</label>
+      <input type="password" id="confirmation" autocomplete="off" spellcheck="false">
+    </div>
+    <button id="open" class="primary wide"></button>
+  </section>
+  <section id="agenda" hidden>
+    <h2>일정 추가</h2>
+    <p>한국 시간 기준으로 저장합니다. 시험판에서는 알림을 보내지 않습니다.</p>
+    <label for="title">일정 제목</label>
+    <input id="title" autocomplete="off" placeholder="예) 자료 정리" maxlength="512" spellcheck="false">
+    <label for="start">날짜와 시간</label>
+    <div class="row"><input type="datetime-local" id="start" min="1970-01-01T00:00" max="9999-12-31T23:59" required><button id="add" class="primary">추가</button></div>
+    <h2 class="sub">저장된 일정 <span id="count"></span></h2>
+    <p id="empty">아직 등록한 일정이 없습니다.</p>
+    <ul id="items"></ul>
+  </section>
+  <section id="transfer" hidden>
+    <h2>암호화 백업</h2>
+    <p>일정만 파일로 내보냅니다. API 키는 포함되지 않습니다. 기관에서 허용한 위치에 새 파일로 저장하세요.</p>
+    <div class="row modes">
+      <button aria-pressed="true" id="export-mode">내보내기</button>
+      <button aria-pressed="false" id="import-mode">불러오기</button>
+    </div>
+    <p id="transfer-note"></p>
+    <div id="backup-inputs">
+      <label for="backup">백업 암호</label>
+      <input type="password" id="backup" autocomplete="off" spellcheck="false">
+      <div id="repeat-group">
+        <label for="repeat">백업 암호 확인</label>
+        <input type="password" id="repeat" autocomplete="off" spellcheck="false">
+      </div>
+      <button id="transfer-file" class="primary wide"></button>
+    </div>
+  </section>
+  <section id="ai" hidden>
+    <div class="row"><h2>EXAONE 개인 API 키</h2><span id="badge">확인 중</span></div>
+    <p>일정은 키 없이도 사용할 수 있습니다. 이 창을 닫으면 등록한 키가 지워집니다.</p>
+    <label for="key">본인이 발급받은 키</label>
+    <input type="password" id="key" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="row actions"><button id="save" class="primary">키 등록</button><button id="delete">키 삭제</button></div>
+    <h2 class="sub">연결 테스트</h2>
+    <p>키를 등록할 때는 전송하지 않습니다. 아래 버튼을 누르고 확인하면 LG EXAONE에 인증 키와 정해진 문장만 보냅니다.</p>
+    <button id="test" class="wide">전송 내용 확인</button>
+  </section>
+  <button id="retry" hidden>상태 다시 확인</button>
+  <dialog aria-labelledby="question">
+    <h2 id="question"></h2>
+    <p id="explain"></p>
+    <div class="row actions"><button id="cancel" autofocus>취소</button><button id="accept" class="primary"></button></div>
+  </dialog>
+</main>
+</body>
+</html>

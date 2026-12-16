@@ -16,6 +16,9 @@
 mod hitmask;
 mod logger;
 mod logic;
+mod trial;
+mod trial_ai;
+mod trial_store;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -291,9 +294,17 @@ fn poll_loop(app: AppHandle, spike: Arc<Spike>) {
     let mut last_status = Instant::now();
     loop {
         let Some(cursor) = native::cursor(&app) else {
+            if let Some(settings) = app.get_webview_window("trial") {
+                let _ = settings.close();
+            }
             std::thread::sleep(RETRY);
             continue;
         };
+        if native::idle_for() >= Duration::from_secs(300) {
+            if let Some(settings) = app.get_webview_window("trial") {
+                let _ = settings.close();
+            }
+        }
         let now = Instant::now();
         released_since = if native::mouse_down() {
             None
@@ -681,11 +692,12 @@ fn build_tray(app: &AppHandle, spike: Arc<Spike>) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
+    let settings = MenuItem::with_id(app, "trial", "일정 및 AI 설정", true, None::<&str>)?;
     let open_log = MenuItem::with_id(app, "log", "로그 폴더 열기", true, None::<&str>)?;
     let reset = MenuItem::with_id(app, "reset", "위치 초기화", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&pin, &open_log, &reset, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&settings, &pin, &open_log, &reset, &sep, &quit])?;
     let mut tray = TrayIconBuilder::with_id("spike")
         .tooltip("안도미 스파이크 S1/S2")
         .menu(&menu);
@@ -694,6 +706,7 @@ fn build_tray(app: &AppHandle, spike: Arc<Spike>) -> tauri::Result<()> {
     }
     let pin_item = pin.clone();
     tray.on_menu_event(move |app, event| match event.id().as_ref() {
+        "trial" => trial::show(app),
         "pin" => {
             let on = pin_item.is_checked().unwrap_or(false);
             spike.pinned.store(on, Ordering::SeqCst);
@@ -709,6 +722,7 @@ fn build_tray(app: &AppHandle, spike: Arc<Spike>) -> tauri::Result<()> {
         }
         "reset" => reset_position(app, &spike),
         "quit" => {
+            trial::clear(app);
             spike.log.line("app", "quit from tray");
             app.exit(0);
         }
@@ -723,7 +737,21 @@ fn main() {
     let sprite = (size.width, size.height);
 
     tauri::Builder::default()
+        .manage(trial::Trial::default())
+        .manage(trial_ai::AiState::default())
+        .on_window_event(trial::cleanup)
         .invoke_handler(tauri::generate_handler![
+            trial::trial_status,
+            trial::trial_create,
+            trial::trial_lock,
+            trial::trial_unlock,
+            trial::trial_add,
+            trial::trial_export,
+            trial::trial_import,
+            trial_ai::exaone_key_status,
+            trial_ai::exaone_key_save,
+            trial_ai::exaone_key_delete,
+            trial_ai::exaone_test,
             spike_begin_move,
             spike_layout,
             spike_log,
