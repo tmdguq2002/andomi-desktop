@@ -135,7 +135,10 @@ fn parse_item(item: &str, total_pages: u32) -> Result<PageRange, PageRangeError>
             return Err(PageRangeError::Syntax { item: owned() });
         }
         // Only digits are left, so a parse failure means overflow: larger than any document.
-        Ok(text.parse().unwrap_or(u32::MAX))
+        text.parse().map_err(|_| PageRangeError::OutOfRange {
+            item: owned(),
+            total_pages,
+        })
     };
 
     let (start, end) = match item.split_once('-') {
@@ -249,6 +252,23 @@ mod tests {
         }
         assert!(parse("1", 0).is_err());
         assert!(parse("1-", 0).is_err());
+    }
+
+    #[test]
+    fn rejects_overflow_even_for_the_largest_document() {
+        assert_eq!(
+            parse("4294967295", u32::MAX).unwrap(),
+            "4294967295..4294967295"
+        );
+        for input in ["4294967296", "1-4294967296", "4294967296-"] {
+            assert_eq!(
+                parse(input, u32::MAX),
+                Err(PageRangeError::OutOfRange {
+                    item: input.into(),
+                    total_pages: u32::MAX,
+                })
+            );
+        }
     }
 
     #[test]
