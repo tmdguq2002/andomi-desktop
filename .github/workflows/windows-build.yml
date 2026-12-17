@@ -263,7 +263,7 @@ jobs:
           if (& $mine) { throw "dev installer left the app registered" }
           if ($trial) {
             if (Test-Path -LiteralPath $link) { throw "trial desktop shortcut not removed" }
-            if (Get-ItemPropertyValue -LiteralPath $runKey -Name $product -ErrorAction SilentlyContinue) { throw "trial login registration not removed" }
+            if ((Get-Item -LiteralPath $runKey).GetValueNames() -contains $product) { throw "trial login registration not removed" }
           }
           Write-Host "dev setup removed"
 
