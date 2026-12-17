@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "trial",
+  "description": "Listen for the local pet's menu activation.",
+  "windows": ["trial"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

@@ -87,7 +87,6 @@ dependencies = [
 name = "andomi-spike-s1s2"
 version = "0.1.0"
 dependencies = [
- "andomi-drop",
  "andomi-vault",
  "base64 0.22.1",
  "jiff",

@@ -1,14 +1,15 @@
-//! Session-only personal key and one explicitly confirmed, fixed connection test.
+//! Session-only personal key. Each confirmed request carries one message.
 use crate::trial::authorize;
 use serde_json::{json, Value};
 use std::{io::Read, sync::Mutex, time::Duration};
-use tauri::{State, WebviewWindow};
+use tauri::{Manager, State, WebviewWindow};
 use zeroize::Zeroizing;
 
 const ENDPOINT: &str = "https://api.exaone.ai/v1/chat/completions";
 const PROMPT: &str = "연결 확인용입니다. 안녕하세요 라고만 답하세요.";
 const MAX_REPLY: usize = 65_536;
 type Reply = Result<&'static str, &'static str>;
+type Chat = Result<String, &'static str>;
 
 #[derive(Default)]
 struct Session {
@@ -21,6 +22,10 @@ struct Session {
 pub struct AiState(Mutex<Session>);
 
 impl AiState {
+    pub fn has_key(&self) -> bool {
+        self.0.lock().is_ok_and(|session| session.key.is_some())
+    }
+
     pub fn clear(&self) {
         let mut session = self.0.lock().unwrap_or_else(|e| e.into_inner());
         session.key = None;
@@ -57,11 +62,16 @@ impl AiState {
         Ok(session.generation)
     }
 
-    fn finish(&self, generation: u64, reply: Reply) -> Reply {
+    fn finish(&self, generation: u64, reply: Chat) -> Chat {
         let mut session = self.0.lock().map_err(|_| "storage_error")?;
         session.busy = false;
         if generation != session.generation {
             return Err("cancelled");
+        }
+        if let (Some(key), Ok(answer)) = (&session.key, &reply) {
+            if answer.contains(key.as_str()) {
+                return Err("invalid_response");
+            }
         }
         reply
     }
@@ -85,20 +95,60 @@ pub async fn exaone_key_save(win: WebviewWindow, state: State<'_, AiState>, key:
 }
 
 #[tauri::command]
-pub async fn exaone_key_delete(win: WebviewWindow, state: State<'_, AiState>) -> Reply {
+pub async fn exaone_key_delete(win: WebviewWindow) -> Reply {
     authorize(&win)?;
-    state.clear();
+    crate::trial::lock_session(win.app_handle());
     Ok("none")
 }
 
-fn payload() -> Value {
+#[tauri::command]
+pub async fn exaone_open_guide(win: WebviewWindow) -> Reply {
+    authorize(&win)?;
+    #[cfg(windows)]
+    {
+        use std::ptr::null;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut std::ffi::c_void,
+                operation: *const u16,
+                file: *const u16,
+                parameters: *const u16,
+                directory: *const u16,
+                show: i32,
+            ) -> *mut std::ffi::c_void;
+        }
+        let open: Vec<u16> = "open\0".encode_utf16().collect();
+        let url: Vec<u16> = "https://docs.exaone.ai/ko/docs/overview\0"
+            .encode_utf16()
+            .collect();
+        // SAFETY: static HTTPS destination, valid NUL-terminated UTF-16 pointers,
+        // no parameters, no user-supplied paths or shell command line.
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                open.as_ptr(),
+                url.as_ptr(),
+                null(),
+                null(),
+                1,
+            )
+        };
+        if rc as isize > 32 {
+            return Ok("ok");
+        }
+    }
+    Err("connection")
+}
+
+fn payload(message: &str) -> Value {
     json!({
-        "model":"k-exaone", "stream":false, "reasoning_effort":"low", "max_tokens":512,
-        "messages":[{"role":"user","content":PROMPT}]
+        "model":"k-exaone", "stream":false, "reasoning_effort":"low", "max_tokens":2048,
+        "messages":[{"role":"user","content":message}]
     })
 }
 
-fn check(code: u16, body: impl Read) -> Reply {
+fn check(code: u16, body: impl Read) -> Chat {
     match code {
         200 => (),
         401 | 403 => return Err("authentication"),
@@ -122,17 +172,29 @@ fn check(code: u16, body: impl Read) -> Reply {
         || msg["role"] != "assistant"
         || !msg["function_call"].is_null()
         || !(msg["tool_calls"].is_null() || msg["tool_calls"].as_array().is_some_and(Vec::is_empty))
-        || !matches!(
-            msg["content"].as_str().map(str::trim),
-            Some("안녕하세요" | "안녕하세요." | "안녕하세요!")
-        )
     {
         return Err("invalid_response");
     }
-    Ok("ok")
+    msg["content"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or("invalid_response")
 }
 
-fn probe(ai: &AiState, generation: u64) -> Reply {
+fn validate(message: &str, key: &str) -> Result<(), &'static str> {
+    if message.trim().is_empty()
+        || message.chars().count() > 2000
+        || message.contains(key)
+        || message.contains('\0')
+    {
+        return Err("invalid_input");
+    }
+    Ok(())
+}
+
+fn probe(ai: &AiState, generation: u64, message: &str) -> Chat {
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -141,35 +203,92 @@ fn probe(ai: &AiState, generation: u64) -> Reply {
         .timeout(Duration::from_secs(45))
         .build()
         .map_err(|_| "connection")?;
-    let request = client.post(ENDPOINT).json(&payload());
     let request = {
         let session = ai.0.lock().map_err(|_| "storage_error")?;
         if generation != session.generation {
             return Err("cancelled");
         }
         let key = session.key.as_ref().ok_or("invalid_key")?;
-        request.bearer_auth(key.as_str())
+        validate(message, key)?;
+        client
+            .post(ENDPOINT)
+            .json(&payload(message))
+            .bearer_auth(key.as_str())
     };
     let response = request.send().map_err(|_| "connection")?;
     check(response.status().as_u16(), response)
 }
 
-#[tauri::command]
-pub async fn exaone_test(win: WebviewWindow, state: State<'_, AiState>, confirmed: bool) -> Reply {
-    use tauri::Manager;
+async fn send(
+    win: WebviewWindow,
+    state: State<'_, AiState>,
+    confirmed: bool,
+    message: String,
+) -> Chat {
     authorize(&win)?;
     let generation = state.begin(confirmed)?;
     let handle = win.app_handle().clone();
-    let result =
-        tauri::async_runtime::spawn_blocking(move || probe(&handle.state::<AiState>(), generation))
-            .await
-            .unwrap_or(Err("connection"));
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        probe(&handle.state::<AiState>(), generation, &message)
+    })
+    .await
+    .unwrap_or(Err("connection"));
     state.finish(generation, result)
+}
+
+#[tauri::command]
+pub async fn exaone_chat(
+    win: WebviewWindow,
+    state: State<'_, AiState>,
+    message: String,
+    confirmed: bool,
+) -> Chat {
+    send(win, state, confirmed, message).await
+}
+
+#[tauri::command]
+pub async fn exaone_test(win: WebviewWindow, state: State<'_, AiState>, confirmed: bool) -> Reply {
+    match send(win, state, confirmed, PROMPT.to_owned())
+        .await?
+        .as_str()
+    {
+        "안녕하세요" | "안녕하세요." | "안녕하세요!" => Ok("ok"),
+        _ => Err("invalid_response"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_confirmed_question_is_sent() {
+        let key = "mock-key-736";
+        for bad in [" ", "a\0b", "질문 mock-key-736 입니다", &"가".repeat(2001)] {
+            assert_eq!(validate(bad, key), Err("invalid_input"));
+        }
+        assert!(validate(&"가".repeat(2000), key).is_ok());
+        let question = "  예시 질문\n두 번째 줄  ";
+        assert_eq!(
+            payload(question),
+            json!({
+                "model":"k-exaone", "stream":false, "reasoning_effort":"low", "max_tokens":2048,
+                "messages":[{"role":"user","content":question}]
+            })
+        );
+        let state = AiState::default();
+        assert!(!state.has_key());
+        state.save(key.into()).unwrap();
+        assert!(state.has_key());
+        let ticket = state.begin(true).unwrap();
+        assert_eq!(
+            state.finish(ticket, Ok(format!("key={key}"))),
+            Err("invalid_response")
+        );
+        let ticket = state.begin(true).unwrap();
+        state.save("new-key".into()).unwrap();
+        assert_eq!(state.finish(ticket, Ok("old".into())), Err("cancelled"));
+    }
 
     #[test]
     fn key_session_and_confirmation() {
@@ -183,10 +302,10 @@ mod tests {
         let ticket = state.begin(true).unwrap();
         assert_eq!(state.begin(true), Err("busy"));
         state.clear();
-        assert_eq!(state.finish(ticket, Ok("ok")), Err("cancelled"));
+        assert_eq!(state.finish(ticket, Ok("ok".into())), Err("cancelled"));
         assert_eq!(state.begin(true), Err("invalid_key"));
         assert_eq!(
-            payload()["messages"],
+            payload(PROMPT)["messages"],
             json!([{"role":"user","content":PROMPT}])
         );
     }
@@ -195,7 +314,10 @@ mod tests {
     fn limited_replies() {
         let mut response = json!({"model":"k-exaone","choices":[{"finish_reason":"stop",
             "message":{"role":"assistant","content":"\n안녕하세요"}}]});
-        assert_eq!(check(200, response.to_string().as_bytes()), Ok("ok"));
+        assert_eq!(
+            check(200, response.to_string().as_bytes()),
+            Ok("안녕하세요".into())
+        );
         response["choices"][0]["message"]["tool_calls"] = json!([{}]);
         assert_eq!(
             check(200, response.to_string().as_bytes()),

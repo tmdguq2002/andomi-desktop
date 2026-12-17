@@ -1,11 +1,4 @@
-//! Pure decision code for the spike: window placement, card hit test, position restore and
-//! the drag session. No Tauri or Win32 calls, so every display
-//! scale can be unit tested in CI.
-//!
-//! The reference point is always the sprite's physical screen position (`anchor`). Window
-//! rectangles are derived from it and never the other way round, so opening and closing the
-//! menu cannot accumulate rounding errors.
-
+//! Position and hit-mask calculations in physical screen coordinates.
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -37,35 +30,6 @@ impl Rect {
     pub fn contains(&self, p: Point) -> bool {
         p.x >= self.x && p.y >= self.y && p.x < self.right() && p.y < self.bottom()
     }
-    fn union(&self, o: &Rect) -> Rect {
-        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
-        Rect::new(
-            x,
-            y,
-            self.right().max(o.right()) - x,
-            self.bottom().max(o.bottom()) - y,
-        )
-    }
-    fn distance_sq(&self, p: Point) -> i64 {
-        let dx = (self.x - p.x).max(p.x - (self.right() - 1)).max(0) as i64;
-        let dy = (self.y - p.y).max(p.y - (self.bottom() - 1)).max(0) as i64;
-        dx * dx + dy * dy
-    }
-}
-
-/// Logical px rectangle inside the menu block.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct LRect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-impl LRect {
-    fn contains(&self, x: f64, y: f64) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,73 +40,18 @@ pub struct Screen {
     pub scale: f64,
 }
 
-// Menu block (info panel + card row), logical px. Must match `#menu` in spike.css; the page
-// reports its real layout and the core logs any mismatch.
-pub const MENU_W: f64 = 480.0;
-pub const MENU_H: f64 = 200.0;
-const MENU_GAP: f64 = 6.0;
-pub const PANEL: LRect = LRect {
-    x: 8.0,
-    y: 4.0,
-    w: 464.0,
-    h: 62.0,
-};
-pub const CARDS: [&str; 4] = ["bg-remove", "pdf-merge", "pdf-split", "face-blur"];
-
-pub fn card_rect(i: usize) -> LRect {
-    LRect {
-        x: 8.0 + 118.0 * i as f64,
-        y: 72.0,
-        w: 110.0,
-        h: 124.0,
-    }
-}
-
-/// Card under a menu-local logical point.
-pub fn card_at(x: f64, y: f64) -> Option<&'static str> {
-    (0..CARDS.len())
-        .find(|&i| card_rect(i).contains(x, y))
-        .map(|i| CARDS[i])
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placement {
     pub window: Rect,
-    /// Sprite and menu offsets inside the window, physical px.
-    pub sprite: Point,
-    /// `None` while collapsed.
-    pub menu: Option<Point>,
     pub scale: f64,
 }
 
 impl Placement {
-    /// Window-local logical coordinates of a screen point.
-    pub fn local(&self, p: Point) -> (f64, f64) {
+    pub fn sprite_local(&self, p: Point) -> (f64, f64) {
         (
             (p.x - self.window.x) as f64 / self.scale,
             (p.y - self.window.y) as f64 / self.scale,
         )
-    }
-    pub fn sprite_local(&self, p: Point) -> (f64, f64) {
-        (
-            (p.x - self.window.x - self.sprite.x) as f64 / self.scale,
-            (p.y - self.window.y - self.sprite.y) as f64 / self.scale,
-        )
-    }
-    pub fn menu_local(&self, p: Point) -> Option<(f64, f64)> {
-        let m = self.menu?;
-        Some((
-            (p.x - self.window.x - m.x) as f64 / self.scale,
-            (p.y - self.window.y - m.y) as f64 / self.scale,
-        ))
-    }
-    pub fn card(&self, p: Point) -> Option<&'static str> {
-        let (x, y) = self.menu_local(p)?;
-        card_at(x, y)
-    }
-    pub fn on_panel(&self, p: Point) -> bool {
-        self.menu_local(p)
-            .is_some_and(|(x, y)| PANEL.contains(x, y))
     }
 }
 
@@ -158,64 +67,8 @@ fn clamp_span(v: i32, len: i32, lo: i32, hi: i32) -> i32 {
 pub fn collapsed(anchor: Point, sprite: (f64, f64), scale: f64) -> Placement {
     Placement {
         window: Rect::new(anchor.x, anchor.y, px(sprite.0, scale), px(sprite.1, scale)),
-        sprite: Point::default(),
-        menu: None,
         scale,
     }
-}
-
-/// Opens the menu without moving the sprite. The menu goes above the sprite, below it if
-/// there is no room, and is then clamped into the work area. On very small screens where
-/// neither side fits it overlaps the sprite, because all four cards must stay reachable.
-pub fn expanded(anchor: Point, sprite: (f64, f64), scale: f64, work: Rect) -> Placement {
-    let s = collapsed(anchor, sprite, scale).window;
-    let (mw, mh, gap) = (px(MENU_W, scale), px(MENU_H, scale), px(MENU_GAP, scale));
-    let above = s.y - gap - mh;
-    let below = s.bottom() + gap;
-    let y = if above >= work.y {
-        above
-    } else if below + mh <= work.bottom() {
-        below
-    } else {
-        above
-    };
-    let menu = Rect::new(
-        clamp_span(s.x + (s.w - mw) / 2, mw, work.x, work.right()),
-        clamp_span(y, mh, work.y, work.bottom()),
-        mw,
-        mh,
-    );
-    let window = s.union(&menu);
-    Placement {
-        window,
-        sprite: Point {
-            x: s.x - window.x,
-            y: s.y - window.y,
-        },
-        menu: Some(Point {
-            x: menu.x - window.x,
-            y: menu.y - window.y,
-        }),
-        scale,
-    }
-}
-
-/// Screen holding the sprite's centre, else the nearest one.
-pub fn screen_for(
-    anchor: Point,
-    sprite: (f64, f64),
-    scale: f64,
-    screens: &[Screen],
-) -> Option<Screen> {
-    let s = collapsed(anchor, sprite, scale).window;
-    let c = Point {
-        x: s.x + s.w / 2,
-        y: s.y + s.h / 2,
-    };
-    screens
-        .iter()
-        .min_by_key(|m| m.bounds.distance_sq(c))
-        .copied()
 }
 
 /// Bottom-right of the work area.
@@ -254,87 +107,7 @@ pub fn restore(
     }
 }
 
-/// File drag as seen by the pet window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Drag {
-    #[default]
-    Idle,
-    /// The drag is over our window.
-    Over,
-    /// It left our window but the mouse button is still down, so it may come back.
-    Away,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DragInput {
-    Enter,
-    Over,
-    Drop,
-    Leave,
-}
-
-/// No Drop/Leave this long after the button went up means the event was lost.
-const LOST_END: Duration = Duration::from_millis(500);
-
-impl Drag {
-    pub fn active(self) -> bool {
-        self != Drag::Idle
-    }
-
-    pub fn on_event(self, ev: DragInput) -> Drag {
-        match ev {
-            DragInput::Enter | DragInput::Over => Drag::Over,
-            DragInput::Drop => Drag::Idle,
-            DragInput::Leave if self.active() => Drag::Away,
-            DragInput::Leave => Drag::Idle,
-        }
-    }
-
-    /// Ends the session when the drag finished elsewhere, was cancelled, or its end event
-    /// never arrived. `released_for` is `None` while a mouse button is down.
-    pub fn on_poll(self, released_for: Option<Duration>, escape: bool) -> Drag {
-        match (self, released_for) {
-            (Drag::Away, Some(_)) => Drag::Idle,
-            (Drag::Away, None) if escape => Drag::Idle,
-            (Drag::Over, Some(t)) if t >= LOST_END => Drag::Idle,
-            _ => self,
-        }
-    }
-}
-
-/// Should the window take mouse input and drops at `cursor`, or let them through?
-/// During a file drag the whole open window takes them: a file released in a gap between
-/// cards must not land on the desktop underneath.
-pub fn takes_input(p: &Placement, cursor: Point, on_sprite: bool, drag: Drag) -> bool {
-    p.window.contains(cursor)
-        && (on_sprite
-            || p.card(cursor).is_some()
-            || p.on_panel(cursor)
-            || (drag.active() && p.menu.is_some()))
-}
-
-/// Arm as soon as a press starts elsewhere. Waiting for motion can miss the
-/// first OLE hit test, and returning to the starting pixel must not disarm us.
-#[derive(Debug, Default)]
-pub struct Press {
-    outside: Option<bool>,
-}
-
-impl Press {
-    pub fn update(&mut self, down: bool, inside: bool) -> bool {
-        if !down {
-            self.outside = None;
-            return false;
-        }
-        *self.outside.get_or_insert(!inside)
-    }
-}
-
-/// How long to wait before looking at the mouse again.
-///
-/// `engaged`: cursor over the window, menu open or a button held. `idle_for`: time since the
-/// last mouse or keyboard input. A drag needs input first, so a PC nobody touches stays at
-/// 4 Hz, while a new drag is noticed within 50 ms.
+/// Poll frequently over the pet or while moving, and slow down at rest.
 pub fn poll_interval(engaged: bool, idle_for: Duration) -> Duration {
     Duration::from_millis(if engaged {
         33 // ~30 Hz (architecture.md §4.3)
@@ -386,173 +159,22 @@ mod tests {
             && r.bottom() <= outer.bottom()
     }
 
-    fn menu_screen_rect(p: &Placement) -> Rect {
-        let m = p.menu.unwrap();
-        Rect::new(
-            p.window.x + m.x,
-            p.window.y + m.y,
-            px(MENU_W, p.scale),
-            px(MENU_H, p.scale),
-        )
-    }
-
-    /// Screen point at a fraction of a card.
-    fn card_point(p: &Placement, i: usize, fx: f64, fy: f64) -> Point {
-        let (m, r) = (menu_screen_rect(p), card_rect(i));
-        Point {
-            x: m.x + ((r.x + r.w * fx) * p.scale).round() as i32,
-            y: m.y + ((r.y + r.h * fy) * p.scale).round() as i32,
-        }
-    }
-
     #[test]
-    fn menu_stays_in_work_area_and_sprite_stays_put() {
+    fn sprite_uses_logical_coordinates_at_each_scale() {
         for scale in SCALES {
             for m in screens(scale) {
                 for a in corners(&m) {
-                    assert_eq!(screen_for(a, SPRITE, scale, &screens(scale)), Some(m));
-                    let p = expanded(a, SPRITE, scale, m.work);
-                    let menu = menu_screen_rect(&p);
-                    assert!(inside(m.work, menu), "{scale} {a:?} {menu:?} {:?}", m.work);
-                    assert!(inside(p.window, menu));
-                    let sprite = Point {
-                        x: p.window.x + p.sprite.x,
-                        y: p.window.y + p.sprite.y,
+                    let p = collapsed(a, SPRITE, scale);
+                    assert!(inside(m.bounds, p.window));
+                    assert_eq!(p.sprite_local(a), (0., 0.));
+                    let cursor = Point {
+                        x: a.x + (40. * scale) as i32,
+                        y: a.y + (80. * scale) as i32,
                     };
-                    assert_eq!(sprite, a, "sprite moved at {scale}");
-                    // Cards never cover the sprite on a full HD screen.
-                    let s = collapsed(a, SPRITE, scale).window;
-                    assert!(menu.bottom() <= s.y || menu.y >= s.bottom());
+                    assert_eq!(p.sprite_local(cursor), (40., 80.));
                 }
             }
         }
-    }
-
-    #[test]
-    fn small_screen_keeps_all_cards_visible_everywhere() {
-        // 1366x768 at 150/175 % has spots with no room above or below the sprite.
-        for scale in SCALES {
-            let work = Rect::new(0, 0, 1366, 768 - px(48.0, scale));
-            for y in (0..768).step_by(7) {
-                for x in (-40..1366).step_by(97) {
-                    let a = Point { x, y };
-                    let p = expanded(a, SPRITE, scale, work);
-                    assert!(inside(work, menu_screen_rect(&p)), "{scale} {a:?}");
-                    assert_eq!(p.window.x + p.sprite.x, x);
-                    assert_eq!(p.window.y + p.sprite.y, y);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn repeated_open_close_does_not_drift() {
-        for scale in SCALES {
-            for m in screens(scale) {
-                for start in corners(&m) {
-                    let start = Point {
-                        x: start.x + 1,
-                        y: start.y + 1,
-                    };
-                    let mut a = start;
-                    for _ in 0..50 {
-                        let open = expanded(a, SPRITE, scale, m.work);
-                        a = Point {
-                            x: open.window.x + open.sprite.x,
-                            y: open.window.y + open.sprite.y,
-                        };
-                        let closed = collapsed(a, SPRITE, scale).window;
-                        a = Point {
-                            x: closed.x,
-                            y: closed.y,
-                        };
-                    }
-                    assert_eq!(a, start, "drift at {scale}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn cards_are_hit_at_every_scale_and_gaps_are_not() {
-        for scale in SCALES {
-            for m in screens(scale) {
-                for a in corners(&m) {
-                    let p = expanded(a, SPRITE, scale, m.work);
-                    for (i, id) in CARDS.iter().enumerate() {
-                        for (fx, fy) in [(0.5, 0.5), (0.02, 0.02), (0.98, 0.98)] {
-                            assert_eq!(p.card(card_point(&p, i, fx, fy)), Some(*id), "{scale}");
-                        }
-                    }
-                    for i in 0..3 {
-                        // 4 logical px right of the card: middle of the 8 px gap.
-                        let gap = card_point(&p, i, 1.0 + 4.0 / 110.0, 0.5);
-                        assert_eq!(p.card(gap), None);
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn gaps_take_drops_only_while_dragging() {
-        for scale in SCALES {
-            let m = screens(scale)[0];
-            let a = default_anchor(SPRITE, &m);
-            let p = expanded(a, SPRITE, scale, m.work);
-            let gap = card_point(&p, 1, 1.0 + 4.0 / 110.0, 0.5);
-            assert!(!takes_input(&p, gap, false, Drag::Idle));
-            assert!(takes_input(&p, gap, false, Drag::Over));
-            assert!(takes_input(&p, gap, false, Drag::Away));
-            // Every corner of the open window, including the blank area next to the sprite.
-            for q in [
-                Point {
-                    x: p.window.x,
-                    y: p.window.y,
-                },
-                Point {
-                    x: p.window.right() - 1,
-                    y: p.window.bottom() - 1,
-                },
-                Point {
-                    x: p.window.x,
-                    y: p.window.bottom() - 1,
-                },
-            ] {
-                assert!(takes_input(&p, q, false, Drag::Over));
-                assert!(!takes_input(&p, q, false, Drag::Idle));
-            }
-            let outside = Point {
-                x: p.window.x - 1,
-                y: gap.y,
-            };
-            assert!(!takes_input(&p, outside, false, Drag::Over));
-            // Collapsed: only the sprite pixels count, dragging or not.
-            let c = collapsed(a, SPRITE, scale);
-            assert!(!takes_input(&c, a, false, Drag::Away));
-            assert!(takes_input(&c, a, true, Drag::Idle));
-        }
-    }
-
-    #[test]
-    fn drag_session_always_ends() {
-        let ms = Duration::from_millis;
-        let over = Drag::Idle
-            .on_event(DragInput::Enter)
-            .on_event(DragInput::Over);
-        assert_eq!(over, Drag::Over);
-        assert_eq!(over.on_event(DragInput::Drop), Drag::Idle);
-        // Left with the button down: kept, so coming back over a gap is still safe.
-        let away = over.on_event(DragInput::Leave);
-        assert_eq!(away.on_poll(None, false), Drag::Away);
-        assert_eq!(away.on_event(DragInput::Enter), Drag::Over);
-        // Dropped elsewhere, or cancelled with Esc.
-        assert_eq!(away.on_poll(Some(ms(0)), false), Drag::Idle);
-        assert_eq!(away.on_poll(None, true), Drag::Idle);
-        // Give Drop time to arrive, then recover if it never does.
-        assert_eq!(over.on_poll(Some(ms(100)), false), Drag::Over);
-        assert_eq!(over.on_poll(Some(ms(500)), false), Drag::Idle);
-        assert_eq!(Drag::Idle.on_event(DragInput::Leave), Drag::Idle);
     }
 
     #[test]
@@ -573,21 +195,6 @@ mod tests {
         let m = screens(1.75)[0];
         let p = restore(Some(Point { x: 1829, y: 951 }), SPRITE, &[m], &m);
         assert!(inside(m.bounds, collapsed(p, SPRITE, 1.75).window));
-    }
-
-    #[test]
-    fn outside_press_arms_until_release_even_without_motion() {
-        let mut press = Press::default();
-        assert!(!press.update(false, false));
-        assert!(press.update(true, false));
-        assert!(press.update(true, false));
-        assert!(press.update(true, true));
-        assert!(press.update(true, false));
-        assert!(!press.update(false, true));
-        // A press through our transparent area keeps its mouse-up below.
-        assert!(!press.update(true, true));
-        assert!(!press.update(true, false));
-        assert!(!press.update(false, false));
     }
 
     #[test]

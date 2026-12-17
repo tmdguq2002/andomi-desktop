@@ -6,22 +6,22 @@ const dialog = document.querySelector("dialog");
 const bytes = value => new TextEncoder().encode(value).length;
 const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
 const errors = {
-  invalid_input: "입력값을 확인하세요. 이 시험판에서는 일회 일정만 지원합니다.",
+  invalid_input: "입력한 값과 길이를 확인하세요.",
   invalid_envelope: "암호가 다르거나 파일을 열 수 없습니다.",
   locked: "잠금 상태입니다. 개인 암호를 입력하세요.",
   busy: "다른 작업을 처리 중입니다. 잠시 후 다시 시도하세요.",
   already_exists: "기존 데이터를 덮어쓸 수 없습니다. 저장 위치와 저장소 상태를 확인하세요.",
-  cancelled: "파일 선택을 취소했습니다.",
+  cancelled: "작업을 취소했습니다.",
   storage_error: "저장소나 파일에 접근할 수 없습니다. 위치와 권한을 확인하세요.",
   invalid_key: "사용할 수 있는 개인 API 키를 등록하세요.",
   authentication: "EXAONE 인증에 실패했습니다. 발급받은 키를 확인하세요.",
   rate_limit: "EXAONE 사용 한도에 도달했습니다. 나중에 다시 시도하세요.",
   connection: "EXAONE에 연결할 수 없습니다. 네트워크를 확인하세요.",
-  invalid_response: "예상한 연결 확인 응답을 받지 못했습니다."
+  invalid_response: "EXAONE 응답을 확인할 수 없습니다."
 };
 let state = "unknown";
 let keyStatus = "unknown";
-let page = "agenda";
+let page = "home";
 let importing = false;
 let busy = false;
 let confirmAction;
@@ -42,22 +42,43 @@ function clearAgenda() {
   state = "unknown";
 }
 
+function clearChat() {
+  $("messages").replaceChildren();
+  $("message").value = "";
+  $("length").textContent = "0 / 2,000";
+  $("preview").textContent = "";
+  $("safe").checked = false;
+}
+
+function forget() {
+  clearAgenda();
+  clearChat();
+  keyStatus = "none";
+  page = "home";
+}
+
 function render() {
+  const registered = keyStatus === "session";
   const unlocked = state === "unlocked";
   const create = state === "empty";
   const blocked = importing && $("items").childElementCount > 0;
-  for (const tab of tabs) {
-    const id = tab.getAttribute("aria-controls");
-    tab.setAttribute("aria-pressed", String(page === id));
-    $(id).hidden = page !== id || (id !== "ai" && !unlocked);
-  }
-  $("retry").hidden = page === "ai" ? keyStatus !== "unknown" : state !== "unknown";
-  $("lock").hidden = !unlocked;
-  $("access").hidden = page === "ai" || unlocked || state === "unknown";
+  const schedule = registered && (page === "agenda" || page === "transfer");
+  $("heading").textContent = registered
+    ? {home:"메뉴",chat:"AI 대화",agenda:"내 일정",transfer:"백업 및 복원",ai:"설정"}[page]
+    : "시작하기";
+  $("home").hidden = !registered || page !== "home";
+  $("menu").hidden = !registered || page === "home";
+  $("lock").hidden = !registered;
+  $("chat").hidden = !registered || page !== "chat";
+  $("agenda").hidden = !schedule || !unlocked || page !== "agenda";
+  $("transfer").hidden = !schedule || !unlocked || page !== "transfer";
+  $("ai").hidden = registered && page !== "ai";
+  $("retry").hidden = keyStatus !== "unknown" && !(schedule && state === "unknown");
+  $("access").hidden = !schedule || unlocked || state === "unknown";
   $("access-heading").textContent = create ? "이 PC에 일정 저장소 만들기" : "내 일정이 잠겨 있어요";
   $("access-note").textContent = create
     ? "Windows 계정 하나당 저장소 하나를 만듭니다. 긴 개인 암호를 정해 주세요. 암호는 복구할 수 없습니다. 백업을 불러오려면 먼저 빈 저장소를 만드세요."
-    : "이 PC에서 정한 개인 암호로 잠금을 해제하세요. EXAONE 키는 필요하지 않습니다.";
+    : "이 PC에서 정한 개인 암호로 잠금을 해제하세요.";
   $("confirm-group").hidden = !create;
   $("open").textContent = create ? "저장소 만들기" : "잠금 해제";
   $("import-mode").setAttribute("aria-pressed", String(importing));
@@ -70,10 +91,13 @@ function render() {
     : "개인 암호와 다른 긴 백업 암호를 정하세요. 잊어버리면 이 파일을 열 수 없습니다.";
   $("transfer-file").textContent = importing ? "복원 안내 보기" : "새 백업 파일 저장";
   $("badge").textContent = {none:"미등록", session:"키 등록됨", unknown:"확인 필요"}[keyStatus];
-  $("save").textContent = keyStatus === "session" ? "키 교체" : "키 등록";
-  for (const el of document.querySelectorAll("main > :not(dialog) button, input, #retry")) el.disabled = busy;
-  $("test").disabled = busy || keyStatus !== "session";
-  $("delete").disabled = busy || keyStatus === "none";
+  $("key-note").textContent = registered
+    ? "키를 교체하거나 삭제할 수 있어요. 삭제하면 일정도 잠깁니다."
+    : "메뉴를 열려면 개인 키를 등록하세요. 키는 앱을 다시 실행할 때마다 입력해야 합니다. 등록할 때는 형식만 검사합니다.";
+  $("save").textContent = registered ? "키 교체" : "등록하고 시작하기";
+  $("test").hidden = $("delete").hidden = !registered;
+  for (const el of document.querySelectorAll("main > :not(dialog) button, main > section input, textarea, #retry")) el.disabled = busy;
+  $("send").disabled = busy || !$("message").value.trim() || [...$("message").value].length > 2000;
 }
 
 function applyStatus(data) {
@@ -108,11 +132,7 @@ async function run(action, progress = "처리 중…") {
   try {
     notice(await action());
   } catch (error) {
-    if (error === "locked") {
-      clearAgenda();
-      state = "locked";
-      keyStatus = "unknown";
-    }
+    if (error === "locked") forget();
     const known = typeof error === "string" && Object.hasOwn(errors, error);
     notice(known ? errors[error] : "요청을 처리할 수 없습니다. 이 창을 닫고 다시 열어 주세요.", true);
   } finally {
@@ -122,7 +142,6 @@ async function run(action, progress = "처리 중…") {
 }
 
 function keyRequest(command, args) {
-  keyStatus = "unknown";
   return invoke("exaone_key_" + command, args).then(status => {
     if (status !== "none" && status !== "session") throw "storage_error";
     keyStatus = status;
@@ -131,23 +150,40 @@ function keyRequest(command, args) {
 
 function load() {
   run(async () => {
-    if (page === "ai") await keyRequest("status");
-    else applyStatus(await invoke("trial_status"));
+    await keyRequest("status");
+    if (keyStatus !== "session") return forget();
+    if (page === "agenda" || page === "transfer") applyStatus(await invoke("trial_status"));
   });
 }
 
-function ask(heading, explanation, label, callback) {
+function ask(heading, explanation, label, callback, message) {
   $("question").textContent = heading;
   $("explain").textContent = explanation;
   $("accept").textContent = label;
+  $("safe").checked = false;
+  $("preview").textContent = message || "";
+  $("preview").hidden = $("consent").hidden = !message;
+  $("accept").disabled = !!message;
   confirmAction = callback;
   dialog.showModal();
 }
-$("cancel").onclick = () => dialog.close();
-dialog.onclose = () => { confirmAction = undefined; clearInputs(); };
-$("accept").onclick = () => {
-  const action = confirmAction;
+$("safe").onchange = () => { $("accept").disabled = !$("safe").checked; };
+function dismiss() {
+  confirmAction = undefined;
+  $("preview").textContent = "";
+  $("safe").checked = false;
+  clearInputs();
   dialog.close();
+}
+$("cancel").onclick = dismiss;
+dialog.oncancel = e => { e.preventDefault(); dismiss(); };
+$("accept").onclick = () => {
+  if (!confirmAction || (!$("consent").hidden && !$("safe").checked)) return;
+  const action = confirmAction;
+  confirmAction = undefined;
+  dialog.close();
+  $("preview").textContent = "";
+  $("safe").checked = false;
   action();
 };
 
@@ -161,13 +197,22 @@ async function withPassword(command, field, repeat, extra = {}) {
 }
 errors.mismatch = "암호가 일치하지 않습니다. 두 칸에 같은 암호를 입력하세요.";
 
-for (const tab of tabs) tab.onclick = () => {
-  clearInputs();
-  page = tab.getAttribute("aria-controls");
+function go(next) {
+  if (busy || dialog.open || keyStatus !== "session") return;
+  clearAgenda();
+  $("message").value = "";
+  $("length").textContent = "0 / 2,000";
+  page = next;
   importing = false;
-  load();
-};
+  notice();
+  render();
+  window.scrollTo(0, 0);
+  if (page === "transfer" || page === "agenda") load();
+}
+for (const tab of tabs) tab.onclick = () => go(tab.getAttribute("aria-controls"));
+$("menu").onclick = () => go("home");
 $("retry").onclick = load;
+window.__TAURI__.event.listen("trial://home", () => go("home")).catch(() => {});
 
 $("open").onclick = () => run(async () => {
   const create = state === "empty";
@@ -175,12 +220,10 @@ $("open").onclick = () => run(async () => {
   return create ? "일정 저장소를 만들었습니다." : "잠금을 해제했습니다.";
 });
 $("lock").onclick = () => run(async () => {
-  clearAgenda();
-  keyStatus = "unknown";
-  page = "agenda";
+  forget();
   render();
-  applyStatus(await invoke("trial_lock"));
-  return "일정을 잠그고 이번 창에 등록한 키를 지웠습니다.";
+  await invoke("trial_lock");
+  return "일정을 잠그고 개인 키와 대화를 지웠습니다.";
 });
 
 $("add").onclick = () => run(async () => {
@@ -215,13 +258,16 @@ $("save").onclick = () => run(async () => {
   clearInputs();
   if (!/^[!-~]{1,1024}$/.test(key) || key === "PENDING_USER_INPUT") throw "invalid_key";
   await keyRequest("save", {key});
-  return "키를 등록했습니다. 아직 연결을 확인하지 않았습니다.";
+  clearChat();
+  page = "home";
+  return "키를 등록했습니다. 설정에서 연결을 확인하세요.";
 });
 $("delete").onclick = () => {
   clearInputs();
   ask("이 창에서 키를 지울까요?", "EXAONE에서 발급받은 키 자체는 유지됩니다.", "키 삭제", () => run(async () => {
     await keyRequest("delete");
-    return "등록한 키를 지웠습니다.";
+    forget();
+    return "등록한 키와 대화를 지우고 일정을 잠갔습니다.";
   }));
 };
 $("test").onclick = () => {
@@ -231,5 +277,39 @@ $("test").onclick = () => {
     return "EXAONE 연결에 성공했습니다.";
   }, "EXAONE 응답을 기다리는 중…"));
 };
-window.addEventListener("pagehide", clearAgenda);
+$("guide").onclick = () => run(async () => {
+  clearInputs();
+  $("address").hidden = false;
+  await invoke("exaone_open_guide");
+  return "기본 브라우저에서 LG EXAONE 발급 페이지를 확인하세요.";
+});
+
+function bubble(text, mine) {
+  const box = document.createElement("div");
+  box.className = mine ? "mine" : "reply";
+  const author = document.createElement("strong");
+  author.textContent = mine ? "나" : "EXAONE";
+  box.append(author, document.createTextNode(text));
+  const messages = $("messages");
+  messages.append(box);
+  while (messages.childElementCount > 40) messages.firstElementChild.remove();
+  messages.scrollTop = messages.scrollHeight;
+}
+$("message").oninput = () => {
+  $("length").textContent = [...$("message").value].length.toLocaleString("ko-KR") + " / 2,000";
+  render();
+};
+$("send").onclick = () => {
+  const message = $("message").value.trim();
+  if (!message || [...message].length > 2000) return;
+  ask("LG EXAONE에 질문을 보낼까요?", "등록한 키로 인증하고 아래 질문 하나만 전송합니다.", "전송", () => run(async () => {
+    const reply = await invoke("exaone_chat", {message, confirmed:true});
+    if (typeof reply !== "string" || !reply.trim()) throw "invalid_response";
+    bubble(message, true);
+    bubble(reply, false);
+    $("message").value = "";
+    $("length").textContent = "0 / 2,000";
+  }, "EXAONE 답변을 기다리고 있습니다…"), message);
+};
+window.addEventListener("pagehide", forget);
 load();

@@ -1,6 +1,6 @@
 [package]
 name = "andomi-spike-s1s2"
-description = "Throwaway spike for S1 (drop coordinates/DPI) and S2 (hit-mask click-through)."
+description = "Integrated Windows trial with a clickable desktop pet, schedules and AI chat."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,6 @@ publish.workspace = true
 tauri-build = { workspace = true, features = [] }
 
 [dependencies]
-andomi-drop.workspace = true
 tauri = { workspace = true, features = ["tray-icon"] }
 serde.workspace = true
 serde_json.workspace = true

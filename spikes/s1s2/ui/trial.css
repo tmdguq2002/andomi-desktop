@@ -2,7 +2,7 @@
 [hidden] { display:none!important }
 body { margin:0; color:#1d2447; background:#f5f6fb; font:14px/1.55 "Malgun Gothic",system-ui,sans-serif; word-break:keep-all; overflow-wrap:anywhere }
 main { max-width:640px; margin:auto; padding:18px 22px 28px }
-header,.row,nav { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+header,.row { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
 header img { width:38px }
 .brand { font-size:12px; font-weight:bold; color:#594ca5 }
 small { margin-left:3px; font-size:12px; color:#6c728c }
@@ -10,15 +10,12 @@ h1,h2,p,ul { margin:0 }
 h1 { font-size:21px; letter-spacing:-.7px }
 h2 { font-size:17px; letter-spacing:-.4px }
 aside { margin:14px 0; padding:9px 13px; border-radius:10px; background:#fff1df; color:#80410b; font-size:13px }
-nav { background:#e6e8f5; padding:4px; gap:3px; border-radius:13px; flex-wrap:nowrap }
-button,input { font:inherit; color:inherit; border:1px solid #d3d7ea; border-radius:9px; padding:9px 14px; background:white; min-height:40px }
+button,input,textarea { font:inherit; color:inherit; border:1px solid #d3d7ea; border-radius:9px; padding:9px 14px; background:white; min-height:40px }
 button { cursor:pointer; font-weight:bold }
 button:disabled { cursor:default; opacity:.55 }
 button:hover:enabled { border-color:#6558bc }
 :focus-visible { outline:3px solid #cf6206; outline-offset:2px }
-nav button,.actions button,.modes button { flex:1 }
-nav button { padding:6px 2px; border:0; min-height:36px; font-size:13px; color:#575f79; background:transparent }
-nav [aria-pressed=true] { color:#352d80; background:white; box-shadow:0 1px 4px #28224e16 }
+.actions button,.modes button { flex:1 }
 #lock,#badge { margin-left:auto }
 #badge,#count { font-size:13px; color:#493d94; border-radius:20px; background:#efedff; padding:4px 10px }
 section,dialog { padding:20px; background:#fff; border:1px solid #dfe2ef; border-radius:17px; box-shadow:0 3px 9px #29224905; color:inherit }
@@ -35,8 +32,41 @@ input { width:100%; min-width:0 }
 #delete { color:#a43225 }
 .sub { margin-top:20px; border-top:1px solid #e7e9f3; padding-top:16px }
 ul { list-style:none; padding:0; max-height:180px; overflow:auto }
-li { display:flex; flex-wrap:wrap; gap:5px 12px; align-items:baseline; padding:10px 0; border-bottom:1px solid #eee }
+#items li { display:flex; flex-wrap:wrap; gap:5px 12px; align-items:baseline; padding:10px 0; border-bottom:1px solid #eee }
 time { font-size:13px; color:#574c9e; font-variant-numeric:tabular-nums }
 dialog { max-width:min(400px,90%); width:100% }
 dialog::backdrop { background:#17163866 }
-@media (max-width:430px) { main { padding:12px } section { padding:14px } nav button { font-size:12px } }
+@media (max-width:430px) { main { padding:12px } section { padding:14px } }
+.controls { margin-left:auto; display:flex; flex-wrap:wrap; gap:6px }
+.controls button { font-size:13px; padding:7px 10px }
+#home { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px }
+#home button { text-align:left; display:flex; flex-direction:column; gap:3px; padding:21px; border:1px solid #e2e3f2; border-radius:19px; box-shadow:0 4px 14px #21174106 }
+#home button:hover { border-color:#7366c7; background:#fdfcff }
+#home svg { width:51px; height:51px; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; fill:none; border-radius:15px; padding:11px; margin-bottom:14px; background:#ede9ff; color:#5944b4 }
+#home [aria-controls=agenda] svg { color:#196d67; background:#dff6f0 }
+#home [aria-controls=transfer] svg { color:#3166aa; background:#e6f0ff }
+#home [aria-controls=ai] svg { color:#994618; background:#fff0e0 }
+#home b { font-size:18px }
+#home span { font-size:13px; font-weight:400; color:#535c77 }
+.guide { background:#f5f6fc; border-radius:12px; padding:14px; margin-top:16px; font-size:13px }
+h3 { margin:0; font-size:14px }
+ol { padding-left:20px; margin:8px 0 12px; line-height:1.8 }
+#guide { border-color:#c5bfef; color:#453a9e; width:100% }
+#messages { margin-top:14px; border:1px solid #e5e7f5; background:#f7f8fc; border-radius:12px; padding:12px; height:clamp(145px,31vh,340px); overflow:auto }
+#messages:empty::before { content:"궁금한 점을 질문해 보세요."; display:grid; place-items:center; height:100%; color:#626985 }
+#messages div, blockquote { padding:10px 13px; border-radius:13px; background:#fff; white-space:pre-wrap; margin:0; border:1px solid #e0e1f0 }
+#messages div { max-width:93%; width:fit-content }
+#messages strong { display:block; color:#594ca5; font-size:12px; margin-bottom:4px }
+#messages .mine { background:#e7e4ff; margin-left:auto }
+#messages div+div { margin-top:11px }
+textarea { width:100%; resize:vertical; display:block }
+.chat-buttons { justify-content:space-between; margin-top:9px }
+blockquote { margin-top:14px; max-height:33vh; overflow:auto }
+#safe { min-height:unset; width:auto; accent-color:#453a9e }
+#consent { cursor:pointer }
+@media(max-width:430px) {
+  #home { gap:9px }
+  #home button { padding:12px }
+  #home b { font-size:16px }
+  #home span { font-size:12px }
+}

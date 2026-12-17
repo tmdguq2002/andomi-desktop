@@ -2,7 +2,9 @@ use crate::trial_ai::AiState;
 use crate::trial_store::{Request, Result, Store, View};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 
 #[derive(Default)]
 pub struct Trial(Mutex<Option<Arc<Store>>>);
@@ -22,12 +24,31 @@ pub(crate) fn authorize(win: &WebviewWindow) -> Result<()> {
     }
 }
 
-pub fn clear(app: &AppHandle) {
-    app.state::<AiState>().clear();
+fn log(app: &AppHandle, msg: &'static str) {
+    app.state::<Arc<crate::Spike>>().log.line("trial", msg);
+}
+
+fn close_store(app: &AppHandle) {
     let trial = app.state::<Trial>();
     let store = trial.0.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(store) = store {
         store.close();
+    }
+}
+
+pub fn clear(app: &AppHandle) {
+    app.state::<AiState>().clear();
+    close_store(app);
+}
+
+// Revocation invalidates pending vault operations and gives the still-open
+// window a fresh, locked store. No old completion may republish its session.
+pub fn lock_session(app: &AppHandle) {
+    app.state::<AiState>().clear();
+    let trial = app.state::<Trial>();
+    let mut slot = trial.0.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(store) = slot.as_mut() {
+        *store = Arc::new(store.relock());
     }
 }
 
@@ -36,6 +57,7 @@ pub fn show(app: &AppHandle) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        let _ = win.emit("trial://home", ());
         return;
     }
     let Ok(dir) = app.path().app_local_data_dir() else {
@@ -52,7 +74,7 @@ pub fn show(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let built = WebviewWindowBuilder::new(&app, "trial", WebviewUrl::App("trial.html".into()))
-            .title("안도미 · 일정 및 AI 설정")
+            .title("안도미 · 메뉴")
             .inner_size(570., 700.)
             .min_inner_size(330., 360.)
             .center()
@@ -60,14 +82,18 @@ pub fn show(app: &AppHandle) {
             .disable_drag_drop_handler()
             .build();
         if built.is_err() {
-            clear(&app);
+            close_store(&app);
+            log(&app, "open failed");
+        } else {
+            log(&app, "opened");
         }
     });
 }
 
 pub fn cleanup(win: &tauri::Window, event: &WindowEvent) {
     if win.label() == "trial" && matches!(event, WindowEvent::Destroyed) {
-        clear(win.app_handle());
+        close_store(win.app_handle());
+        log(win.app_handle(), "closed");
     }
 }
 
@@ -89,8 +115,9 @@ fn choose(_: bool) -> Result<PathBuf> {
 
 async fn run(win: WebviewWindow, request: Request) -> Result<View> {
     authorize(&win)?;
-    if matches!(request, Request::Lock) {
-        win.state::<AiState>().clear();
+    let locking = matches!(request, Request::Lock);
+    if locking {
+        lock_session(win.app_handle());
     }
     let store = win
         .state::<Trial>()
@@ -99,6 +126,9 @@ async fn run(win: WebviewWindow, request: Request) -> Result<View> {
         .map_err(|_| "storage_error")?
         .clone()
         .ok_or("locked")?;
+    if !locking && !win.state::<AiState>().has_key() {
+        return Err("invalid_key");
+    }
     tauri::async_runtime::spawn_blocking(move || store.execute(request, choose))
         .await
         .map_err(|_| "storage_error")?

@@ -180,6 +180,10 @@ impl Store {
             session: Mutex::new(None),
         }
     }
+    pub fn relock(&self) -> Self {
+        self.close();
+        Self::new(self.path.clone())
+    }
     pub fn close(&self) {
         if let Ok(mut active) = self.active.lock() {
             *active = false;
@@ -417,5 +421,17 @@ mod tests {
         let final_view = b.execute(Unlock(secret("b")), choose).unwrap();
         assert_eq!(final_view.items[0].start_at, START);
         assert_eq!(fs::read(&backup).unwrap(), saved);
+
+        let fresh = b.relock();
+        assert_eq!(b.execute(Status, choose).err(), Some(LOCKED));
+        let locked = fresh.execute(Status, choose).unwrap();
+        assert_eq!(locked.state, "locked");
+        assert!(locked.items.is_empty());
+        assert_eq!(
+            fresh
+                .execute(Add("late".into(), START.into()), choose)
+                .err(),
+            Some(LOCKED)
+        );
     }
 }

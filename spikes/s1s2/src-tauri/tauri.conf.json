@@ -39,7 +39,11 @@
     "publisher": "Anyang Urban Corporation",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
     "windows": {
-      "nsis": { "installMode": "currentUser", "languages": ["Korean", "English"] }
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Korean", "English"],
+        "installerHooks": "installer-hooks.nsh"
+      }
     }
   }
 }

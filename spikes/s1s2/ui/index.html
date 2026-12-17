@@ -1,38 +1,15 @@
 <!doctype html>
 <html lang="ko">
 <head>
-<meta charset="utf-8">
-<title>안도미 스파이크 S1/S2</title>
-<link rel="stylesheet" href="spike.css">
+  <meta charset="utf-8">
+  <title>안도미</title>
+  <link rel="stylesheet" href="spike.css">
+  <script src="spike.js" defer></script>
 </head>
 <body>
-<div id="root" class="collapsed">
-  <div id="menu">
-  <section id="panel" aria-live="polite">
-    <div id="l-title"><b>S1/S2 스파이크</b> <span id="ver"></span> · 배율 <b id="scale">-</b> · DPR <b id="dpr">-</b></div>
-    <div id="l-phase">파일을 끌어 카드 위에 올려 보세요</div>
-    <div id="l-pos">좌표: -</div>
-    <div id="l-hit">클릭 통과: -</div>
-  </section>
-  <div id="cards">
-    <div class="card" data-card="bg-remove" data-name="배경 지우기">
-      <img src="sprites/app-goggles@1x.png" srcset="sprites/app-goggles@1x.png 1x, sprites/app-goggles@2x.png 2x" alt="" draggable="false">
-      <span>배경 지우기</span></div>
-    <div class="card" data-card="pdf-merge" data-name="PDF 합치기">
-      <img src="sprites/app-soccer@1x.png" srcset="sprites/app-soccer@1x.png 1x, sprites/app-soccer@2x.png 2x" alt="" draggable="false">
-      <span>PDF 합치기</span></div>
-    <div class="card" data-card="pdf-split" data-name="PDF 나누기">
-      <img src="sprites/app-helmet@1x.png" srcset="sprites/app-helmet@1x.png 1x, sprites/app-helmet@2x.png 2x" alt="" draggable="false">
-      <span>PDF 나누기</span></div>
-    <div class="card" data-card="face-blur" data-name="얼굴 블러">
-      <img src="sprites/turn-back@1x.png" srcset="sprites/turn-back@1x.png 1x, sprites/turn-back@2x.png 2x" alt="" draggable="false">
-      <span>얼굴 블러</span></div>
-  </div>
-  </div>
-  <img id="pet" alt="안도미" draggable="false"
-       src="sprites/turn-front@1x.png"
-       srcset="sprites/turn-front@1x.png 1x, sprites/turn-front@1.5x.png 1.5x, sprites/turn-front@2x.png 2x, sprites/turn-front@3x.png 3x">
-</div>
-<script src="spike.js"></script>
+  <button id="pet" type="button" aria-label="안도미 메뉴 열기">
+    <img alt="" draggable="false" src="sprites/turn-front@1x.png"
+      srcset="sprites/turn-front@1x.png 1x, sprites/turn-front@1.5x.png 1.5x, sprites/turn-front@2x.png 2x, sprites/turn-front@3x.png 3x">
+  </button>
 </body>
 </html>

@@ -1,7 +1,7 @@
 # BE-04 / BE-05: Windows build, MSIX packaging, signing and runner smoke test (architecture.md §12, S6).
 # Produces, per app:
 #   <artifact>-<ver>      : signed .msix + AndomiTest.cer + install.ps1 + uninstall.cmd + README.txt
-#   <setup>-<ver>         : NSIS dev installer (currentUser, unsigned)
+#   <setup>-<ver>         : NSIS installer (currentUser, unsigned)
 name: windows-build
 
 on:
@@ -48,7 +48,7 @@ jobs:
             displayName: 안도미 스파이크 S1·S2
             msixPrefix: AndomiSpikeS1S2
             artifact: Andomi-spike-s1s2-integrated-localtest
-            setup: Andomi-spike-s1s2-integrated-dev-setup
+            setup: Andomi-Windows-x64-Setup
     defaults:
       run:
         shell: pwsh
@@ -159,10 +159,9 @@ jobs:
           if ("${{ matrix.app }}" -eq "spike-s1s2") {
             $readme += @(
               "",
-              "통합 시험판 · 작업 표시줄 알림 영역의 안도미 메뉴에서 '일정 및 AI 설정'을 엽니다.",
-              "개인 PC에서 가상 일정으로만 시험하세요. 일정이 없는 저장소에만 백업을 불러올 수 있습니다.",
-              "EXAONE 연결 시험은 선택 사항입니다. 승인 시 고정 인사말 요청만 전송합니다.",
-              "통합 시험 안내 https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/integration-trial.md"
+              "이 파일은 MSIX 패키지 검사용입니다. 일반 시험에는 별도 Andomi-Windows-x64-Setup ZIP을 사용하세요.",
+              "개인 PC에서 가상 자료로만 시험하세요. AI 대화에서 전송을 승인한 질문은 LG로 전달됩니다.",
+              "통합 시험 안내 https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/click-trial.md"
             )
           }
           Set-Content -Encoding utf8BOM -Path "$a/README.txt" -Value $readme
@@ -186,7 +185,7 @@ jobs:
           if (-not $proc) { throw "${{ matrix.process }} is not running 10 s after launch" }
           Write-Host "alive after 10 s: pid=$($proc.Id) ws=$([math]::Round($proc.WorkingSet64/1MB))MB"
 
-      - name: UI smoke test (hover, file drag, click-through, move)
+      - name: UI smoke test (key setup, character click and move)
         if: matrix.app == 'spike-s1s2'
         shell: powershell
         run: ./spikes/s1s2/ui-smoke.ps1 -OutDir build/ui-smoke
@@ -220,17 +219,52 @@ jobs:
           if (Get-Process -Name "${{ matrix.process }}" -ErrorAction SilentlyContinue) { throw "app still running after removal" }
           Write-Host "removed app and certificate"
 
-      - name: Smoke test (NSIS dev installer)
+      - name: Smoke test (NSIS installer)
+        timeout-minutes: 5
         run: |
           $keys = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*"
           $mine = { Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "Andomi*" } }
-          Start-Process "build/setup/${{ matrix.setup }}.exe" -ArgumentList "/S" -Wait
+          $setup = "build/setup/${{ matrix.setup }}.exe"
+          $trial = "${{ matrix.app }}" -eq "spike-s1s2"
+          if ($trial) {
+            $product = "AndomiSpikeS1S2"
+            $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+            $link = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) "$product.lnk"
+            function Check-AndomiInstall {
+              $entry = & $mine
+              if ($entry.DisplayName -ne $product) { throw "Andomi trial registration missing" }
+              $exe = Join-Path $entry.InstallLocation.Trim('"') "${{ matrix.exe }}"
+              if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "installed exe missing" }
+              if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { throw "desktop shortcut missing" }
+              $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+              if ($shortcut.TargetPath -ne $exe) { throw "wrong desktop shortcut" }
+              $startup = Get-ItemPropertyValue -LiteralPath $runKey -Name $product
+              if ($startup -ne ('"' + $exe + '"')) { throw "wrong login registration" }
+              Write-Host "shortcut and login registration point to installed exe"
+            }
+            # Wait for the installer only. Its child application is meant to stay open.
+            $installer = Start-Process $setup -PassThru
+            if (-not $installer.WaitForExit(90000) -or $installer.ExitCode -ne 0) { throw "no-argument installation failed" }
+            Check-AndomiInstall
+            Start-Sleep -Seconds 10
+            $running = Get-Process -Name "${{ matrix.process }}" -ErrorAction Stop
+            if (@($running).Count -ne 1) { throw "expected one auto-launched trial" }
+            $running | Stop-Process -Force
+            $running.WaitForExit()
+          }
+          $silent = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
+          if ($silent.ExitCode -ne 0) { throw "silent install failed" }
+          if ($trial) { Check-AndomiInstall }
           $app = & $mine
           if (-not $app) { throw "dev installer did not register an app" }
           Write-Host "installed as '$($app.DisplayName)' in $($app.InstallLocation)"
           Start-Process $app.UninstallString.Trim('"') -ArgumentList "/S" -Wait
           Start-Sleep -Seconds 5
           if (& $mine) { throw "dev installer left the app registered" }
+          if ($trial) {
+            if (Test-Path -LiteralPath $link) { throw "trial desktop shortcut not removed" }
+            if (Get-ItemPropertyValue -LiteralPath $runKey -Name $product -ErrorAction SilentlyContinue) { throw "trial login registration not removed" }
+          }
           Write-Host "dev setup removed"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
