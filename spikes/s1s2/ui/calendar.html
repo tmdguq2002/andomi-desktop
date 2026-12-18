@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>안도미 · 바탕화면 달력</title>
+  <link rel="stylesheet" href="calendar.css">
+  <script src="calendar.js" defer></script>
+</head>
+<body>
+  <header>
+    <img src="sprites/app-soccer@2x.png" alt="" draggable="false">
+    <h1 id="month" aria-live="polite">내 일정</h1>
+    <span id="count"></span>
+    <nav aria-label="달력 이동">
+      <button id="prev" aria-label="이전 달"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+      <button id="today">오늘</button>
+      <button id="next" aria-label="다음 달"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+    </nav>
+    <button id="lock" title="개인 키를 지우고 안도미와 달력의 일정을 잠급니다" aria-label="일정 잠금 및 개인 키 삭제">
+      <svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 4v3"/></svg>
+      <span>잠금</span>
+    </button>
+  </header>
+  <main aria-labelledby="month">
+    <div class="week days">
+      <span>주</span><span>일요일</span><span>월요일</span><span>화요일</span>
+      <span>수요일</span><span>목요일</span><span>금요일</span><span>토요일</span>
+    </div>
+    <div id="weeks"></div>
+  </main>
+  <footer>
+    <span role="status" id="status">일정을 불러오고 있어요.</span>
+    <button id="reload" hidden>다시 불러오기</button>
+    <span class="zone">서울 시간 · 내 일정</span>
+  </footer>
+  <dialog aria-labelledby="day">
+    <form id="editor" autocomplete="off" novalidate>
+      <h2 id="day"></h2>
+      <label for="title">일정 제목</label>
+      <input id="title" placeholder="예) 주간 회의" spellcheck="false" aria-describedby="feedback">
+      <label for="time">시작 시각 · 서울 시간</label>
+      <input id="time" type="time" value="09:00">
+      <p id="feedback" role="status"></p>
+      <div class="actions">
+        <button id="cancel" type="button">취소</button>
+        <button id="save" type="submit">일정 저장</button>
+      </div>
+    </form>
+    <h3 id="summary"></h3>
+    <ul id="entries" aria-labelledby="summary"></ul>
+  </dialog>
+</body>
+</html>

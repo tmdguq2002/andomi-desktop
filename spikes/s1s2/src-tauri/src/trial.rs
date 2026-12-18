@@ -1,24 +1,43 @@
 use crate::trial_ai::AiState;
-use crate::trial_store::{Request, Result, Store, View};
+use crate::trial_store::{Request, Result, View, Windows};
 use crate::{logic, native, to_screen};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{
-    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, EventTarget, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
 };
+
+const CHANGED: &str = "calendar://changed";
 
 #[derive(Default)]
 pub struct Trial {
-    store: Mutex<Option<Arc<Store>>>,
+    windows: Mutex<Windows>,
     compact: AtomicBool,
 }
 
-fn local(url: &tauri::Url) -> bool {
+fn page(url: &tauri::Url, path: &str) -> bool {
     matches!(
         (url.scheme(), url.host_str()),
         ("http" | "https", Some("tauri.localhost")) | ("tauri", Some("localhost"))
-    ) && url.path() == "/trial.html"
+    ) && url.path() == path
+}
+
+fn local(url: &tauri::Url) -> bool {
+    page(url, "/trial.html")
+}
+
+fn calendar_local(url: &tauri::Url) -> bool {
+    page(url, "/calendar.html")
+}
+
+fn authorize_calendar(win: &WebviewWindow) -> Result<()> {
+    if win.label() == "calendar" && win.url().is_ok_and(|url| calendar_local(&url)) {
+        Ok(())
+    } else {
+        Err("locked")
+    }
 }
 
 pub(crate) fn authorize(win: &WebviewWindow) -> Result<()> {
@@ -33,28 +52,45 @@ fn log(app: &AppHandle, msg: &'static str) {
     app.state::<Arc<crate::Spike>>().log.line("trial", msg);
 }
 
-fn close_store(app: &AppHandle) {
-    let trial = app.state::<Trial>();
-    let store = trial.store.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(store) = store {
-        store.close();
+fn windows(app: &AppHandle) -> MutexGuard<'_, Windows> {
+    app.state::<Trial>()
+        .inner()
+        .windows
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn release(app: &AppHandle, label: &str) {
+    windows(app).release(label);
+}
+
+/// Body-less: the receiving window reads its own state with its own command.
+fn changed(app: &AppHandle, label: &str) {
+    if app.get_webview_window(label).is_some() {
+        let _ = app.emit_to(EventTarget::webview_window(label), CHANGED, ());
+    }
+}
+
+fn dismiss(app: &AppHandle, label: &str) {
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.hide();
+        let _ = window.destroy();
     }
 }
 
 pub fn clear(app: &AppHandle) {
     app.state::<AiState>().clear();
-    close_store(app);
+    windows(app).clear();
+    dismiss(app, "calendar");
+    dismiss(app, "trial");
 }
 
 // Revocation invalidates pending vault operations and gives the still-open
 // window a fresh, locked store. No old completion may republish its session.
 pub fn lock_session(app: &AppHandle) {
     app.state::<AiState>().clear();
-    let trial = app.state::<Trial>();
-    let mut slot = trial.store.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(store) = slot.as_mut() {
-        *store = Arc::new(store.relock());
-    }
+    windows(app).lock_session();
+    dismiss(app, "calendar");
 }
 
 fn position(win: &WebviewWindow) -> Result<logic::Tail> {
@@ -109,16 +145,12 @@ pub fn show(app: &AppHandle) {
     let Ok(dir) = app.path().app_local_data_dir() else {
         return;
     };
-    let trial = app.state::<Trial>();
-    let mut slot = trial.store.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.is_some() {
+    let Some(store) = windows(app).open_trial(dir.join("trial-v1.vault")) else {
         return;
-    }
-    *slot = Some(Arc::new(Store::new(dir.join("trial-v1.vault"))));
-    trial
+    };
+    app.state::<Trial>()
         .compact
         .store(app.state::<AiState>().has_key(), Ordering::Relaxed);
-    drop(slot);
     // Creating another WebView2 from a blocking Windows callback can deadlock.
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -137,22 +169,35 @@ pub fn show(app: &AppHandle) {
             .disable_drag_drop_handler()
             .build();
         if let Ok(win) = built {
+            // Idle or quit may have disposed the session while building. The
+            // `Destroyed` event of this window releases its reservation.
+            if windows(&app).check(&store).is_err() {
+                let _ = win.destroy();
+                return;
+            }
             // Do not flash an unpositioned window over the desktop.
             follow(&app);
             let _ = win.show();
             let _ = win.set_focus();
             log(&app, "opened");
         } else {
-            close_store(&app);
+            release(&app, "trial");
             log(&app, "open failed");
         }
     });
 }
 
 pub fn cleanup(win: &tauri::Window, event: &WindowEvent) {
-    if win.label() == "trial" && matches!(event, WindowEvent::Destroyed) {
-        close_store(win.app_handle());
-        log(win.app_handle(), "closed");
+    if matches!(win.label(), "trial" | "calendar") && matches!(event, WindowEvent::Destroyed) {
+        release(win.app_handle(), win.label());
+        log(
+            win.app_handle(),
+            if win.label() == "trial" {
+                "closed"
+            } else {
+                "calendar closed"
+            },
+        );
     }
 }
 
@@ -178,19 +223,18 @@ async fn run(win: WebviewWindow, request: Request) -> Result<View> {
     if locking {
         lock_session(win.app_handle());
     }
-    let store = win
-        .state::<Trial>()
-        .store
-        .lock()
-        .map_err(|_| "storage_error")?
-        .clone()
-        .ok_or("locked")?;
+    let store = windows(win.app_handle()).current()?;
     if !locking && !win.state::<AiState>().has_key() {
         return Err("invalid_key");
     }
-    tauri::async_runtime::spawn_blocking(move || store.execute(request, choose))
+    let notify = matches!(request, Request::Add(..) | Request::Import(..));
+    let view = tauri::async_runtime::spawn_blocking(move || store.execute(request, choose))
         .await
-        .map_err(|_| "storage_error")?
+        .map_err(|_| "storage_error")??;
+    if notify {
+        changed(win.app_handle(), "calendar");
+    }
+    Ok(view)
 }
 
 #[tauri::command]
@@ -237,4 +281,113 @@ pub async fn trial_import(win: WebviewWindow, password: String, confirmed: bool)
         return Err("cancelled");
     }
     run(win, Request::Import(password.into())).await
+}
+
+// Desktop calendar. It shares the bubble's store and never reaches the AI, the
+// key or the file system.
+
+fn place_calendar(app: &AppHandle, win: &WebviewWindow) {
+    let monitor = app.get_webview_window("pet").and_then(|pet| {
+        pet.current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| pet.primary_monitor().ok().flatten())
+    });
+    match monitor {
+        Some(monitor) => {
+            let rect = logic::calendar(&to_screen(&monitor));
+            // The first move may change the window's display scale and size.
+            native::place(win, rect);
+            native::place(win, rect);
+        }
+        None => {
+            let _ = win.center();
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn calendar_show(win: WebviewWindow) -> Result<&'static str> {
+    authorize(&win)?;
+    let app = win.app_handle().clone();
+    if !app.state::<AiState>().has_key() {
+        return Err("invalid_key");
+    }
+    let store = windows(&app).current()?;
+    if let Some(calendar) = app.get_webview_window("calendar") {
+        store.require_unlocked()?;
+        let _ = calendar.unminimize();
+        let _ = calendar.show();
+        let _ = calendar.set_focus();
+        return Ok("ok");
+    }
+    windows(&app).reserve_calendar(&store)?;
+    // Async commands may create windows without blocking the event loop.
+    let built =
+        WebviewWindowBuilder::new(&app, "calendar", WebviewUrl::App("calendar.html".into()))
+            .title("안도미 · 바탕화면 달력")
+            .inner_size(1000., 680.)
+            .visible(false)
+            .always_on_top(false)
+            .resizable(true)
+            .on_navigation(calendar_local)
+            .disable_drag_drop_handler()
+            .build();
+    let Ok(calendar) = built else {
+        release(&app, "calendar");
+        log(&app, "calendar open failed");
+        return Err("storage_error");
+    };
+    // A lock, key deletion, idle or quit while building replaced or removed
+    // the store. The `Destroyed` event releases the reservation.
+    if windows(&app).check(&store).is_err() {
+        let _ = calendar.destroy();
+        return Err("locked");
+    }
+    place_calendar(&app, &calendar);
+    let _ = calendar.show();
+    let _ = calendar.set_focus();
+    log(&app, "calendar opened");
+    Ok("ok")
+}
+
+async fn calendar_run(win: WebviewWindow, request: Request) -> Result<View> {
+    authorize_calendar(&win)?;
+    let store = windows(win.app_handle()).current()?;
+    if !win.state::<AiState>().has_key() {
+        return Err("invalid_key");
+    }
+    let notify = matches!(request, Request::Add(..));
+    // Status and Add never pick a file.
+    let view = tauri::async_runtime::spawn_blocking(move || {
+        store.execute(request, |_| Err("storage_error"))
+    })
+    .await
+    .map_err(|_| "storage_error")??
+    .unlocked()?;
+    if notify {
+        changed(win.app_handle(), "trial");
+    }
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn calendar_status(win: WebviewWindow) -> Result<View> {
+    calendar_run(win, Request::Status).await
+}
+
+#[tauri::command]
+pub async fn calendar_add(win: WebviewWindow, title: String, start_at: String) -> Result<View> {
+    calendar_run(win, Request::Add(title, start_at)).await
+}
+
+/// Deletes the personal key, locks the store and closes both windows so no
+/// schedule stays visible in the bubble.
+#[tauri::command]
+pub async fn calendar_lock(win: WebviewWindow) -> Result<&'static str> {
+    authorize_calendar(&win)?;
+    let app = win.app_handle().clone();
+    lock_session(&app);
+    dismiss(&app, "trial");
+    Ok("ok")
 }

@@ -1,0 +1,76 @@
+* { box-sizing:border-box }
+[hidden] { display:none!important }
+:root { --mint:#9bf2d6; --ink:#103d49; --weekend:#744f40; --day:#206478; --line:#103c48; color:#f6fcff; background:#123e4a; font:14px/1.45 "Malgun Gothic",system-ui,sans-serif; font-variant-numeric:tabular-nums }
+body { margin:0; height:100vh; min-width:320px; min-height:350px; display:flex; flex-direction:column }
+header,footer,nav,button,.actions { display:flex; align-items:center; gap:8px }
+button,input { font:inherit; color:inherit; border:none; border-radius:8px; padding:0 12px; min-height:34px }
+button { cursor:pointer; background:#ffffff13; justify-content:center; font-weight:600; box-shadow:inset 0 0 0 1px #ffffff25 }
+button:hover:enabled { background:#ffffff24 }
+button:disabled { opacity:.5; cursor:default }
+:focus-visible { outline:3px solid #ffd57e; outline-offset:-3px }
+header { background:linear-gradient(110deg,#123e4a,#13586b); padding:11px 18px; gap:12px }
+header img { width:42px; height:42px; object-fit:contain }
+h1,h2,h3,p,ul { margin:0 }
+h1 { font-size:23px; letter-spacing:-.6px }
+#count { color:var(--mint); font-weight:bold; font-size:13px }
+nav { margin-left:auto; gap:5px }
+svg { height:18px; width:18px; stroke:currentColor; stroke-width:1.9; fill:none; stroke-linecap:round; stroke-linejoin:round }
+#prev,#next { padding:0; width:34px }
+#today { background:#efffff; color:var(--ink) }
+#today:hover { background:var(--mint) }
+main,#weeks { flex:1; min-height:0; display:flex; flex-direction:column; gap:1px; background:var(--line) }
+.week { display:grid; grid-template-columns:30px repeat(7,minmax(0,1fr)); gap:1px; flex:1; min-height:0 }
+.days { flex:none; font-size:13px; font-weight:600; line-height:32px; text-align:center; gap:0; background:#175366 }
+.days :is(:nth-child(2),:last-child) { color:#ffd9bd }
+.days span:first-child,.number { color:#b1d7db; font-size:11px; background:#154653 }
+.number { display:grid; place-items:center }
+.date,.outside { min-height:0; border-radius:0; background:var(--day); min-width:0; height:100% }
+.outside { background:#174c5a; padding:8px 10px; color:#81afb7; font-size:13px }
+.date { padding:6px 8px; gap:0; align-items:stretch; justify-content:flex-start; flex-direction:column; text-align:left; box-shadow:none; overflow:hidden; position:relative; background:linear-gradient(145deg,#ffffff09,transparent),var(--day) }
+.date.weekend { --day:var(--weekend) }
+.date:hover:enabled { background:linear-gradient(#ffffff15,#ffffff15),var(--day) }
+.date:is(:hover,:focus-visible)::after { content:"+"; position:absolute; right:9px; top:4px; font-size:18px; line-height:24px; color:white }
+.date.current { background:#0a766f; box-shadow:inset 0 0 0 2px var(--mint) }
+.date.selected { box-shadow:inset 0 0 0 2px #ffc983 }
+.stamp { display:flex; align-items:center; align-self:flex-start; padding:0 3px; height:23px; flex:none; margin-bottom:3px; gap:5px; line-height:23px; font-size:14px }
+.current .stamp { background:var(--mint); color:#073e38; border-radius:6px; padding:0 7px }
+.stamp small { font-size:11px }
+.entry,.more { font-size:12px; font-weight:500; display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; flex:none; line-height:20px; height:20px; padding-inline:3px }
+time,.more { color:#b5f4ec; font-weight:600 }
+.weekend time,.weekend .more { color:#ffdab5 }
+time { font-size:11px; margin-right:5px }
+footer { padding:7px 16px; min-height:34px; font-size:12px; color:#d5edf0 }
+#reload { min-height:26px }
+.zone { margin-left:auto; white-space:nowrap }
+dialog { color:var(--ink); background:#f8fcfb; width:min(388px,94vw); border:none; border-radius:20px; padding:22px; box-shadow:0 18px 55px #072a3899; max-height:94vh; overflow:auto }
+dialog::backdrop { background:#05273388 }
+dialog h2 { font-size:20px }
+dialog label { display:block; font-weight:600; font-size:13px; margin:14px 0 5px }
+dialog input { min-width:0; width:100%; background:white; border:1px solid #b5cbd0; height:40px }
+dialog :focus-visible { outline-color:#178475; outline-offset:-2px }
+#feedback { color:#a23032; font-size:13px; margin-top:8px }
+.actions { justify-content:flex-end; margin:16px 0 }
+#save { color:white; background:#0b766d; min-width:110px }
+#save:hover:enabled { background:#0a5852 }
+#cancel { background:#e4eeef }
+#cancel:hover:enabled { background:#d6e7eb }
+dialog h3 { padding-top:13px; border-top:1px solid #d4e3e3; font-size:13px }
+ul { padding:0; list-style:none; max-height:24vh; overflow:auto }
+li { display:flex; align-items:baseline; gap:6px; padding:8px 0; overflow-wrap:anywhere; white-space:pre-wrap }
+li time { color:#0a756b; font-size:13px; flex:none }
+@media(max-width:780px) {
+  .week { grid-template-columns:22px repeat(7,minmax(0,1fr)) }
+  .date,.outside { padding:4px 3px }
+  .entry time { display:none }
+  header { padding:8px; gap:7px }
+  #lock span { display:none }
+}
+@media(max-width:560px) {
+  header img,#count,.zone,.date:hover::after,.date:focus-visible::after,.stamp small { display:none }
+  header,nav { gap:4px }
+  h1 { font-size:16px }
+  .days { font-size:11px; line-height:28px }
+  .entry,.more { font-size:11px; padding:0 }
+  .current .stamp { padding-inline:4px }
+  header button { padding:0 8px }
+}

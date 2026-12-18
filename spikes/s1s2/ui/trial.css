@@ -77,6 +77,8 @@ footer { padding:10px 20px 13px; justify-content:space-between; color:#64657c; f
 label { display:block; margin:12px 0 5px; font-size:13px; font-weight:700 }
 input { width:100% }
 #start { flex:1 1 220px }
+#calendar { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; color:#105749; background:#def6ee; border-color:#abd7cc }
+#calendar-note { margin-bottom:16px }
 .primary { color:white; background:var(--purple); border-color:var(--purple) }
 .primary:hover:enabled { background:#33287b }
 .wide,.actions,.modes { margin-top:12px; width:100% }

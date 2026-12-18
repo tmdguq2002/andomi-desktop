@@ -213,10 +213,8 @@ fn poll_loop(app: AppHandle, spike: Arc<Spike>) {
         let idle = native::idle_for();
         if cursor.is_none() || idle >= Duration::from_secs(300) {
             if !suspended {
+                // Disposes the shared session and closes the bubble and the calendar.
                 trial::clear(&app);
-                if let Some(settings) = app.get_webview_window("trial") {
-                    let _ = settings.close();
-                }
                 suspended = true;
             }
         } else {
@@ -453,6 +451,10 @@ fn main() {
             trial::trial_add,
             trial::trial_export,
             trial::trial_import,
+            trial::calendar_show,
+            trial::calendar_status,
+            trial::calendar_add,
+            trial::calendar_lock,
             trial_ai::exaone_key_status,
             trial_ai::exaone_key_save,
             trial_ai::exaone_key_delete,

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
@@ -55,6 +55,94 @@ struct Item {
 pub struct View {
     state: &'static str,
     items: Vec<Item>,
+}
+
+impl View {
+    /// The calendar never shows the bubble's `empty`/`locked` setup states.
+    pub fn unlocked(self) -> Result<Self> {
+        if self.state == "unlocked" {
+            Ok(self)
+        } else {
+            Err(LOCKED)
+        }
+    }
+}
+
+/// Both windows share one store. A flag covers both the construction and the
+/// lifetime of its window and is cleared only by that window's `Destroyed`
+/// event or by a failed construction, so a dying window can never release a
+/// newer one. The store is a separate slot: revocation replaces or removes it
+/// while the flags stay, and callers detect this with `check` (pointer identity).
+#[derive(Default)]
+pub struct Windows {
+    store: Option<Arc<Store>>,
+    trial: bool,
+    calendar: bool,
+}
+
+impl Windows {
+    /// Reserves the bubble. Reopening it while the calendar keeps the session
+    /// reuses the existing store. Returns the store the new window belongs to.
+    pub fn open_trial(&mut self, path: PathBuf) -> Option<Arc<Store>> {
+        if self.trial {
+            return None;
+        }
+        let store = self
+            .store
+            .get_or_insert_with(|| Arc::new(Store::new(path)))
+            .clone();
+        self.trial = true;
+        Some(store)
+    }
+
+    pub fn current(&self) -> Result<Arc<Store>> {
+        self.store.clone().ok_or(LOCKED)
+    }
+
+    /// Fails once the session `store` belonged to was revoked or disposed.
+    pub fn check(&self, store: &Arc<Store>) -> Result<()> {
+        if self.store.as_ref().is_some_and(|s| Arc::ptr_eq(s, store)) {
+            Ok(())
+        } else {
+            Err(LOCKED)
+        }
+    }
+
+    pub fn reserve_calendar(&mut self, store: &Arc<Store>) -> Result<()> {
+        self.check(store)?;
+        if !self.trial {
+            return Err(LOCKED);
+        }
+        if self.calendar {
+            return Err("busy");
+        }
+        store.require_unlocked()?;
+        self.calendar = true;
+        Ok(())
+    }
+
+    pub fn release(&mut self, label: &str) {
+        match label {
+            "trial" => self.trial = false,
+            "calendar" => self.calendar = false,
+            _ => return,
+        }
+        if !self.trial && !self.calendar {
+            self.clear();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        if let Some(store) = self.store.take() {
+            store.close();
+        }
+    }
+
+    pub fn lock_session(&mut self) {
+        if let Some(store) = self.store.as_mut() {
+            *store = Arc::new(store.relock());
+        }
+    }
 }
 
 pub enum Request {
@@ -173,6 +261,16 @@ fn create_only(file: NamedTempFile, path: &Path) -> Result<()> {
 }
 
 impl Store {
+    pub fn require_unlocked(&self) -> Result<()> {
+        let session = self.session.try_lock().map_err(|_| "busy")?;
+        drop(self.guard()?);
+        if session.is_some() {
+            Ok(())
+        } else {
+            Err(LOCKED)
+        }
+    }
+
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
@@ -364,6 +462,159 @@ mod tests {
         )
         .is_err());
         assert!(decode(br#"{"schedules":[],"occurrences":[null],"notifications":[]}"#).is_err());
+    }
+
+    fn never(_: bool) -> Result<PathBuf> {
+        Err("cancelled")
+    }
+
+    fn state(store: &Store) -> Result<&'static str> {
+        store.execute(Status, never).map(|view| view.state)
+    }
+
+    #[test]
+    fn calendar_input_contract() {
+        assert!(valid(&"a".repeat(512), START));
+        assert!(!valid(&"a".repeat(513), START));
+        // Bytes, not characters: 170 Hangul syllables are 510 bytes, 171 are 513.
+        assert!(valid(&"가".repeat(170), START));
+        assert!(!valid(&"가".repeat(171), START));
+        for blank in ["", " ", "\t\n", "\u{3000}"] {
+            assert!(!valid(blank, START));
+        }
+        assert!(valid("<b>회의</b>", START));
+        for bad in [
+            "2026-12-18T14:30:01+09:00",
+            "2026-12-18T14:30+09:00",
+            "2026-12-18T05:30:00Z",
+            "2026-12-18 14:30:00+09:00",
+            "2026-13-01T14:30:00+09:00",
+            "2026-12-18T24:00:00+09:00",
+            "1969-12-31T23:59:00+09:00",
+        ] {
+            assert!(!valid("연습", bad), "{bad}");
+        }
+        assert!(valid("연습", "2028-02-29T00:00:00+09:00"));
+    }
+
+    #[test]
+    fn calendar_items_are_sorted_and_locked_views_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("v.vault"));
+        let view = store.execute(Status, never).unwrap();
+        assert_eq!(view.unlocked().err(), Some(LOCKED));
+        store
+            .execute(Create(secret("a"), secret("a")), never)
+            .unwrap();
+        let late = "2027-01-01T09:00:00+09:00";
+        store
+            .execute(Add("나중".into(), late.into()), never)
+            .unwrap();
+        let view = store
+            .execute(Add("먼저".into(), START.into()), never)
+            .unwrap()
+            .unlocked()
+            .unwrap();
+        let order: Vec<_> = view.items.iter().map(|i| i.start_at.as_str()).collect();
+        assert_eq!(order, [START, late]);
+        assert_eq!(view.items[0].title, "먼저");
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["state"], "unlocked");
+        assert_eq!(json["items"][0]["startAt"], START);
+        assert_eq!(json["items"][0].as_object().unwrap().len(), 3);
+        assert_eq!(
+            store.execute(Add(" ".into(), START.into()), never).err(),
+            Some(INPUT)
+        );
+        assert_eq!(store.execute(Status, never).unwrap().items.len(), 2);
+        store.execute(Lock, never).unwrap();
+        assert_eq!(
+            store.execute(Status, never).unwrap().unlocked().err(),
+            Some(LOCKED)
+        );
+    }
+
+    #[test]
+    fn closing_one_window_keeps_the_shared_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.vault");
+        let mut windows = Windows::default();
+        let store = windows.open_trial(path.clone()).unwrap();
+        assert!(windows.open_trial(path.clone()).is_none());
+        store
+            .execute(Create(secret("a"), secret("a")), never)
+            .unwrap();
+        windows.reserve_calendar(&store).unwrap();
+        assert_eq!(windows.reserve_calendar(&store).err(), Some("busy"));
+
+        // Closing the bubble keeps the calendar's session, and reopening the
+        // bubble reuses the store instead of replacing it.
+        windows.release("trial");
+        assert!(Arc::ptr_eq(&windows.current().unwrap(), &store));
+        assert_eq!(state(&store), Ok("unlocked"));
+        let again = windows.open_trial(path.clone()).unwrap();
+        assert!(Arc::ptr_eq(&again, &store));
+
+        // Closing the calendar keeps the bubble's session.
+        windows.release("calendar");
+        assert_eq!(state(&store), Ok("unlocked"));
+        windows.release("unknown");
+        assert_eq!(state(&store), Ok("unlocked"));
+
+        // Both closed: the session is disposed.
+        windows.release("trial");
+        assert_eq!(windows.current().err(), Some(LOCKED));
+        assert_eq!(windows.check(&store).err(), Some(LOCKED));
+        assert_eq!(state(&store), Err(LOCKED));
+        let fresh = windows.open_trial(path).unwrap();
+        assert!(!Arc::ptr_eq(&fresh, &store));
+        assert_eq!(state(&fresh), Ok("locked"));
+    }
+
+    #[test]
+    fn calendar_reservation_rejects_locked_and_stale_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.vault");
+        let mut windows = Windows::default();
+        let orphan = Arc::new(Store::new(path.clone()));
+        assert_eq!(windows.reserve_calendar(&orphan).err(), Some(LOCKED));
+        let store = windows.open_trial(path.clone()).unwrap();
+        assert_eq!(windows.reserve_calendar(&orphan).err(), Some(LOCKED));
+        // Not yet created or unlocked.
+        assert_eq!(windows.reserve_calendar(&store).err(), Some(LOCKED));
+        store
+            .execute(Create(secret("a"), secret("a")), never)
+            .unwrap();
+        windows.reserve_calendar(&store).unwrap();
+
+        // Locking while the calendar is being created revokes its store.
+        windows.lock_session();
+        assert_eq!(windows.check(&store).err(), Some(LOCKED));
+        assert_eq!(state(&store), Err(LOCKED));
+        let fresh = windows.current().unwrap();
+        assert_eq!(state(&fresh), Ok("locked"));
+        // The failed construction releases its reservation; the bubble stays.
+        windows.release("calendar");
+        assert!(Arc::ptr_eq(&windows.current().unwrap(), &fresh));
+        assert_eq!(windows.reserve_calendar(&store).err(), Some(LOCKED));
+        assert_eq!(windows.reserve_calendar(&fresh).err(), Some(LOCKED));
+        fresh.execute(Unlock(secret("a")), never).unwrap();
+        windows.reserve_calendar(&fresh).unwrap();
+
+        // Idle or quit disposes the session during creation; flags stay until
+        // the windows are really destroyed.
+        windows.clear();
+        assert_eq!(windows.check(&fresh).err(), Some(LOCKED));
+        assert_eq!(state(&fresh), Err(LOCKED));
+        assert!(windows.open_trial(path.clone()).is_none());
+        windows.release("calendar");
+        windows.release("trial");
+        let next = windows.open_trial(path).unwrap();
+        assert_eq!(state(&next), Ok("locked"));
+        next.execute(Unlock(secret("a")), never).unwrap();
+        // The calendar always opens from the bubble.
+        windows.release("trial");
+        assert_eq!(windows.reserve_calendar(&next).err(), Some(LOCKED));
     }
 
     #[test]

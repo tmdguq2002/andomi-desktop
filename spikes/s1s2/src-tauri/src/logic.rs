@@ -160,6 +160,17 @@ pub fn restore(
     }
 }
 
+/// Desktop calendar: 1000×680 logical px at the right of the work area,
+/// shrunk to keep a margin and stay clear of the taskbar on small screens.
+pub fn calendar(screen: &Screen) -> Rect {
+    let s = screen.scale;
+    let work = screen.work;
+    let margin = px(16.0, s).min(work.w / 8).min(work.h / 8).max(0);
+    let w = px(1000.0, s).min(work.w - 2 * margin).max(1);
+    let h = px(680.0, s).min(work.h - 2 * margin).max(1);
+    Rect::new(work.right() - margin - w, work.y + margin, w, h)
+}
+
 /// Poll frequently over the pet or while moving, and slow down at rest.
 pub fn poll_interval(engaged: bool, idle_for: Duration) -> Duration {
     Duration::from_millis(if engaged {
@@ -300,6 +311,32 @@ mod tests {
         let m = screens(1.75)[0];
         let p = restore(Some(Point { x: 1829, y: 951 }), SPRITE, &[m], &m);
         assert!(inside(m.bounds, collapsed(p, SPRITE, 1.75).window));
+    }
+
+    #[test]
+    fn calendar_sits_right_in_the_work_area_and_shrinks() {
+        for scale in SCALES {
+            for m in screens(scale) {
+                let r = calendar(&m);
+                assert!(inside(m.work, r), "{r:?} {scale}");
+                let margin = px(16.0, scale);
+                assert_eq!(r.w, px(1000.0, scale).min(m.work.w - 2 * margin));
+                assert_eq!(r.h, px(680.0, scale).min(m.work.h - 2 * margin));
+                assert_eq!(m.work.right() - r.right(), margin);
+                assert_eq!(r.y - m.work.y, margin);
+            }
+        }
+        assert_eq!(calendar(&screens(1.0)[0]).w, 1000);
+        // 1366×768 at 150 %: 1000×680 logical does not fit above the taskbar.
+        let small = Screen {
+            bounds: Rect::new(0, 0, 1366, 768),
+            work: Rect::new(0, 0, 1366, 728),
+            scale: 1.5,
+        };
+        let r = calendar(&small);
+        assert!(inside(small.work, r));
+        assert!(r.w < px(1000.0, 1.5) && r.h < px(680.0, 1.5));
+        assert_eq!(small.work.right() - r.right(), px(16.0, 1.5));
     }
 
     #[test]

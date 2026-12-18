@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "calendar",
+  "description": "Desktop calendar: listen for calendar://changed only. No file, dialog, shell or network access.",
+  "windows": ["calendar"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

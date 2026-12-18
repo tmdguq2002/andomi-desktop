@@ -24,6 +24,7 @@ let keyStatus = "unknown";
 let page = "home";
 let importing = false;
 let busy = false;
+let calendarChanged = false;
 let confirmAction;
 let lastCompact;
 let placementVersion = 0;
@@ -146,12 +147,13 @@ function render() {
   $("send").disabled = busy || !$("message").value.trim() || [...$("message").value].length > 2000;
 }
 
-function applyStatus(data) {
+function applyStatus(data, preserveDraft = false) {
   if (!data || !["empty","locked","unlocked"].includes(data.state) || !Array.isArray(data.items)) {
     clearAgenda();
     throw "storage_error";
   }
-  clearAgenda();
+  if (preserveDraft && data.state === "unlocked") $("items").replaceChildren();
+  else clearAgenda();
   state = data.state;
   if (state !== "unlocked") return;
   const list = document.createDocumentFragment();
@@ -173,6 +175,10 @@ function applyStatus(data) {
 async function run(action, progress = "처리 중…") {
   if (busy) return;
   busy = true;
+  // Supersede an in-flight silent reload and redo it once this command ends.
+  if (refreshing) calendarChanged = true;
+  refreshing = false;
+  refreshVersion++;
   notice(progress);
   render();
   try {
@@ -184,6 +190,41 @@ async function run(action, progress = "처리 중…") {
   } finally {
     busy = false;
     render();
+    if (calendarChanged) refreshCalendarItems();
+  }
+}
+
+// A calendar save can race a password, backup or schedule operation.
+// Defer the reload until the current command finishes, keeping any draft.
+// The reload is silent: it neither replaces the last result message nor
+// disables inputs, and a user command started meanwhile supersedes it.
+let refreshTimer;
+let refreshVersion = 0;
+let refreshing = false;
+async function refreshCalendarItems() {
+  clearTimeout(refreshTimer);
+  calendarChanged = busy;
+  if (busy || state !== "unlocked" || !["agenda","transfer"].includes(page)) return;
+  const version = ++refreshVersion;
+  const current = () => version === refreshVersion && !busy && state === "unlocked"
+    && ["agenda","transfer"].includes(page);
+  refreshing = true;
+  try {
+    const data = await invoke("trial_status");
+    if (version === refreshVersion) refreshing = false;
+    if (!current()) return;
+    applyStatus(data, true);
+    render();
+  } catch (error) {
+    if (version === refreshVersion) refreshing = false;
+    if (!current()) return;
+    if (error === "busy") {
+      refreshTimer = setTimeout(refreshCalendarItems, 350);
+      return;
+    }
+    if (error === "locked") forget();
+    render();
+    notice(Object.hasOwn(errors, error) ? errors[error] : "일정을 다시 불러오지 못했습니다.", true);
   }
 }
 
@@ -270,6 +311,11 @@ $("lock").onclick = () => run(async () => {
   render();
   await invoke("trial_lock");
   return "일정을 잠그고 개인 키와 대화를 지웠습니다.";
+});
+
+$("calendar").onclick = () => run(async () => {
+  if (await invoke("calendar_show") !== "ok") throw "storage_error";
+  return "날짜를 누르면 달력에 바로 저장할 수 있어요.";
 });
 
 $("add").onclick = () => run(async () => {
@@ -359,6 +405,8 @@ $("send").onclick = () => {
 };
 window.addEventListener("pagehide", forget);
 Promise.allSettled([
+  window.__TAURI__.event.listen("calendar://changed", refreshCalendarItems,
+    {target: {kind: "WebviewWindow", label: "trial"}}),
   window.__TAURI__.event.listen("trial://bubble", e => orient(e.payload)),
   window.__TAURI__.event.listen("trial://home", () => go("home"))
 ]).then(load);
