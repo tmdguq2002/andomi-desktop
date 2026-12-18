@@ -1,0 +1,29 @@
+{
+  "schema": "andomi.docs-rules/1",
+  "name": "임시 기본값(공사 서식 확인 전)",
+  "body":  { "font": "휴먼명조", "size": 15, "lineSpacing": 160 },
+  "levels": [
+    { "id": "l1",   "symbol": "□", "font": "휴먼명조", "size": 15, "left": 0,  "hanging": 15, "prevSpacing": 6 },
+    { "id": "l2",   "symbol": "○", "font": "휴먼명조", "size": 15, "left": 10, "hanging": 15, "prevSpacing": 3 },
+    { "id": "l3",   "symbol": "−", "font": "휴먼명조", "size": 15, "left": 20, "hanging": 15, "prevSpacing": 0 },
+    { "id": "l4",   "symbol": "·", "font": "휴먼명조", "size": 15, "left": 30, "hanging": 12, "prevSpacing": 0 },
+    { "id": "note", "symbol": "*", "font": "중고딕",   "size": 13, "left": 20, "hanging": 10, "prevSpacing": 0 },
+    { "id": "ref",  "symbol": "※", "font": "중고딕",   "size": 13, "left": 0,  "hanging": 15, "prevSpacing": 3 }
+  ],
+  "headings": {
+    "title": { "font": "HY헤드라인M", "size": 22, "bold": true, "align": "center", "nextSpacing": 12 },
+    "scheme": ["1.", "가.", "1)", "가)"],
+    "styles": [
+      { "font": "HY헤드라인M", "size": 16, "bold": true,  "left": 0 },
+      { "font": "휴먼명조",    "size": 15, "bold": true,  "left": 0 },
+      { "font": "휴먼명조",    "size": 15, "bold": false, "left": 10 },
+      { "font": "휴먼명조",    "size": 15, "bold": false, "left": 20 }
+    ]
+  },
+  "table": { "font": "휴먼명조", "size": 12, "headerBold": true, "widthType": "page" },
+  "cover": {
+    "titleSize": 28, "titleFont": "HY헤드라인M", "subtitleSize": 16, "dateSize": 16,
+    "org": "안양도시공사", "orgSize": 18, "logo": { "use": true, "widthMm": 40 },
+    "topMarginMm": 80, "breakAfter": "page"
+  }
+}

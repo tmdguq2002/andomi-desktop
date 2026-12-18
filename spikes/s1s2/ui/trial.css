@@ -48,9 +48,15 @@ footer { padding:10px 20px 13px; justify-content:space-between; color:#64657c; f
 .compact #content { display:flex; flex-direction:column; padding:3px 6px }
 .compact footer { padding:6px 15px 10px }
 .compact #heading { font-size:19px }
-#home { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; flex:1 0 auto; min-height:150px }
+#home { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-rows:1fr 1fr auto; gap:6px; flex:1 0 auto; min-height:150px }
 #home button { border:1px solid transparent; border-radius:17px; background:var(--tint); color:var(--tone); padding:7px; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:3px; position:relative; font-size:14px; letter-spacing:-.4px }
-#home img { width:58px; height:clamp(38px,14vh,51px); object-fit:contain; pointer-events:none }
+#home img { width:44px; height:38px; object-fit:contain; pointer-events:none }
+#home button[aria-controls] { flex-direction:row; justify-content:flex-start; padding:4px 5px; font-size:13px }
+#home #docs { grid-column:1/-1; flex-direction:row; gap:6px; --tint:#f5eafd; --tone:#654088 }
+#home #docs::after { top:calc(50% - 4px) }
+#docs-local { width:100%; margin-bottom:12px; color:#654088; background:#f5eafd; border-color:transparent }
+#docs-local small { display:block; font-weight:400 }
+#docs-local:hover:enabled { border-color:currentColor }
 .compact #feedback { margin-bottom:5px }
 .compact #feedback:not(:empty)+#home button { padding-block:4px }
 .compact #feedback:not(:empty)+#home img { height:35px }

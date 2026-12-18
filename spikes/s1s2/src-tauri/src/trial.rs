@@ -17,7 +17,7 @@ pub struct Trial {
     compact: AtomicBool,
 }
 
-fn page(url: &tauri::Url, path: &str) -> bool {
+pub(crate) fn page(url: &tauri::Url, path: &str) -> bool {
     matches!(
         (url.scheme(), url.host_str()),
         ("http" | "https", Some("tauri.localhost")) | ("tauri", Some("localhost"))
@@ -80,6 +80,7 @@ fn dismiss(app: &AppHandle, label: &str) {
 
 pub fn clear(app: &AppHandle) {
     app.state::<AiState>().clear();
+    crate::docs_helper::clear(app);
     windows(app).clear();
     dismiss(app, "calendar");
     dismiss(app, "trial");
@@ -89,6 +90,7 @@ pub fn clear(app: &AppHandle) {
 // window a fresh, locked store. No old completion may republish its session.
 pub fn lock_session(app: &AppHandle) {
     app.state::<AiState>().clear();
+    crate::docs_helper::clear(app);
     windows(app).lock_session();
     dismiss(app, "calendar");
 }

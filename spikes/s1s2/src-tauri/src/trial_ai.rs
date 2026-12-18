@@ -91,7 +91,9 @@ pub async fn exaone_key_status(win: WebviewWindow, state: State<'_, AiState>) ->
 #[tauri::command]
 pub async fn exaone_key_save(win: WebviewWindow, state: State<'_, AiState>, key: String) -> Reply {
     authorize(&win)?;
-    state.save(key)
+    let result = state.save(key)?;
+    crate::docs_helper::key_changed(win.app_handle());
+    Ok(result)
 }
 
 #[tauri::command]
@@ -141,14 +143,42 @@ pub async fn exaone_open_guide(win: WebviewWindow) -> Reply {
     Err("connection")
 }
 
+#[derive(Clone, Copy)]
+struct Limits {
+    chars: usize,
+    tokens: u32,
+    bytes: usize,
+    seconds: u64,
+}
+const CHAT: Limits = Limits {
+    chars: 2000,
+    tokens: 2048,
+    bytes: MAX_REPLY,
+    seconds: 45,
+};
+const DOCUMENT: Limits = Limits {
+    chars: 6000,
+    tokens: 4096,
+    bytes: 128 * 1024,
+    seconds: 90,
+};
+
+#[cfg(test)]
 fn payload(message: &str) -> Value {
+    request_payload(message, CHAT)
+}
+fn request_payload(message: &str, limits: Limits) -> Value {
     json!({
-        "model":"k-exaone", "stream":false, "reasoning_effort":"low", "max_tokens":2048,
+        "model":"k-exaone", "stream":false, "reasoning_effort":"low", "max_tokens":limits.tokens,
         "messages":[{"role":"user","content":message}]
     })
 }
 
+#[cfg(test)]
 fn check(code: u16, body: impl Read) -> Chat {
+    check_reply(code, body, CHAT)
+}
+fn check_reply(code: u16, body: impl Read, limits: Limits) -> Chat {
     match code {
         200 => (),
         401 | 403 => return Err("authentication"),
@@ -156,10 +186,10 @@ fn check(code: u16, body: impl Read) -> Chat {
         _ => return Err("connection"),
     }
     let mut bytes = Vec::new();
-    body.take((MAX_REPLY + 1) as u64)
+    body.take((limits.bytes + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| "connection")?;
-    if bytes.len() > MAX_REPLY {
+    if bytes.len() > limits.bytes {
         return Err("invalid_response");
     }
     let data: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid_response")?;
@@ -183,9 +213,13 @@ fn check(code: u16, body: impl Read) -> Chat {
         .ok_or("invalid_response")
 }
 
+#[cfg(test)]
 fn validate(message: &str, key: &str) -> Result<(), &'static str> {
+    validate_input(message, key, CHAT)
+}
+fn validate_input(message: &str, key: &str, limits: Limits) -> Result<(), &'static str> {
     if message.trim().is_empty()
-        || message.chars().count() > 2000
+        || message.chars().count() > limits.chars
         || message.contains(key)
         || message.contains('\0')
     {
@@ -194,13 +228,19 @@ fn validate(message: &str, key: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn probe(ai: &AiState, generation: u64, message: &str) -> Chat {
+fn probe(
+    ai: &AiState,
+    generation: u64,
+    message: &str,
+    limits: Limits,
+    active: impl Fn() -> bool,
+) -> Chat {
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(45))
+        .timeout(Duration::from_secs(limits.seconds))
         .build()
         .map_err(|_| "connection")?;
     let request = {
@@ -209,14 +249,17 @@ fn probe(ai: &AiState, generation: u64, message: &str) -> Chat {
             return Err("cancelled");
         }
         let key = session.key.as_ref().ok_or("invalid_key")?;
-        validate(message, key)?;
+        validate_input(message, key, limits)?;
         client
             .post(ENDPOINT)
-            .json(&payload(message))
+            .json(&request_payload(message, limits))
             .bearer_auth(key.as_str())
     };
+    if !active() {
+        return Err("cancelled");
+    }
     let response = request.send().map_err(|_| "connection")?;
-    check(response.status().as_u16(), response)
+    check_reply(response.status().as_u16(), response, limits)
 }
 
 async fn send(
@@ -226,10 +269,43 @@ async fn send(
     message: String,
 ) -> Chat {
     authorize(&win)?;
+    transmit(
+        win.app_handle().clone(),
+        &state,
+        confirmed,
+        message,
+        CHAT,
+        || true,
+    )
+    .await
+}
+
+pub(crate) async fn document(
+    handle: tauri::AppHandle,
+    message: String,
+    active: impl Fn() -> bool + Send + 'static,
+) -> Chat {
+    let state = handle.state::<AiState>();
+    transmit(handle.clone(), &state, true, message, DOCUMENT, active).await
+}
+
+async fn transmit(
+    handle: tauri::AppHandle,
+    state: &AiState,
+    confirmed: bool,
+    message: String,
+    limits: Limits,
+    active: impl Fn() -> bool + Send + 'static,
+) -> Chat {
     let generation = state.begin(confirmed)?;
-    let handle = win.app_handle().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        probe(&handle.state::<AiState>(), generation, &message)
+        probe(
+            &handle.state::<AiState>(),
+            generation,
+            &message,
+            limits,
+            active,
+        )
     })
     .await
     .unwrap_or(Err("connection"));
@@ -260,6 +336,20 @@ pub async fn exaone_test(win: WebviewWindow, state: State<'_, AiState>, confirme
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_limits_are_separate() {
+        let message = "가".repeat(6000);
+        assert!(validate_input(&message, "key", DOCUMENT).is_ok());
+        assert_eq!(
+            validate_input(&(message.clone() + "가"), "key", DOCUMENT),
+            Err("invalid_input")
+        );
+        assert_eq!(validate_input(&message, "key", CHAT), Err("invalid_input"));
+        assert_eq!(request_payload(&message, DOCUMENT)["max_tokens"], 4096);
+        assert_eq!(DOCUMENT.seconds, 90);
+        assert_eq!(DOCUMENT.bytes, 131072);
+    }
 
     #[test]
     fn only_the_confirmed_question_is_sent() {

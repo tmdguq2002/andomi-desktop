@@ -5,7 +5,10 @@
 //! input. The pet and the menu are separate windows, so opening the menu never
 //! changes the pet's physical position.
 
+mod docs_helper;
 mod hitmask;
+#[cfg(windows)]
+mod hwp_com;
 mod logger;
 mod logic;
 mod trial;
@@ -438,10 +441,27 @@ fn main() {
     let sprite = (size.width, size.height);
 
     tauri::Builder::default()
+        .manage(docs_helper::Panel::default())
         .manage(trial::Trial::default())
         .manage(trial_ai::AiState::default())
         .on_window_event(trial::cleanup)
         .invoke_handler(tauri::generate_handler![
+            docs_helper::docs_show,
+            docs_helper::docs_status,
+            docs_helper::docs_reconnect,
+            docs_helper::docs_layout,
+            docs_helper::docs_rules,
+            docs_helper::docs_bullet,
+            docs_helper::docs_cover,
+            docs_helper::docs_md_check,
+            docs_helper::docs_md_import,
+            docs_helper::docs_md_apply,
+            docs_helper::docs_md_revert,
+            docs_helper::docs_templates,
+            docs_helper::docs_ai_preview,
+            docs_helper::docs_ai_send,
+            docs_helper::docs_ai_cancel,
+            docs_helper::docs_close,
             trial::trial_bubble,
             trial::trial_close,
             trial::trial_status,

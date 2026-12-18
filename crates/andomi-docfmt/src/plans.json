@@ -1,0 +1,503 @@
+[
+  [
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "제목",
+            "bold": false
+          }
+        ],
+        "para": {
+          "align": "center",
+          "left": 0,
+          "indent": 0,
+          "before": 0,
+          "after": 1200,
+          "spacing": 160
+        },
+        "char": {
+          "font": "HY헤드라인M",
+          "height": 2200,
+          "bold": true
+        },
+        "role": "Title"
+      }
+    }
+  ],
+  [
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "1. ",
+            "bold": false
+          },
+          {
+            "text": "배경",
+            "bold": false
+          }
+        ],
+        "para": {
+          "align": "justify",
+          "left": 0,
+          "indent": 0,
+          "before": 0,
+          "after": 0,
+          "spacing": 160
+        },
+        "char": {
+          "font": "HY헤드라인M",
+          "height": 1600,
+          "bold": true
+        },
+        "role": {
+          "Heading": 1
+        }
+      }
+    },
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "가. ",
+            "bold": false
+          },
+          {
+            "text": "가",
+            "bold": false
+          }
+        ],
+        "para": {
+          "align": "justify",
+          "left": 0,
+          "indent": 0,
+          "before": 0,
+          "after": 0,
+          "spacing": 160
+        },
+        "char": {
+          "font": "휴먼명조",
+          "height": 1500,
+          "bold": true
+        },
+        "role": {
+          "Heading": 2
+        }
+      }
+    },
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "1) ",
+            "bold": false
+          },
+          {
+            "text": "대상",
+            "bold": false
+          }
+        ],
+        "para": {
+          "align": "justify",
+          "left": 1000,
+          "indent": 0,
+          "before": 0,
+          "after": 0,
+          "spacing": 160
+        },
+        "char": {
+          "font": "휴먼명조",
+          "height": 1500,
+          "bold": false
+        },
+        "role": {
+          "Heading": 3
+        }
+      }
+    },
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "가) ",
+            "bold": false
+          },
+          {
+            "text": "항목",
+            "bold": false
+          }
+        ],
+        "para": {
+          "align": "justify",
+          "left": 2000,
+          "indent": 0,
+          "before": 0,
+          "after": 0,
+          "spacing": 160
+        },
+        "char": {
+          "font": "휴먼명조",
+          "height": 1500,
+          "bold": false
+        },
+        "role": {
+          "Heading": 4
+        }
+      }
+    },
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "2. ",
+            "bold": false
+          },
+          {
+            "text": "내용",
+            "bold": false
+          }
+        ],
+        "para": {
+          "align": "justify",
+          "left": 0,
+          "indent": 0,
+          "before": 0,
+          "after": 0,
+          "spacing": 160
+        },
+        "char": {
+          "font": "HY헤드라인M",
+          "height": 1600,
+          "bold": true
+        },
+        "role": {
+          "Heading": 1
+        }
+      }
+    },
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "가. ",
+            "bold": false
+          },
+          {
+            "text": "나",
+            "bold": false
+          }
+        ],
+        "para": {
+          "align": "justify",
+          "left": 0,
+          "indent": 0,
+          "before": 0,
+          "after": 0,
+          "spacing": 160
+        },
+        "char": {
+          "font": "휴먼명조",
+          "height": 1500,
+          "bold": true
+        },
+        "role": {
+          "Heading": 2
+        }
+      }
+    }
+  ],
+  [
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "□ ",
+            "bold": false
+          },
+          {
+            "text": "일",
+            "bold": false
+          }
+        ],
+        "para": {
+          "align": "justify",
+          "left": 1500,
+          "indent": -1500,
+          "before": 600,
+          "after": 0,
+          "spacing": 160
+        },
+        "char": {
+          "font": "휴먼명조",
+          "height": 1500,
+          "bold": false
+        },
+        "role": {
+          "Bullet": "l1"
+        }
+      }
+    }
+  ],
+  [
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "○ ",
+            "bold": false
+          },
+          {
+            "text": "이",
+            "bold": false
+          }
+        ],
+        "para": {
+          "align": "justify",
+          "left": 2500,
+          "indent": -1500,
+          "before": 300,
+          "after": 0,
+          "spacing": 160
+        },
+        "char": {
+          "font": "휴먼명조",
+          "height": 1500,
+          "bold": false
+        },
+        "role": {
+          "Bullet": "l2"
+        }
+      }
+    }
+  ],
+  [
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "− ",
+            "bold": false
+          },
+          {
+            "text": "삼",
+            "bold": false
+          }
+        ],
+        "para": {
+          "align": "justify",
+          "left": 3500,
+          "indent": -1500,
+          "before": 0,
+          "after": 0,
+          "spacing": 160
+        },
+        "char": {
+          "font": "휴먼명조",
+          "height": 1500,
+          "bold": false
+        },
+        "role": {
+          "Bullet": "l3"
+        }
+      }
+    }
+  ],
+  [
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "· ",
+            "bold": false
+          },
+          {
+            "text": "사",
+            "bold": false
+          }
+        ],
+        "para": {
+          "align": "justify",
+          "left": 4200,
+          "indent": -1200,
+          "before": 0,
+          "after": 0,
+          "spacing": 160
+        },
+        "char": {
+          "font": "휴먼명조",
+          "height": 1500,
+          "bold": false
+        },
+        "role": {
+          "Bullet": "l4"
+        }
+      }
+    }
+  ],
+  [
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "* ",
+            "bold": false
+          },
+          {
+            "text": "안내",
+            "bold": false
+          }
+        ],
+        "para": {
+          "align": "justify",
+          "left": 3000,
+          "indent": -1000,
+          "before": 0,
+          "after": 0,
+          "spacing": 160
+        },
+        "char": {
+          "font": "중고딕",
+          "height": 1300,
+          "bold": false
+        },
+        "role": {
+          "Bullet": "note"
+        }
+      }
+    }
+  ],
+  [
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "※ ",
+            "bold": false
+          },
+          {
+            "text": "참고",
+            "bold": false
+          }
+        ],
+        "para": {
+          "align": "justify",
+          "left": 1500,
+          "indent": -1500,
+          "before": 300,
+          "after": 0,
+          "spacing": 160
+        },
+        "char": {
+          "font": "중고딕",
+          "height": 1300,
+          "bold": false
+        },
+        "role": {
+          "Bullet": "ref"
+        }
+      }
+    }
+  ],
+  [
+    {
+      "Paragraph": {
+        "runs": [
+          {
+            "text": "본문 ",
+            "bold": false
+          },
+          {
+            "text": "강조",
+            "bold": true
+          }
+        ],
+        "para": {
+          "align": "justify",
+          "left": 0,
+          "indent": 0,
+          "before": 0,
+          "after": 0,
+          "spacing": 160
+        },
+        "char": {
+          "font": "휴먼명조",
+          "height": 1500,
+          "bold": false
+        },
+        "role": "Body"
+      }
+    }
+  ],
+  [
+    {
+      "Table": {
+        "align": [
+          "Center",
+          "Right"
+        ],
+        "rows": [
+          [
+            "A",
+            "B"
+          ],
+          [
+            "가|나",
+            "다"
+          ]
+        ],
+        "header": true,
+        "role": "Table",
+        "merges": [],
+        "fallback": []
+      }
+    }
+  ],
+  [
+    {
+      "Table": {
+        "align": [
+          "Center",
+          "Center"
+        ],
+        "rows": [
+          [
+            "사장",
+            ""
+          ],
+          [
+            "기획",
+            "인사"
+          ]
+        ],
+        "header": true,
+        "role": "OrgChart",
+        "merges": [
+          {
+            "row": 0,
+            "col": 0,
+            "span": 2
+          }
+        ],
+        "fallback": [
+          [
+            "수준",
+            "이름"
+          ],
+          [
+            "1",
+            "사장"
+          ],
+          [
+            "2",
+            "기획"
+          ],
+          [
+            "2",
+            "인사"
+          ]
+        ]
+      }
+    }
+  ]
+]

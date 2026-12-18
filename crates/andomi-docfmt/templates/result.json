@@ -1,0 +1,14 @@
+{
+  "schema": "andomi.docs-template/1",
+  "id": "result",
+  "title": "결과보고",
+  "fields": [
+    { "id": "subject",  "label": "사업명",       "kind": "line", "required": true,  "max": 100 },
+    { "id": "overview", "label": "추진 개요",    "kind": "text", "required": true,  "max": 1000 },
+    { "id": "results",  "label": "추진 결과",    "kind": "text", "required": true,  "max": 2000 },
+    { "id": "issues",   "label": "문제점·개선", "kind": "text", "required": false, "max": 1000 },
+    { "id": "next",     "label": "향후 계획",    "kind": "text", "required": false, "max": 500 }
+  ],
+  "prompt": "다음 내용으로 공공기관 '결과보고' 보고서 초안을 작성하세요.\n\n사업명: {{subject}}\n추진 개요: {{overview}}\n추진 결과: {{results}}\n문제점 및 개선 사항: {{issues|없음}}\n향후 계획: {{next|없음}}\n\n목차: 추진 개요, 추진 결과, 성과 및 문제점, 향후 계획\n\n{{>format}}",
+  "sections": ["추진 개요", "추진 결과", "성과 및 문제점", "향후 계획"]
+}

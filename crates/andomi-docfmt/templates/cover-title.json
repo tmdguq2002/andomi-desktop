@@ -1,0 +1,10 @@
+{
+  "schema": "andomi.docs-template/1",
+  "id": "cover-title",
+  "title": "표지 제목 다듬기",
+  "fields": [
+    { "id": "title", "label": "제목", "kind": "line", "required": true, "max": 100 }
+  ],
+  "prompt": "다음 공공기관 보고서 표지 제목을 공문서 표현으로 다듬어 주세요.\n\n제목: {{title}}\n\n제목 후보 3개와 부제 후보 1개를 아래 형식으로만 답하세요. 다른 말은 쓰지 마세요.\n제목1: \n제목2: \n제목3: \n부제: ",
+  "sections": []
+}

@@ -1,0 +1,14 @@
+{
+  "schema": "andomi.docs-template/1",
+  "id": "plan",
+  "title": "추진계획",
+  "fields": [
+    { "id": "subject",    "label": "사업명",    "kind": "line", "required": true,  "max": 100 },
+    { "id": "background", "label": "추진 배경", "kind": "text", "required": true,  "max": 1000 },
+    { "id": "content",    "label": "주요 내용", "kind": "text", "required": true,  "max": 2000 },
+    { "id": "schedule",   "label": "추진 일정", "kind": "text", "required": false, "max": 500 },
+    { "id": "budget",     "label": "소요 예산", "kind": "line", "required": false, "max": 200 }
+  ],
+  "prompt": "다음 내용으로 공공기관 '추진계획' 보고서 초안을 작성하세요.\n\n사업명: {{subject}}\n추진 배경: {{background}}\n주요 내용: {{content}}\n추진 일정: {{schedule|없음}}\n소요 예산: {{budget|없음}}\n\n목차: 추진 배경, 추진 개요, 세부 추진 내용, 추진 일정, 소요 예산, 기대 효과, 행정 사항\n\n{{>format}}",
+  "sections": ["추진 배경", "추진 개요", "세부 추진 내용", "추진 일정", "소요 예산", "기대 효과", "행정 사항"]
+}

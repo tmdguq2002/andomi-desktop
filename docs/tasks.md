@@ -130,3 +130,17 @@
 | BE-61 | BE | `AgentHost` + `LlmProvider` 구현체 1개(K-EXAONE 2.5 API), 프록시 설정, 네트워크는 코어로만 제한 | BE-60, QA-59 | 워커 네트워크 미사용 유지(감사), 개인정보처리방침과 보안성 검토 갱신 |
 | FE-60 | FE | `chat` 창, pet 클릭 동작 "대화창 열기", 도구 실행 진행/결과를 기존 stage 연출과 연결 | BE-61 | 대화에서 "이 PDF 3쪽까지 잘라 줘" → split 실행 |
 | QA-60 | QA | 에이전트 안전 테스트: 첨부 외 경로 접근 차단, 확인 없이 쓰기 금지, 오프라인 시 안내 | FE-60 | 체크리스트 추가 |
+
+## 공문서 도우미 (1차)
+
+[OFC-00 설계](docs-helper.md)에 따라 열려 있는 한글 문서를 COM 자동화로 고친다. 범위는 팔레트, 글머리, 표지, 마크다운↔공문서(되돌리기), AI 양식이다. 명패·참석명단, 차트, 지도, 공사 서식 패키지는 2차다. 문서 내용은 매번 확인을 받은 뒤에만 EXAONE에 보낸다. OFC-01, OFC-02, OFC-04는 설계의 계약(§2.6 트레이트, §8 IPC)을 기준으로 동시에 시작한다. 한글이 필요한 확인은 사용자 PC 실기로만 한다.
+
+| ID | 담당 | 작업 | 선행 | 완료 기준 |
+|---|---|---|---|---|
+| OFC-00 | Architect | 설계: 자동화 방식, 도킹, 서식 규칙, 마크다운 방언과 되돌리기, AI 전송 확인, IPC, 테스트 | 사용자 결정 1~3 | `docs/docs-helper.md` |
+| OFC-01 | BE | 순수 crate `andomi-docfmt`: 규칙 JSON(기본값·검증), 마크다운 파서, `DocOp` 조판, 글머리·표지·변환 로직, 역변환과 변환 기록, AI 양식 렌더링·미리보기, 도킹 좌표 `dock::place`, `HwpDriver` 트레이트와 `MockHwp` | OFC-00 | `default-members`에 포함되어 Linux CI 녹색. 설계 §9.1 항목 전부 테스트, 정규형 왕복 속성 테스트 통과, Windows·Tauri 의존 없음, 새 의존성 라이선스 허용 목록 통과 |
+| OFC-02 | BE | `hwp_com.rs`(`cfg(windows)`): `windows` crate IDispatch 늦은 바인딩, `hwp-sta` 스레드, 설치 확인, ROT·HWND 연결, `IsWindowEnabled` 사전 검사, 시간 제한, 오류 매핑, `HwpDriver` 구현, `read_range` 방식 선택 | OFC-00(트레이트는 OFC-01과 공유. 먼저 트레이트만 합의해 병합) | Windows CI에서 `Scripting.Dictionary` 늦은 바인딩 테스트와 한글 없음 경로 녹색. **사용자 실기 스모크**(연결, 텍스트 한 줄 넣기, 문단 여백 단위·부호 확인)에서 설계의 미확인 항목(ROT 이름, 여백 단위, 블록 유지, 승인 창 여부) 결과를 설계 문서에 기록 |
+| OFC-03 | BE | `docs_helper.rs`: `docpanel` 창 수명·단일 인스턴스·권한 검사(`/docpanel.html`), 도킹 추적(WinEvent 훅, 폴링 대체, 전경 기반 항상 위), IPC·이벤트 전체(§8), `trial_ai.rs` 전송 함수 매개변수화(문서용 한도), 미리보기 보관·1회 사용, 지우기 연동(`clear`/`lock_session`), `capabilities/docpanel.json` | OFC-01, OFC-02(모의 드라이버로 먼저 시작 가능) | 명령별 단위 테스트(라벨·URL 거부, 미리보기 재사용·만료 `preview_expired`, 미확인 전송 0회, 로그에 내용 없음), 기존 `exaone_chat` 한도와 테스트 불변, Windows CI 녹색 |
+| OFC-04 | FE | `docpanel.html/css/js`: 팔레트(compact)와 작업 시트(expanded), 한글 없음·연결 끊김·바쁨 상태, 표지 입력, 마크다운 편집·검사 결과·적용·되돌리기, AI 양식 입력, 전송 확인 대화상자(취소 기본 포커스, Esc, 텍스트로만 표시), `docs://*` 이벤트 처리, 브라우저용 `__TAURI__` 스텁 | OFC-00(계약), 통합은 OFC-03 | 스텁으로 모든 상태 화면과 오류 코드 문구 시연, 키보드만으로 조작 가능, HTML 형태 응답이 실행되지 않음, 지우기 이벤트에서 입력·미리보기·응답 비움 |
+| OFC-05 | FE | 말풍선 메뉴에 **공문서 도우미** 항목 추가(`trial` → `docs_show`) | 진행 중인 달력 변경의 QA·병합(같은 `trial.*` 파일), OFC-03 | 메뉴에서 열기, 두 번 눌러도 창 하나, 말풍선을 닫아도 팔레트 유지, 기존 메뉴·달력 동작 회귀 없음 |
+| OFC-QA | QA | 테스트 계획과 결과: Linux·Windows CI 항목 검토, 가상 연습 문서(HWP) 2종, `test-checklist.md`에 설계 §9.3 실기 점검표 추가, 사용자 실기 지원과 결과 분류(`docs/reports/qa-ofc.md`) | OFC-03, OFC-04, OFC-05. 사용자: 공사 서식 견본 HWP와 로고(없으면 임시 기본값으로 진행) | 점검표 10개 항목 결과표, CI 통과와 실기 확인을 구분, 차단 이슈 0, 미확인 항목 해소 여부 기록, 서식 견본을 받으면 규칙 JSON 값 확정 |

@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = id => document.getElementById(id);
-const tabs = [...document.querySelectorAll("nav button")];
+const tabs = [...document.querySelectorAll("nav button[aria-controls]")];
 const dialog = document.querySelector("dialog");
 const bytes = value => new TextEncoder().encode(value).length;
 const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
@@ -114,6 +114,7 @@ function render() {
     ? {home:"무엇을 도와드릴까요?",chat:"AI 대화",agenda:"내 일정",transfer:"백업 및 복원",ai:"설정"}[page]
     : "안녕하세요, 안도미예요!";
   $("home").hidden = !registered || page !== "home";
+  $("docs-local").hidden = registered;
   $("menu").hidden = !registered || page === "home";
   $("lock").hidden = !registered;
   $("chat").hidden = !registered || page !== "chat";
@@ -140,7 +141,7 @@ function render() {
   $("badge").textContent = {none:"미등록", session:"키 등록됨", unknown:"확인 필요"}[keyStatus];
   $("key-note").textContent = registered
     ? "키를 교체하거나 삭제할 수 있어요. 삭제하면 일정도 잠깁니다."
-    : "메뉴를 열려면 개인 키를 등록하세요. 키는 앱을 다시 실행할 때마다 입력해야 합니다. 등록할 때는 형식만 검사합니다.";
+    : "AI 대화와 내 일정을 쓰려면 개인 키를 등록하세요. 키는 앱을 다시 실행할 때마다 입력해야 합니다. 등록할 때는 형식만 검사합니다.";
   $("save").textContent = registered ? "키 교체" : "등록하고 시작하기";
   $("test").hidden = $("delete").hidden = !registered;
   for (const el of document.querySelectorAll("#menu, #lock, #content :is(button,input,textarea)")) el.disabled = busy;
@@ -298,6 +299,10 @@ function go(next) {
   if (page === "transfer" || page === "agenda") load();
 }
 for (const tab of tabs) tab.onclick = () => go(tab.getAttribute("aria-controls"));
+$("docs-local").onclick = $("docs").onclick = () => run(async () => {
+  if (await invoke("docs_show") !== "ok") throw "hwp_failed";
+}, "공문서 도우미를 열고 있어요…");
+errors.hwp_failed = "공문서 도우미를 열 수 없어요. 잠시 후 다시 시도하세요.";
 $("menu").onclick = () => go("home");
 $("retry").onclick = load;
 

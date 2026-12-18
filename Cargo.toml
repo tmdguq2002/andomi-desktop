@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/andomi-api",
+    "crates/andomi-docfmt",
     "crates/andomi-drop",
     "crates/andomi-processors",
     "crates/andomi-worker",
@@ -13,6 +14,7 @@ members = [
 # the pure crates; CI installs the system packages and runs `--workspace`.
 default-members = [
     "crates/andomi-api",
+    "crates/andomi-docfmt",
     "crates/andomi-drop",
     "crates/andomi-processors",
     "crates/andomi-worker",
