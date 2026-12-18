@@ -1,7 +1,11 @@
 //! Personal key kept in the Windows Credential Manager. Each confirmed request
 //! carries one message.
+use crate::assist::{self, Draft};
+use crate::prefs::Settings;
 use crate::trial::authorize;
+use serde::Serialize;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{io::Read, sync::Mutex, time::Duration};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use zeroize::Zeroizing;
@@ -205,6 +209,8 @@ fn valid(key: &str) -> bool {
 pub struct AiState {
     store: Box<dyn KeyStore>,
     session: Mutex<Session>,
+    /// A key check is on the network; a second save waits for it.
+    verifying: AtomicBool,
 }
 
 impl Default for AiState {
@@ -222,6 +228,7 @@ impl AiState {
         Self {
             store,
             session: Mutex::new(Session::default()),
+            verifying: AtomicBool::new(false),
         }
     }
 
@@ -259,6 +266,27 @@ impl AiState {
         let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
         session.key = None;
         session.generation = session.generation.wrapping_add(1);
+    }
+
+    /// Checks the format, asks EXAONE whether it accepts the key and stores
+    /// it only then. `verify` never sees the stored key or the session lock.
+    fn save_checked(
+        &self,
+        input: String,
+        verify: impl FnOnce(&str) -> Result<(), &'static str>,
+    ) -> Result<&'static str, Fault> {
+        let input = Zeroizing::new(input);
+        let key = input.trim();
+        if !valid(key) {
+            return Err("invalid_key".into());
+        }
+        if self.verifying.swap(true, Ordering::SeqCst) {
+            return Err("busy".into());
+        }
+        let checked = verify(key);
+        self.verifying.store(false, Ordering::SeqCst);
+        checked?;
+        self.save(key.to_owned())
     }
 
     fn save(&self, input: String) -> Result<&'static str, Fault> {
@@ -325,10 +353,45 @@ pub async fn exaone_key_status(win: WebviewWindow, state: State<'_, AiState>) ->
     state.status().map_err(|f| f.report(win.app_handle()))
 }
 
+/// Key check before saving: 200 accepts, 401/403 reject, anything else
+/// (other statuses, timeouts, no network) cannot decide.
+fn verdict(code: u16) -> Result<(), &'static str> {
+    match code {
+        200 => Ok(()),
+        401 | 403 => Err("invalid_key"),
+        _ => Err("unverified"),
+    }
+}
+
+/// One minimal request with the candidate key over the same fixed HTTPS
+/// route as every other request: no redirects, no retries, time limits.
+/// The body is not read; the status alone decides.
+fn verify_online(key: &str) -> Result<(), &'static str> {
+    let response = client(VERIFY)
+        .map_err(|_| "unverified")?
+        .post(ENDPOINT)
+        .json(&request_payload(PROMPT, VERIFY))
+        .bearer_auth(key)
+        .send()
+        .map_err(|_| "unverified")?;
+    verdict(response.status().as_u16())
+}
+
 #[tauri::command]
-pub async fn exaone_key_save(win: WebviewWindow, state: State<'_, AiState>, key: String) -> Reply {
+pub async fn exaone_key_save(win: WebviewWindow, key: String) -> Reply {
     authorize(&win)?;
-    let result = state.save(key).map_err(|f| f.report(win.app_handle()))?;
+    let handle = win.app_handle().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<AiState>().save_checked(key, verify_online)
+    })
+    .await
+    .map_err(|_| "storage_error")?;
+    if let Err(Fault { code, event: None }) = &result {
+        if let Some(spike) = win.try_state::<std::sync::Arc<crate::Spike>>() {
+            spike.log.line("key", format!("not saved ({code})"));
+        }
+    }
+    let result = result.map_err(|f| f.report(win.app_handle()))?;
     crate::docs_helper::key_changed(win.app_handle());
     Ok(result)
 }
@@ -337,6 +400,7 @@ pub async fn exaone_key_save(win: WebviewWindow, state: State<'_, AiState>, key:
 pub async fn exaone_key_delete(win: WebviewWindow, state: State<'_, AiState>) -> Reply {
     authorize(&win)?;
     crate::trial::lock_session(win.app_handle());
+    crate::docs_helper::dismiss(win.app_handle());
     state.delete().map_err(|f| f.report(win.app_handle()))
 }
 
@@ -388,6 +452,20 @@ struct Limits {
 const CHAT: Limits = Limits {
     chars: 2000,
     tokens: 2048,
+    bytes: MAX_REPLY,
+    seconds: 45,
+};
+/// Key check: the reply is never read, so keep it tiny.
+const VERIFY: Limits = Limits {
+    chars: 2000,
+    tokens: 16,
+    bytes: MAX_REPLY,
+    seconds: 20,
+};
+/// Schedule extraction: the instructions plus a chat-sized message.
+const EXTRACT: Limits = Limits {
+    chars: 3200,
+    tokens: 1024,
     bytes: MAX_REPLY,
     seconds: 45,
 };
@@ -463,6 +541,16 @@ fn validate_input(message: &str, key: &str, limits: Limits) -> Result<(), &'stat
     Ok(())
 }
 
+fn client(limits: Limits) -> reqwest::Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(limits.seconds))
+        .build()
+}
+
 fn probe(
     ai: &AiState,
     generation: u64,
@@ -470,14 +558,7 @@ fn probe(
     limits: Limits,
     active: impl Fn() -> bool,
 ) -> Chat {
-    let client = reqwest::blocking::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(limits.seconds))
-        .build()
-        .map_err(|_| "connection")?;
+    let client = client(limits).map_err(|_| "connection")?;
     let request = {
         let session = ai.session.lock().map_err(|_| "storage_error")?;
         if generation != session.generation {
@@ -547,14 +628,78 @@ async fn transmit(
     state.finish(generation, result)
 }
 
+/// Chat answer, or a schedule proposal the user confirms in a card.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatReply {
+    Reply(String),
+    Schedule(Draft),
+}
+
+/// Errors after which a second (plain chat) request would fail the same way.
+fn final_error(code: &str) -> bool {
+    !matches!(code, "invalid_response" | "invalid_input")
+}
+
+/// AI chat needs the one-time consent instead of a confirmation per message.
+/// Messages that look like "18일 13시에 회의 등록해줘" first go through one
+/// extraction request; when that yields no valid schedule the message is sent
+/// again as a plain question.
 #[tauri::command]
 pub async fn exaone_chat(
     win: WebviewWindow,
     state: State<'_, AiState>,
+    settings: State<'_, Settings>,
     message: String,
-    confirmed: bool,
-) -> Chat {
-    send(win, state, confirmed, message).await
+) -> Result<ChatReply, &'static str> {
+    authorize(&win)?;
+    if !settings.get().ai_consent {
+        return Err("consent_required");
+    }
+    let handle = win.app_handle().clone();
+    let plain = !message.trim().is_empty() && message.chars().count() <= CHAT.chars;
+    let now = jiff::Timestamp::now().in_tz(assist::ZONE).ok();
+    if let Some(now) = now.filter(|_| plain && assist::wants_schedule(&message)) {
+        let prompt = assist::extraction_prompt(&message, &now);
+        match transmit(handle.clone(), &state, true, prompt, EXTRACT, || true).await {
+            Ok(text) => {
+                if let Some(draft) = assist::parse_draft(&text, now.date()) {
+                    return Ok(ChatReply::Schedule(draft));
+                }
+            }
+            Err(code) if final_error(code) => return Err(code),
+            Err(_) => (),
+        }
+    }
+    transmit(handle, &state, true, message, CHAT, || true)
+        .await
+        .map(ChatReply::Reply)
+}
+
+#[tauri::command]
+pub async fn ai_consent_status(
+    win: WebviewWindow,
+    settings: State<'_, Settings>,
+) -> Result<bool, &'static str> {
+    authorize(&win)?;
+    Ok(settings.get().ai_consent)
+}
+
+/// Stores the one-time AI chat consent. Only `agreed: true` (the checked box)
+/// is accepted; there is no IPC to withdraw it from the page.
+#[tauri::command]
+pub async fn ai_consent_save(
+    win: WebviewWindow,
+    settings: State<'_, Settings>,
+    agreed: bool,
+) -> Result<bool, &'static str> {
+    authorize(&win)?;
+    if !agreed {
+        return Err("cancelled");
+    }
+    settings
+        .update(|p| p.ai_consent = true)
+        .map(|p| p.ai_consent)
 }
 
 #[tauri::command]
@@ -675,6 +820,73 @@ mod tests {
             payload(PROMPT)["messages"],
             json!([{"role":"user","content":PROMPT}])
         );
+    }
+
+    #[test]
+    fn key_is_checked_before_it_is_stored() {
+        let store = MemoryStore::default();
+        let state = AiState::with_store(Box::new(store.clone()));
+        let mut seen = String::new();
+        let rejected = state.save_checked(" bad-key ".into(), |k| {
+            seen = k.to_owned();
+            Err("invalid_key")
+        });
+        assert_eq!(code(rejected), Err("invalid_key"));
+        assert_eq!(seen, "bad-key");
+        assert!(store.read().unwrap().is_none());
+        assert_eq!(
+            code(state.save_checked("mock-key".into(), |_| Err("unverified"))),
+            Err("unverified")
+        );
+        assert!(!state.has_key());
+        // Format errors never reach the network.
+        assert_eq!(
+            code(state.save_checked("PENDING_USER_INPUT".into(), |_| panic!("sent"))),
+            Err("invalid_key")
+        );
+        assert_eq!(
+            code(state.save_checked("good-key".into(), |_| Ok(()))),
+            Ok("saved")
+        );
+        assert!(state.has_key());
+        // A rejected replacement keeps the previous key.
+        assert_eq!(
+            code(state.save_checked("other-key".into(), |_| Err("invalid_key"))),
+            Err("invalid_key")
+        );
+        assert_eq!(
+            store.read().unwrap().as_deref().map(String::as_str),
+            Some("good-key")
+        );
+        for (status, out) in [
+            (200, Ok(())),
+            (401, Err("invalid_key")),
+            (403, Err("invalid_key")),
+            (429, Err("unverified")),
+            (302, Err("unverified")),
+            (500, Err("unverified")),
+        ] {
+            assert_eq!(verdict(status), out);
+        }
+        assert_eq!(request_payload(PROMPT, VERIFY)["max_tokens"], 16);
+    }
+
+    #[test]
+    fn chat_reply_shapes() {
+        assert_eq!(
+            serde_json::to_value(ChatReply::Reply("답".into())).unwrap(),
+            json!({"reply":"답"})
+        );
+        let draft = assist::parse_draft(
+            r#"{"intent":"schedule","title":"회의","date":"2026-12-22","start":"13:00"}"#,
+            jiff::civil::date(2026, 12, 19),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(ChatReply::Schedule(draft)).unwrap(),
+            json!({"schedule":{"title":"회의","date":"2026-12-22","start":"13:00","end":null,"allDay":false}})
+        );
+        assert!(!final_error("invalid_response") && final_error("connection"));
     }
 
     #[test]

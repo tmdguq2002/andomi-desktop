@@ -42,21 +42,21 @@ time { font-size:11px; margin-right:5px }
 footer { padding:7px 16px; min-height:34px; font-size:12px; color:#d5edf0 }
 #reload { min-height:26px }
 .zone { margin-left:auto; white-space:nowrap }
-dialog { color:var(--ink); background:#f8fcfb; width:min(388px,94vw); border:none; border-radius:20px; padding:22px; box-shadow:0 18px 55px #072a3899; max-height:94vh; overflow:auto }
+dialog { color:var(--ink); background:#f8fcfb; width:min(388px,94vw); border:none; border-radius:20px; padding:18px 22px; box-shadow:0 18px 55px #072a3899; max-height:94vh; overflow:auto }
 dialog::backdrop { background:#05273388 }
 dialog h2 { font-size:20px }
 dialog label { display:block; font-weight:600; font-size:13px; margin:14px 0 5px }
 dialog input { min-width:0; width:100%; background:white; border:1px solid #b5cbd0; height:40px }
 dialog :focus-visible { outline-color:#178475; outline-offset:-2px }
 #feedback { color:#a23032; font-size:13px; margin-top:8px }
-.actions { justify-content:flex-end; margin:16px 0 }
+.actions { justify-content:flex-end; margin:12px 0 }
 #save { color:white; background:#0b766d; min-width:110px }
 #save:hover:enabled { background:#0a5852 }
 #cancel { background:#e4eeef }
 #cancel:hover:enabled { background:#d6e7eb }
 dialog h3 { padding-top:13px; border-top:1px solid #d4e3e3; font-size:13px }
-ul { padding:0; list-style:none; max-height:24vh; overflow:auto }
-li { display:flex; align-items:baseline; gap:6px; padding:8px 0; overflow-wrap:anywhere; white-space:pre-wrap }
+ul { padding:0; list-style:none }
+li { display:flex; align-items:baseline; gap:6px; padding:4px 0; overflow-wrap:anywhere; white-space:pre-wrap }
 li time { color:#0a756b; font-size:13px; flex:none }
 @media(max-width:780px) {
   .week { grid-template-columns:22px repeat(7,minmax(0,1fr)) }

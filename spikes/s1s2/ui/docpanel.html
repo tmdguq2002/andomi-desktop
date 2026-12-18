@@ -23,7 +23,7 @@
   <button id="p-reconnect" class="icon" title="한글에 다시 연결" aria-label="한글에 다시 연결" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
 </aside>
 
-<!-- 작업 시트(expanded, 380 × 620) -->
+<!-- 작업 시트(expanded, 400 × 660) -->
 <main id="sheet" aria-labelledby="sheet-title">
   <header data-doc-drag>
     <h1 id="sheet-title">공문서 도우미</h1>
@@ -98,8 +98,8 @@
 
     <section id="ai" role="tabpanel" aria-labelledby="tab-ai" hidden>
       <p id="ai-key-note" class="note warn" hidden>AI 양식을 쓰려면 말풍선 &gt; 설정에서 개인 키를 등록해 주세요.</p>
-      <label for="ai-template">양식</label>
-      <select id="ai-template"></select>
+      <div class="tpl"><label for="ai-template">양식</label>
+      <select id="ai-template"></select></div>
       <form id="ai-form" autocomplete="off" novalidate>
         <div id="ai-fields"></div>
         <label class="check"><input type="checkbox" id="ai-selection"> 한글에서 선택한 내용 포함</label>

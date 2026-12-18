@@ -2,6 +2,8 @@
 
 대상은 배포용 통합 시험판 `spikes/s1s2`(`productName` 변경 전 `AndomiSpikeS1S2`, 변경 후 `안도미`, CI 산출물 `Andomi-Windows-x64-Setup`)다. `apps/desktop`은 이전 버전이므로 바꾸지 않는다. 설계 근거는 [architecture.md §8.4.1](architecture.md#841-통합-시험판-nsis-표시-이름-ux-change-01)과 [§10.2](architecture.md#102-개인-exaone-키-관리-key-01), IPC 표는 [integration-trial.md](integration-trial.md)에 있다. 확인하지 못한 사항은 **미확인**으로 표시한다.
 
+> **변경 기록(2026-12-19, 사용자 요청)**: 아래 3번과 문구 표의 "등록할 때는 형식만 검사", 그리고 [architecture.md §10.2](architecture.md#102-개인-exaone-키-관리-key-01)의 "유효성 확인용 API 전송 금지"를 바꿨다. 이제 키를 처음 등록하거나 교체할 때 저장 전에 연결 시험과 같은 고정 HTTPS 경로(리디렉션·재시도 없음, 20초·응답 크기 제한)로 최소 요청 한 번을 보내 200이면 저장하고, 401·403은 `invalid_key`, 네트워크 실패·그 밖의 상태는 `unverified`로 저장하지 않는다. 키는 로그와 화면에 남기지 않는다. 키가 없으면 첫 화면은 키 등록만 가능하고 공문서 도우미 진입점도 숨기며 `docs_show`도 거부한다.
+
 ## 1. 결정 요약
 
 | # | 요청 | 결정 |

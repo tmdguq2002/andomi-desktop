@@ -441,12 +441,16 @@ function renderIssues(result, error) {
   if (error) { text($("md-summary"), message(error)); return; }
   if (!result) { text($("md-summary"), ""); return; }
   const issues = result.issues.slice().sort((a, b) => a.line - b.line);
-  for (const i of issues) {
+  // Errors first, at most three rows: the panel never scrolls.
+  const shown = issues.filter(i => i.severity === "error").concat(issues.filter(i => i.severity !== "error")).slice(0, 3)
+    .sort((a, b) => a.line - b.line);
+  for (const i of shown) {
     const li = make("li", i.severity === "error" ? "error" : "warning");
     li.append(make("span", "line", i.line + "줄"),
       make("span", "", (i.severity === "error" ? "오류: " : "경고: ") + (issueText[i.code] || "확인이 필요한 부분이 있어요 (" + i.code + ")")));
     ul.append(li);
   }
+  if (issues.length > shown.length) ul.append(make("li", "more", `외 ${issues.length - shown.length}개는 위 항목을 고친 뒤 다시 검사하면 보여요.`));
   const errs = issues.filter(i => i.severity === "error").length;
   const s = result.stats || {};
   const num = k => typeof s[k] === "number" ? s[k] : 0;
@@ -570,7 +574,7 @@ function renderFields() {
     input.id = id;
     input.dataset.field = f.id;
     input.spellcheck = false;
-    if (f.kind === "text") input.rows = 3;
+    if (f.kind === "text") input.rows = 2;
     if (Number.isInteger(f.max) && f.max > 0) input.maxLength = f.max;
     if (f.required) input.setAttribute("aria-required", "true");
     box.append(label, input);

@@ -58,6 +58,20 @@ pub struct View {
 }
 
 impl View {
+    /// Schedules for the reminder thread; `None` while locked or empty.
+    pub fn upcoming(&self) -> Option<Vec<crate::assist::Upcoming>> {
+        (self.state == "unlocked").then(|| {
+            self.items
+                .iter()
+                .map(|item| crate::assist::Upcoming {
+                    id: item.id.clone(),
+                    title: item.title.clone(),
+                    start_at: item.start_at.clone(),
+                })
+                .collect()
+        })
+    }
+
     /// The calendar never shows the bubble's `empty`/`locked` setup states.
     pub fn unlocked(self) -> Result<Self> {
         if self.state == "unlocked" {

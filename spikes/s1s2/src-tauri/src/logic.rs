@@ -83,7 +83,7 @@ pub struct Tail {
 pub fn bubble(pet: Rect, screen: Screen, compact: bool) -> (Rect, Tail) {
     let s = screen.scale;
     let work = screen.work;
-    let (width, height) = if compact { (360., 332.) } else { (460., 624.) };
+    let (width, height) = if compact { (360., 350.) } else { (460., 660.) };
     let mut w = px(width, s).min(work.w);
     let mut h = px(height, s).min(work.h);
     let cx = pet.x + pet.w / 2;
@@ -266,7 +266,7 @@ mod tests {
         let pet = Rect::new(-295, -456, 90, 129);
         let (panel, _) = bubble(pet, screen, false);
         assert!(inside(work, panel));
-        assert!(panel.w < 460 || panel.h < 624);
+        assert!(panel.w < 460 || panel.h < 660);
         assert!(
             panel.bottom() <= pet.y
                 || panel.y >= pet.bottom()

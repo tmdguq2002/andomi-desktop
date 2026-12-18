@@ -258,7 +258,7 @@ pub(super) fn position(win: &WebviewWindow, force: bool) -> Result<&'static str>
             dock.dragging = false;
         }
         let (w, h) = if p.expanded.load(SeqCst) {
-            (380., 620.)
+            (400., 660.)
         } else {
             (56., 440.)
         };

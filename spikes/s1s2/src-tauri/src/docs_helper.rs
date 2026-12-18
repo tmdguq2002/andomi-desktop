@@ -141,6 +141,10 @@ pub fn clear(app: &AppHandle) {
 pub async fn docs_show(win: WebviewWindow) -> Result<&'static str> {
     trial::authorize(&win)?;
     let app = win.app_handle().clone();
+    // No personal key, no panel: the bubble only offers key registration.
+    if !app.state::<AiState>().has_key() {
+        return Err("invalid_key");
+    }
     let p = panel(&app);
     if p.opening.swap(true, SeqCst) {
         return Ok("ok");
@@ -193,6 +197,12 @@ fn open(app: &AppHandle) -> Result<&'static str> {
     let _ = win.show();
     let _ = win.set_focus();
     Ok("ok")
+}
+/// Closes the panel after the key was deleted.
+pub fn dismiss(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(LABEL) {
+        let _ = win.destroy();
+    }
 }
 #[tauri::command]
 pub async fn docs_close(win: WebviewWindow) -> Result<&'static str> {

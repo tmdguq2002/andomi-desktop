@@ -1,6 +1,9 @@
+use crate::assist::{self, Upcoming};
+use crate::prefs::{Settings, REMIND_CHOICES};
 use crate::trial_ai::AiState;
-use crate::trial_store::{Request, Result, View, Windows};
+use crate::trial_store::{Request, Result, Store, View, Windows};
 use crate::{logic, native, to_screen};
+use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,6 +18,10 @@ const CHANGED: &str = "calendar://changed";
 pub struct Trial {
     windows: Mutex<Windows>,
     compact: AtomicBool,
+    /// Copy of the unlocked schedules for reminders. Emptied with the session.
+    upcoming: Mutex<Vec<Upcoming>>,
+    /// Reminders waiting for the bubble to pick them up.
+    notices: Mutex<Vec<Value>>,
 }
 
 pub(crate) fn page(url: &tauri::Url, path: &str) -> bool {
@@ -61,7 +68,31 @@ fn windows(app: &AppHandle) -> MutexGuard<'_, Windows> {
 }
 
 fn release(app: &AppHandle, label: &str) {
-    windows(app).release(label);
+    let mut windows = windows(app);
+    windows.release(label);
+    if windows.current().is_err() {
+        forget_schedules(app);
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn forget_schedules(app: &AppHandle) {
+    let trial = app.state::<Trial>();
+    lock(&trial.upcoming).clear();
+    lock(&trial.notices).clear();
+}
+
+/// Records the schedules only while `store` is still the live session. The
+/// windows guard is held while writing, and lock/clear forget again after
+/// replacing the store, so a late result can never bring back a wiped copy.
+fn remember(app: &AppHandle, store: &Arc<Store>, view: &View) {
+    let windows = windows(app);
+    if windows.check(store).is_ok() {
+        *lock(&app.state::<Trial>().upcoming) = view.upcoming().unwrap_or_default();
+    }
 }
 
 /// Body-less: the receiving window reads its own state with its own command.
@@ -79,9 +110,11 @@ fn dismiss(app: &AppHandle, label: &str) {
 }
 
 pub fn clear(app: &AppHandle) {
+    forget_schedules(app);
     app.state::<AiState>().clear();
     crate::docs_helper::clear(app);
     windows(app).clear();
+    forget_schedules(app);
     dismiss(app, "calendar");
     dismiss(app, "trial");
 }
@@ -89,9 +122,11 @@ pub fn clear(app: &AppHandle) {
 // Revocation invalidates pending vault operations and gives the still-open
 // window a fresh, locked store. No old completion may republish its session.
 pub fn lock_session(app: &AppHandle) {
+    forget_schedules(app);
     app.state::<AiState>().clear();
     crate::docs_helper::clear(app);
     windows(app).lock_session();
+    forget_schedules(app);
     dismiss(app, "calendar");
 }
 
@@ -158,7 +193,7 @@ pub fn show(app: &AppHandle) {
     tauri::async_runtime::spawn_blocking(move || {
         let built = WebviewWindowBuilder::new(&app, "trial", WebviewUrl::App("trial.html".into()))
             .title("안도미 · 메뉴")
-            .inner_size(460., 624.)
+            .inner_size(460., 660.)
             .visible(false)
             .transparent(true)
             .decorations(false)
@@ -230,9 +265,11 @@ async fn run(win: WebviewWindow, request: Request) -> Result<View> {
         return Err("invalid_key");
     }
     let notify = matches!(request, Request::Add(..) | Request::Import(..));
+    let session = store.clone();
     let view = tauri::async_runtime::spawn_blocking(move || store.execute(request, choose))
         .await
         .map_err(|_| "storage_error")??;
+    remember(win.app_handle(), &session, &view);
     if notify {
         changed(win.app_handle(), "calendar");
     }
@@ -361,12 +398,14 @@ async fn calendar_run(win: WebviewWindow, request: Request) -> Result<View> {
     }
     let notify = matches!(request, Request::Add(..));
     // Status and Add never pick a file.
+    let session = store.clone();
     let view = tauri::async_runtime::spawn_blocking(move || {
         store.execute(request, |_| Err("storage_error"))
     })
     .await
     .map_err(|_| "storage_error")??
     .unlocked()?;
+    remember(win.app_handle(), &session, &view);
     if notify {
         changed(win.app_handle(), "trial");
     }
@@ -393,4 +432,70 @@ pub async fn calendar_lock(win: WebviewWindow) -> Result<&'static str> {
     lock_session(&app);
     dismiss(&app, "trial");
     Ok("ok")
+}
+
+// Reminders. They only run while a session is unlocked, because the titles
+// and times exist only inside the vault. The settings file keeps the lead time
+// and hashes of reminders already shown, never a title or a time.
+
+/// Called by the reminder thread every few seconds.
+pub fn remind(app: &AppHandle) {
+    let settings = app.state::<Settings>();
+    let prefs = settings.get();
+    let Some(minutes) = prefs.remind_minutes else {
+        return;
+    };
+    let items = lock(&app.state::<Trial>().upcoming).clone();
+    let due: Vec<(Upcoming, i64)> =
+        assist::due(jiff::Timestamp::now(), &items, minutes, &prefs.fired)
+            .into_iter()
+            .map(|(item, left)| (item.clone(), left))
+            .collect();
+    if due.is_empty() {
+        return;
+    }
+    settings.record(|p| {
+        for (item, _) in &due {
+            p.mark_fired(assist::reminder_key(item));
+        }
+    });
+    lock(&app.state::<Trial>().notices).extend(due.iter().map(
+        |(item, left)| json!({"title":item.title,"startAt":item.start_at,"minutesLeft":left}),
+    ));
+    log(app, "reminder");
+    match app.get_webview_window("trial") {
+        // Keep whatever the user is typing; the page shows the reminder on top.
+        Some(win) => {
+            let _ = win.unminimize();
+            follow(app);
+            let _ = win.show();
+            let _ = win.emit("trial://reminder", ());
+        }
+        // The new page takes the reminders when it loads.
+        None => show(app),
+    }
+}
+
+#[tauri::command]
+pub async fn reminder_take(win: WebviewWindow) -> Result<Vec<Value>> {
+    authorize(&win)?;
+    Ok(std::mem::take(&mut *lock(&win.state::<Trial>().notices)))
+}
+
+#[tauri::command]
+pub async fn reminder_get(win: WebviewWindow) -> Result<Option<u32>> {
+    authorize(&win)?;
+    Ok(win.state::<Settings>().get().remind_minutes)
+}
+
+/// `None` turns reminders off; otherwise one of 0, 5, 10, 15, 30, 60 minutes.
+#[tauri::command]
+pub async fn reminder_set(win: WebviewWindow, minutes: Option<u32>) -> Result<Option<u32>> {
+    authorize(&win)?;
+    if minutes.is_some_and(|m| !REMIND_CHOICES.contains(&m)) {
+        return Err("invalid_input");
+    }
+    win.state::<Settings>()
+        .update(|p| p.remind_minutes = minutes)
+        .map(|p| p.remind_minutes)
 }

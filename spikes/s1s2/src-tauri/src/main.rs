@@ -5,12 +5,14 @@
 //! input. The pet and the menu are separate windows, so opening the menu never
 //! changes the pet's physical position.
 
+mod assist;
 mod docs_helper;
 mod hitmask;
 #[cfg(windows)]
 mod hwp_com;
 mod logger;
 mod logic;
+mod prefs;
 mod trial;
 mod trial_ai;
 mod trial_store;
@@ -478,6 +480,11 @@ fn main() {
             trial::calendar_status,
             trial::calendar_add,
             trial::calendar_lock,
+            trial::reminder_get,
+            trial::reminder_set,
+            trial::reminder_take,
+            trial_ai::ai_consent_status,
+            trial_ai::ai_consent_save,
             trial_ai::exaone_key_status,
             trial_ai::exaone_key_save,
             trial_ai::exaone_key_delete,
@@ -513,6 +520,13 @@ fn main() {
                 log: Logger::open(log_dir),
             });
             app.manage(spike.clone());
+            app.manage(prefs::Settings::open(
+                handle
+                    .path()
+                    .app_local_data_dir()
+                    .ok()
+                    .map(|d| d.join("settings.json")),
+            ));
 
             let win = app
                 .get_webview_window("pet")
@@ -560,6 +574,14 @@ fn main() {
 
             build_tray(&handle, spike.clone())?;
             trial::show(&handle);
+
+            let reminders = handle.clone();
+            std::thread::Builder::new()
+                .name("reminders".into())
+                .spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(15));
+                    trial::remind(&reminders);
+                })?;
 
             std::thread::Builder::new()
                 .name("hit-test".into())

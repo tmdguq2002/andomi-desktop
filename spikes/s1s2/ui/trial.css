@@ -26,16 +26,17 @@ h1 { font-size:20px; letter-spacing:-.7px; outline:none }
 h2 { font-size:16px; letter-spacing:-.4px }
 h3 { font-size:14px }
 p { color:#555e7b; margin-top:6px; font-size:13px }
-#content { flex:1; min-height:0; margin:0 8px; padding:6px 14px; overflow:auto; scrollbar-width:thin; scrollbar-color:#cfcee4 transparent }
+#content { flex:1; min-height:0; margin:0 8px; padding:6px 14px; overflow:auto; scrollbar-width:thin; scrollbar-color:#cfcee4 transparent; display:flex; flex-direction:column }
+#content>* { flex:none }
 #feedback { margin:0 0 9px; color:#146456; font-weight:600; font-size:12px }
 #feedback:empty { display:none }
 #feedback.error { color:#a42c21 }
-button,input,textarea { font:inherit; color:inherit; border:1px solid #d3d4e6; border-radius:12px; padding:8px 12px; background:#fff; min-width:0; min-height:39px }
+button,input,textarea,select { font:inherit; color:inherit; border:1px solid #d3d4e6; border-radius:12px; padding:8px 12px; background:#fff; min-width:0; min-height:39px }
 button { cursor:pointer; font-weight:700; transition:background .16s,border-color .16s,transform .16s }
 button:disabled { cursor:default; opacity:.56 }
 button:hover:enabled { border-color:#6558bc }
 button:active:enabled { transform:scale(.97) }
-button:focus-visible,input:focus-visible,textarea:focus-visible { outline:3px solid #ce6206; outline-offset:1px }
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible { outline:3px solid #ce6206; outline-offset:1px }
 svg { width:20px; height:20px; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; fill:none }
 #menu,#close,#lock { display:flex; align-items:center; justify-content:center; color:#48476b; padding:0; background:#f0eff7; border:none; width:32px; min-height:32px; flex:none; border-radius:50% }
 #close { margin-left:auto }
@@ -45,7 +46,7 @@ svg { width:20px; height:20px; stroke:currentColor; stroke-width:2; stroke-linec
 footer { padding:10px 20px 13px; justify-content:space-between; color:#64657c; font-size:12px }
 .compact header { padding:12px 16px 9px 19px }
 .compact #pose { display:none }
-.compact #content { display:flex; flex-direction:column; padding:3px 6px }
+.compact #content { padding:3px 6px }
 .compact footer { padding:6px 15px 10px }
 .compact #heading { font-size:19px }
 #home { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-rows:1fr 1fr auto; gap:6px; flex:1 0 auto; min-height:150px }
@@ -54,9 +55,6 @@ footer { padding:10px 20px 13px; justify-content:space-between; color:#64657c; f
 #home button[aria-controls] { flex-direction:row; justify-content:flex-start; padding:4px 5px; font-size:13px }
 #home #docs { grid-column:1/-1; flex-direction:row; gap:6px; --tint:#f5eafd; --tone:#654088 }
 #home #docs::after { top:calc(50% - 4px) }
-#docs-local { width:100%; margin-bottom:12px; color:#654088; background:#f5eafd; border-color:transparent }
-#docs-local small { display:block; font-weight:400 }
-#docs-local:hover:enabled { border-color:currentColor }
 .compact #feedback { margin-bottom:5px }
 .compact #feedback:not(:empty)+#home button { padding-block:4px }
 .compact #feedback:not(:empty)+#home img { height:35px }
@@ -84,15 +82,17 @@ label { display:block; margin:12px 0 5px; font-size:13px; font-weight:700 }
 input { width:100% }
 #start { flex:1 1 220px }
 #calendar { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; color:#105749; background:#def6ee; border-color:#abd7cc }
-#calendar-note { margin-bottom:16px }
+#calendar-note { margin-bottom:4px }
 .primary { color:white; background:var(--purple); border-color:var(--purple) }
 .primary:hover:enabled { background:#33287b }
 .wide,.actions,.modes { margin-top:12px; width:100% }
 .modes [aria-pressed=true] { color:#453a9e; border-color:#756cc4; background:#f1efff }
 #delete { color:#a43225 }
-.sub { margin-top:17px; border-top:1px solid #e7e9f3; padding-top:12px }
+.sub { margin-top:14px; border-top:1px solid #e7e9f3; padding-top:10px }
 ul { list-style:none; padding:0 }
-#items li { display:flex; flex-wrap:wrap; gap:4px 10px; align-items:baseline; padding:9px 0; border-bottom:1px solid #edeaf2 }
+#items li { display:flex; gap:10px; align-items:baseline; padding:6px 0; border-bottom:1px solid #edeaf2 }
+#items li span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0 }
+#items time { flex:none }
 time { font-size:13px; color:#574c9e; font-variant-numeric:tabular-nums }
 dialog { padding:18px; max-width:min(390px,85%); max-height:84%; width:100%; color:inherit; border:1px solid var(--line); border-radius:18px; box-shadow:0 6px 18px #19163820 }
 dialog::backdrop { background:#17163866; inset:var(--edge); border-radius:var(--corner) }
@@ -103,14 +103,16 @@ ol { padding-left:20px; margin:6px 0 10px; line-height:1.8 }
 #guide:active:enabled { transform:none }
 #guide-help { margin-top:2px; font-size:12px }
 #address { user-select:text; overflow-wrap:anywhere; color:#453a9e }
-#messages { margin-top:10px; background:#f1eff8; border-radius:15px; padding:10px; height:clamp(132px,33vh,290px); overflow:auto }
+#content>#chat:not([hidden]) { flex:1 1 auto; min-height:0; display:flex; flex-direction:column }
+#chat.drafting>p { display:none }
+#messages { margin-top:10px; background:#f1eff8; border-radius:15px; padding:10px; flex:1 1 0; min-height:64px; overflow:auto }
 #messages:empty::before { content:"무엇이 궁금하세요?"; display:grid; place-items:center; height:100%; color:#626985 }
-#messages div,blockquote { padding:9px 12px; border-radius:13px; background:#fff; white-space:pre-wrap; margin:0 }
-#messages div { max-width:93%; width:fit-content; border-bottom-left-radius:3px }
+#messages>div,blockquote { padding:9px 12px; border-radius:13px; background:#fff; white-space:pre-wrap; margin:0 }
+#messages>div { max-width:93%; width:fit-content; border-bottom-left-radius:3px }
 #messages strong { display:block; color:var(--purple); font-size:12px; margin-bottom:4px }
 #messages .mine { background:#e1dbff; margin-left:auto; border-radius:13px 13px 3px 13px }
-#messages div+div { margin-top:10px }
-textarea { width:100%; resize:vertical; display:block }
+#messages>div+div { margin-top:10px }
+textarea { width:100%; resize:none; display:block }
 .chat-buttons { justify-content:space-between; margin-top:9px }
 blockquote { background:#f1eff8; margin-top:14px; max-height:30vh; overflow:auto }
 #safe { min-height:unset; width:auto; accent-color:var(--purple) }
@@ -125,3 +127,20 @@ blockquote { background:#f1eff8; margin-top:14px; max-height:30vh; overflow:auto
   #home { grid-template-columns:1fr; height:auto }
   footer { flex-wrap:wrap }
 }
+#enter-hint { margin-right:auto }
+#draft { margin-top:10px; padding:4px 12px 12px; border:1px solid var(--line); border-radius:15px; background:#faf9ff }
+#draft h3 { margin-top:8px; color:var(--purple) }
+#draft label { margin:7px 0 3px }
+#draft input { min-height:34px; padding:5px 8px }
+#draft .fields { display:grid; grid-template-columns:1.35fr 1fr 1fr; gap:6px }
+#draft .actions { margin-top:10px }
+label.check { display:flex; align-items:center; gap:6px; font-weight:400 }
+label.check input { width:auto; min-height:unset; accent-color:var(--purple) }
+#reminder { position:absolute; left:14px; right:14px; bottom:12px; z-index:2; display:flex; align-items:center; gap:8px; padding:10px 12px; border-radius:14px; background:#fff0d6; color:#7a3d00; font-weight:700; font-size:13px; white-space:pre-line; box-shadow:0 4px 14px #5a2e0033 }
+#reminder span { flex:1 }
+#reminder button { min-height:30px; padding:2px 10px }
+.remind { margin-top:12px; flex-wrap:nowrap }
+.remind label { margin:0; flex:none }
+.remind select { flex:1; min-height:36px; padding:5px 8px }
+#remind-note { margin-top:4px; font-size:12px }
+#more { font-size:12px }
