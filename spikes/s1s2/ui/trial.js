@@ -25,6 +25,46 @@ let page = "home";
 let importing = false;
 let busy = false;
 let confirmAction;
+let lastCompact;
+let placementVersion = 0;
+const panel = document.querySelector("main");
+
+function orient({side,offset}) {
+  if (!["left","right","top","bottom"].includes(side) || !Number.isFinite(offset)) return;
+  document.body.dataset.side = side;
+  document.body.style.setProperty("--offset", offset + "px");
+}
+
+function sizePanel(compact) {
+  if (compact === lastCompact) return;
+  lastCompact = compact;
+  document.body.classList.toggle("compact", compact);
+  const request = ++placementVersion;
+  panel.classList.remove("appear");
+  invoke("trial_bubble", {compact}).then(result => {
+    if (request !== placementVersion) return;
+    orient(result);
+    panel.classList.add("appear");
+  }).catch(() => { lastCompact = undefined; });
+}
+
+function closePanel() {
+  if (dialog.open) return dismiss();
+  clearChat();
+  clearAgenda();
+  invoke("trial_close").catch(() => {
+    forget();
+    render();
+    notice("닫지 못했습니다. 트레이에서 안도미를 종료하세요.", true);
+  });
+}
+$("close").onclick = closePanel;
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && !e.isComposing && !dialog.open) {
+    e.preventDefault();
+    closePanel();
+  }
+});
 
 function notice(text = "", error = false) {
   $("feedback").textContent = text;
@@ -63,9 +103,15 @@ function render() {
   const create = state === "empty";
   const blocked = importing && $("items").childElementCount > 0;
   const schedule = registered && (page === "agenda" || page === "transfer");
+  const compact = registered && page === "home";
+  sizePanel(compact);
+  const pose = registered ? {chat:"celebrate",agenda:"soccer",transfer:"helmet",ai:"goggles"}[page] : "celebrate";
+  const src = "sprites/app-" + (pose || "celebrate") + "@2x.png";
+  if ($("pose").getAttribute("src") !== src) $("pose").src = src;
+  $("caution").textContent = registered ? "자리를 비울 땐 잠가 주세요." : "시험용 자료만 사용하세요. 창만 닫으면 키가 유지됩니다.";
   $("heading").textContent = registered
-    ? {home:"메뉴",chat:"AI 대화",agenda:"내 일정",transfer:"백업 및 복원",ai:"설정"}[page]
-    : "시작하기";
+    ? {home:"무엇을 도와드릴까요?",chat:"AI 대화",agenda:"내 일정",transfer:"백업 및 복원",ai:"설정"}[page]
+    : "안녕하세요, 안도미예요!";
   $("home").hidden = !registered || page !== "home";
   $("menu").hidden = !registered || page === "home";
   $("lock").hidden = !registered;
@@ -96,7 +142,7 @@ function render() {
     : "메뉴를 열려면 개인 키를 등록하세요. 키는 앱을 다시 실행할 때마다 입력해야 합니다. 등록할 때는 형식만 검사합니다.";
   $("save").textContent = registered ? "키 교체" : "등록하고 시작하기";
   $("test").hidden = $("delete").hidden = !registered;
-  for (const el of document.querySelectorAll("main > :not(dialog) button, main > section input, textarea, #retry")) el.disabled = busy;
+  for (const el of document.querySelectorAll("#menu, #lock, #content :is(button,input,textarea)")) el.disabled = busy;
   $("send").disabled = busy || !$("message").value.trim() || [...$("message").value].length > 2000;
 }
 
@@ -206,13 +252,13 @@ function go(next) {
   importing = false;
   notice();
   render();
-  window.scrollTo(0, 0);
+  $("content").scrollTop = 0;
+  $("heading").focus({preventScroll:true});
   if (page === "transfer" || page === "agenda") load();
 }
 for (const tab of tabs) tab.onclick = () => go(tab.getAttribute("aria-controls"));
 $("menu").onclick = () => go("home");
 $("retry").onclick = load;
-window.__TAURI__.event.listen("trial://home", () => go("home")).catch(() => {});
 
 $("open").onclick = () => run(async () => {
   const create = state === "empty";
@@ -260,7 +306,7 @@ $("save").onclick = () => run(async () => {
   await keyRequest("save", {key});
   clearChat();
   page = "home";
-  return "키를 등록했습니다. 설정에서 연결을 확인하세요.";
+  return "키 등록 완료 · 설정에서 연결을 확인하세요.";
 });
 $("delete").onclick = () => {
   clearInputs();
@@ -312,4 +358,7 @@ $("send").onclick = () => {
   }, "EXAONE 답변을 기다리고 있습니다…"), message);
 };
 window.addEventListener("pagehide", forget);
-load();
+Promise.allSettled([
+  window.__TAURI__.event.listen("trial://bubble", e => orient(e.payload)),
+  window.__TAURI__.event.listen("trial://home", () => go("home"))
+]).then(load);

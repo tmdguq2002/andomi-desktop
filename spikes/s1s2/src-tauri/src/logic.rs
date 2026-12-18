@@ -71,6 +71,59 @@ pub fn collapsed(anchor: Point, sprite: (f64, f64), scale: f64) -> Placement {
     }
 }
 
+/// The webview draws its tip on this edge, at this CSS pixel offset.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Tail {
+    pub side: &'static str,
+    pub offset: f64,
+}
+
+/// Physical coordinates throughout, including the taskbar exclusion. The pet
+/// is read-only: always move or shrink the panel, never shift the pet.
+pub fn bubble(pet: Rect, screen: Screen, compact: bool) -> (Rect, Tail) {
+    let s = screen.scale;
+    let work = screen.work;
+    let (width, height) = if compact { (360., 332.) } else { (460., 624.) };
+    let mut w = px(width, s).min(work.w);
+    let mut h = px(height, s).min(work.h);
+    let cx = pet.x + pet.w / 2;
+    let cy = pet.y + pet.h / 2;
+    let left = (pet.x - work.x).max(0);
+    let right = (work.right() - pet.right()).max(0);
+    let above = (pet.y - work.y).max(0);
+    let below = (work.bottom() - pet.bottom()).max(0);
+    let horizontal = left.max(right);
+    let vertical = above.max(below);
+    // Prefer the sides, then above/below. If neither fits, retain the
+    // largest possible fraction of the requested surface.
+    let sideways = horizontal >= w
+        || (vertical < h
+            && i64::from(horizontal) * i64::from(h) >= i64::from(vertical) * i64::from(w));
+    let (x, y, side) = if sideways {
+        w = w.min(horizontal.max(1));
+        let y = cy - h / 2;
+        if left >= right {
+            (pet.x - w, y, "right")
+        } else {
+            (pet.right(), y, "left")
+        }
+    } else {
+        h = h.min(vertical.max(1));
+        let x = cx - w / 2;
+        if above >= below {
+            (x, pet.y - h, "bottom")
+        } else {
+            (x, pet.bottom(), "top")
+        }
+    };
+    let x = clamp_span(x, w, work.x, work.right());
+    let y = clamp_span(y, h, work.y, work.bottom());
+    let (span, tip) = if sideways { (h, cy - y) } else { (w, cx - x) };
+    let inset = px(42., s).min(span / 2);
+    let offset = f64::from(tip.clamp(inset, span - inset)) / s;
+    (Rect::new(x, y, w, h), Tail { side, offset })
+}
+
 /// Bottom-right of the work area.
 pub fn default_anchor(sprite: (f64, f64), screen: &Screen) -> Point {
     let s = screen.scale;
@@ -157,6 +210,58 @@ mod tests {
             && r.y >= outer.y
             && r.right() <= outer.right()
             && r.bottom() <= outer.bottom()
+    }
+
+    #[test]
+    fn panels_fit_corners_and_point_back_to_pet_at_all_scales() {
+        for scale in SCALES {
+            for m in screens(scale) {
+                for a in corners(&m) {
+                    let pet = collapsed(a, SPRITE, scale).window;
+                    for compact in [true, false] {
+                        let (panel, tail) = bubble(pet, m, compact);
+                        assert!(inside(m.work, panel));
+                        assert_eq!(panel.w, px(if compact { 360. } else { 460. }, scale));
+                        if pet.x == m.bounds.x {
+                            assert_eq!(panel.x, pet.right());
+                            assert_eq!(tail.side, "left");
+                        } else {
+                            assert_eq!(panel.right(), pet.x);
+                            assert_eq!(tail.side, "right");
+                        }
+                        assert!((42.0..=f64::from(panel.h) / scale - 42.).contains(&tail.offset));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_portrait_and_small_screens_use_alternative_edges() {
+        let work = Rect::new(-500, -800, 500, 800);
+        let screen = Screen {
+            bounds: work,
+            work,
+            scale: 1.0,
+        };
+        for (y, side) in [(-800, "top"), (-129, "bottom")] {
+            let pet = Rect::new(-290, y, 90, 129);
+            let (panel, tail) = bubble(pet, screen, false);
+            assert!(inside(work, panel));
+            assert!(panel.bottom() <= pet.y || panel.y >= pet.bottom());
+            assert_eq!(tail.side, side);
+            assert_eq!(panel.x + tail.offset as i32, -245);
+        }
+        let pet = Rect::new(-295, -456, 90, 129);
+        let (panel, _) = bubble(pet, screen, false);
+        assert!(inside(work, panel));
+        assert!(panel.w < 460 || panel.h < 624);
+        assert!(
+            panel.bottom() <= pet.y
+                || panel.y >= pet.bottom()
+                || panel.right() <= pet.x
+                || panel.x >= pet.right()
+        );
     }
 
     #[test]

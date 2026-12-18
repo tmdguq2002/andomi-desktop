@@ -7,39 +7,29 @@
   <link rel="stylesheet" href="trial.css">
   <script src="trial.js" defer></script>
 </head>
-<body>
+<body data-side="right">
 <main>
   <header>
-    <img src="sprites/turn-front@2x.png" alt="" draggable="false">
-    <div><span class="brand">안도미 <small>통합 시험판</small></span><h1 id="heading">시작하기</h1></div>
-    <div class="controls">
-      <button id="menu" hidden>← 메뉴</button>
-      <button id="lock" hidden>잠금 · 키 지우기</button>
-    </div>
+    <button id="menu" aria-label="메뉴로 돌아가기" title="메뉴로 돌아가기" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5l-7 7 7 7"/></svg>
+    </button>
+    <img id="pose" src="sprites/app-celebrate@2x.png" alt="" draggable="false">
+    <div><span class="brand">안도미 <small>시험판</small></span><h1 id="heading" tabindex="-1">시작하기</h1></div>
+    <button id="close" aria-label="말풍선 닫기" title="닫기 (Esc)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6"/></svg>
+    </button>
   </header>
-  <aside>시험용 자료만 사용하세요. 창을 닫아도 키는 유지됩니다. 자리를 비우기 전에는 잠그거나 안도미를 종료하세요.</aside>
+  <div id="content">
   <p id="feedback" role="status" aria-live="polite">등록 상태 확인 중…</p>
   <nav id="home" hidden aria-label="메뉴">
-    <button aria-controls="chat">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17a8 8 0 0 1-2-6c0-5 4-8 9-8s9 3 9 8-4 8-9 8c-1 0-2 0-3-.4L4 21Z"/><path d="M8 10h8m-8 4h4"/></svg>
-      <b>AI 대화</b><span>EXAONE에 질문하기</span>
-    </button>
-    <button aria-controls="agenda">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 15l3 3 5-5"/></svg>
-      <b>내 일정</b><span>일정 등록과 조회</span>
-    </button>
-    <button aria-controls="transfer">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19v-3m0 3q0 2 2 2h14q2 0 2-2v-3M8 15V4L4 8m4-4 4 4m4-4v11l4-4m-4 4-4-4"/></svg>
-      <b>백업 및 복원</b><span>암호화한 일정 옮기기</span>
-    </button>
-    <button aria-controls="ai">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="9" r="5"/><path d="m12 12 9 9m-5-5 3-3m-1 5 3-3"/></svg>
-      <b>설정</b><span>개인 키와 연결 확인</span>
-    </button>
+    <button aria-controls="chat"><img src="sprites/app-celebrate@2x.png" alt=""><b>AI 대화</b></button>
+    <button aria-controls="agenda"><img src="sprites/app-soccer@2x.png" alt=""><b>내 일정</b></button>
+    <button aria-controls="transfer"><img src="sprites/app-helmet@2x.png" alt=""><b>백업 및 복원</b></button>
+    <button aria-controls="ai"><img src="sprites/app-goggles@2x.png" alt=""><b>설정</b></button>
   </nav>
   <section id="chat" hidden>
     <h2>LG EXAONE</h2>
-    <p>확인한 질문만 전송합니다. 이전 대화는 전송하지 않으며 창을 닫으면 지워집니다. 개인정보와 내부 업무 자료는 입력하지 마세요.</p>
+    <p>확인한 질문만 보내요. 이전 대화는 전송하지 않고 창을 닫으면 지워요. 개인정보와 내부 자료는 입력하지 마세요.</p>
     <div id="messages" role="log" aria-label="대화 기록"></div>
     <label for="message">질문</label>
     <textarea id="message" placeholder="예) 발표 전에 연습할 방법을 알려줘" autocomplete="off" spellcheck="false" rows="3"></textarea>
@@ -91,9 +81,9 @@
     <div class="guide">
       <h3>개인 키를 받는 방법</h3>
       <ol>
-        <li>LG EXAONE 공식 사이트에서 로그인하세요.</li>
+        <li>LG EXAONE에 로그인하세요.</li>
         <li><strong>API Key 발급하기</strong>를 눌러 본인 키를 만드세요.</li>
-        <li>발급된 키를 아래 칸에 붙여 넣어 등록하세요.</li>
+        <li>아래에 키를 붙여 넣고 등록하세요.</li>
       </ol>
       <button id="guide">EXAONE 발급 페이지 열기 ↗</button>
       <p id="address" hidden>브라우저에서 https://docs.exaone.ai/ko/docs/overview 를 여세요.</p>
@@ -104,6 +94,11 @@
     <button id="test" class="wide" hidden>EXAONE 연결 시험</button>
   </section>
   <button id="retry" hidden>상태 다시 확인</button>
+  </div>
+  <footer>
+    <span id="caution">시험용 자료만 입력하세요.</span>
+    <button id="lock" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>잠금 · 키 지우기</button>
+  </footer>
   <dialog aria-labelledby="question">
     <h2 id="question"></h2>
     <p id="explain"></p>

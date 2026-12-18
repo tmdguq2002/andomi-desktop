@@ -189,6 +189,7 @@ fn apply(app: &AppHandle, spike: &Spike, reason: &str) {
         next
     };
     native::place(&win, placed.window);
+    trial::follow(app);
     let w = placed.window;
     spike.log.line(
         "mode",
@@ -330,6 +331,8 @@ fn on_window_event(app: &AppHandle, spike: &Spike, event: &WindowEvent) {
                 st.anchor = origin;
                 st.unsaved = Some(Instant::now());
             }
+            drop(st);
+            trial::follow(app);
         }
         WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
             {
@@ -340,6 +343,7 @@ fn on_window_event(app: &AppHandle, spike: &Spike, event: &WindowEvent) {
             spike
                 .log
                 .line("dpi", format!("scale factor changed to {scale_factor}"));
+            trial::follow(app);
         }
         _ => {}
     }
@@ -440,6 +444,8 @@ fn main() {
         .manage(trial_ai::AiState::default())
         .on_window_event(trial::cleanup)
         .invoke_handler(tauri::generate_handler![
+            trial::trial_bubble,
+            trial::trial_close,
             trial::trial_status,
             trial::trial_create,
             trial::trial_lock,

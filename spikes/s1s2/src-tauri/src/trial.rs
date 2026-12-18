@@ -1,13 +1,18 @@
 use crate::trial_ai::AiState;
 use crate::trial_store::{Request, Result, Store, View};
+use crate::{logic, native, to_screen};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
 #[derive(Default)]
-pub struct Trial(Mutex<Option<Arc<Store>>>);
+pub struct Trial {
+    store: Mutex<Option<Arc<Store>>>,
+    compact: AtomicBool,
+}
 
 fn local(url: &tauri::Url) -> bool {
     matches!(
@@ -30,7 +35,7 @@ fn log(app: &AppHandle, msg: &'static str) {
 
 fn close_store(app: &AppHandle) {
     let trial = app.state::<Trial>();
-    let store = trial.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let store = trial.store.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(store) = store {
         store.close();
     }
@@ -46,15 +51,56 @@ pub fn clear(app: &AppHandle) {
 pub fn lock_session(app: &AppHandle) {
     app.state::<AiState>().clear();
     let trial = app.state::<Trial>();
-    let mut slot = trial.0.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = trial.store.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(store) = slot.as_mut() {
         *store = Arc::new(store.relock());
     }
 }
 
+fn position(win: &WebviewWindow) -> Result<logic::Tail> {
+    let pet = win.get_webview_window("pet").ok_or("storage_error")?;
+    let rect = native::window_rect(&pet).ok_or("storage_error")?;
+    let monitor = pet
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| pet.primary_monitor().ok().flatten())
+        .ok_or("storage_error")?;
+    let compact = win.state::<Trial>().compact.load(Ordering::Relaxed);
+    let (panel, tail) = logic::bubble(rect, to_screen(&monitor), compact);
+    if native::window_rect(win) != Some(panel) {
+        native::place(win, panel);
+    }
+    Ok(tail)
+}
+
+pub fn follow(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("trial") {
+        if let Ok(tail) = position(&win) {
+            let _ = win.emit("trial://bubble", tail);
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn trial_bubble(win: WebviewWindow, compact: bool) -> Result<logic::Tail> {
+    authorize(&win)?;
+    win.state::<Trial>()
+        .compact
+        .store(compact, Ordering::Relaxed);
+    position(&win)
+}
+
+#[tauri::command]
+pub async fn trial_close(win: WebviewWindow) -> Result<()> {
+    authorize(&win)?;
+    win.close().map_err(|_| "storage_error")
+}
+
 pub fn show(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("trial") {
         let _ = win.unminimize();
+        follow(app);
         let _ = win.show();
         let _ = win.set_focus();
         let _ = win.emit("trial://home", ());
@@ -64,28 +110,41 @@ pub fn show(app: &AppHandle) {
         return;
     };
     let trial = app.state::<Trial>();
-    let mut slot = trial.0.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = trial.store.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_some() {
         return;
     }
     *slot = Some(Arc::new(Store::new(dir.join("trial-v1.vault"))));
+    trial
+        .compact
+        .store(app.state::<AiState>().has_key(), Ordering::Relaxed);
     drop(slot);
     // Creating another WebView2 from a blocking Windows callback can deadlock.
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let built = WebviewWindowBuilder::new(&app, "trial", WebviewUrl::App("trial.html".into()))
             .title("안도미 · 메뉴")
-            .inner_size(570., 700.)
-            .min_inner_size(330., 360.)
-            .center()
+            .inner_size(460., 624.)
+            .visible(false)
+            .transparent(true)
+            .decorations(false)
+            .shadow(false)
+            .always_on_top(true)
+            .resizable(false)
+            .maximizable(false)
+            .minimizable(false)
             .on_navigation(local)
             .disable_drag_drop_handler()
             .build();
-        if built.is_err() {
+        if let Ok(win) = built {
+            // Do not flash an unpositioned window over the desktop.
+            follow(&app);
+            let _ = win.show();
+            let _ = win.set_focus();
+            log(&app, "opened");
+        } else {
             close_store(&app);
             log(&app, "open failed");
-        } else {
-            log(&app, "opened");
         }
     });
 }
@@ -121,7 +180,7 @@ async fn run(win: WebviewWindow, request: Request) -> Result<View> {
     }
     let store = win
         .state::<Trial>()
-        .0
+        .store
         .lock()
         .map_err(|_| "storage_error")?
         .clone()

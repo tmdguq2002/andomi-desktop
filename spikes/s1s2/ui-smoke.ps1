@@ -8,10 +8,56 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Drawing;
+using System.Windows.Forms;
+// Keep the runner console out of captures without minimizing other windows or
+// taking focus from the app. Both app windows should be above this plain form.
+public sealed class Backdrop : Form {
+  protected override bool ShowWithoutActivation { get { return true; } }
+  public Backdrop() {
+    FormBorderStyle = FormBorderStyle.None;
+    ShowInTaskbar = false;
+    StartPosition = FormStartPosition.Manual;
+    BackColor = Color.FromArgb(224, 233, 253);
+  }
+}
 public static class Desk {
   delegate bool WindowProc(IntPtr hwnd, IntPtr data);
   [DllImport("user32.dll")] static extern bool EnumWindows(WindowProc proc, IntPtr data);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+  [StructLayout(LayoutKind.Sequential)]
+  struct Bounds { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Bounds rect);
+  public static Rectangle Rect(IntPtr hwnd) {
+    Bounds b;
+    if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out b)) return Rectangle.Empty;
+    return Rectangle.FromLTRB(b.Left, b.Top, b.Right, b.Bottom);
+  }
+  public static Rectangle Pet(uint process) {
+    Rectangle pet = Rectangle.Empty;
+    EnumWindows(delegate(IntPtr h, IntPtr ignored) {
+      uint pid;
+      GetWindowThreadProcessId(h, out pid);
+      if (pid != process || !IsWindowVisible(h)) return true;
+      Rectangle r = Rect(h);
+      if (Math.Abs(r.Width - 91) > 2 || Math.Abs(r.Height - 129) > 2) return true;
+      pet = r;
+      return false;
+    }, IntPtr.Zero);
+    return pet;
+  }
+  public static bool Adjacent(uint process, int x, int y) {
+    Rectangle pet = Pet(process), menu = Rect(Menu(process));
+    if (pet.X != x || pet.Y != y || pet.IsEmpty || menu.IsEmpty) return false;
+    Rectangle work = Screen.PrimaryScreen.WorkingArea;
+    if (!work.Contains(pet) || !work.Contains(menu) || menu.IntersectsWith(pet)) return false;
+    if (menu.Width < 300 || menu.Height < 300) return false;
+    int dx = Math.Max(pet.Left - menu.Right, menu.Left - pet.Right);
+    int dy = Math.Max(pet.Top - menu.Bottom, menu.Top - pet.Bottom);
+    int cx = pet.Left + pet.Width / 2, cy = pet.Top + pet.Height / 2;
+    return (dx >= 0 && dx <= 24 && menu.Top <= cy && cy < menu.Bottom)
+        || (dy >= 0 && dy <= 24 && menu.Left <= cx && cx < menu.Right);
+  }
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
   [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
@@ -69,13 +115,25 @@ function Mark { $script:mark = @(Lines).Count }
 function HasEvent([string] $pattern) { return [bool](Since | Where-Object { $_ -match $pattern }) }
 function MenuVisible { return [Desk]::Menu($app.Id) -ne [IntPtr]::Zero }
 function Shot([string] $name) {
-  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $b = [Desk]::Pet($app.Id)
+  if ($b.IsEmpty) { return }
+  $menu = [Desk]::Rect([Desk]::Menu($app.Id))
+  if (-not $menu.IsEmpty) { $b = [System.Drawing.Rectangle]::Union($b, $menu) }
+  $b.Inflate(22,22)
+  $b.Intersect([System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea)
+  if ($b.Width -le 0 -or $b.Height -le 0) { return }
+  $backdrop = New-Object Backdrop
+  $backdrop.Bounds = $b
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   try {
+    $backdrop.Show()
+    $backdrop.Refresh()
+    [System.Windows.Forms.Application]::DoEvents()
+    Start-Sleep -Milliseconds 350
     $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
     $bmp.Save((Join-Path $OutDir "$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-  } finally { $g.Dispose(); $bmp.Dispose() }
+  } finally { $backdrop.Dispose(); $g.Dispose(); $bmp.Dispose() }
 }
 function Check([bool] $ok, [string] $what) {
   if (-not $ok) { Shot "failed"; throw "UI smoke failed: $what" }
@@ -100,11 +158,12 @@ function ClickPet {
 }
 
 AwaitCheck { (MenuVisible) -and (HasEvent '\[trial\] opened') } "startup menu visible"
-Shot "1-start"
 $position = Lines | Where-Object { $_ -match '\[mode\] collapsed ' } | Select-Object -Last 1
 Check ($position -match 'sprite=\((-?\d+),(-?\d+)\)') "initial sprite position"
 $x = [int]$Matches[1]; $y = [int]$Matches[2]
 $cx = $x + 45; $cy = $y + 64
+AwaitCheck { [Desk]::Adjacent($app.Id, $x, $y) } "startup bubble is adjacent, inside work area and clear of pet"
+Shot "1-start"
 Dismiss
 [Desk]::Jump(300, 60)
 Start-Sleep -Seconds 3
@@ -126,6 +185,7 @@ Shot "2-hover"
 ClickPet
 AwaitCheck { (MenuVisible) -and (HasEvent '\[pet\] click') -and (HasEvent '\[trial\] opened') } "pet click reopens menu"
 Start-Sleep -Milliseconds 1800
+AwaitCheck { [Desk]::Adjacent($app.Id, $x, $y) } "click opens bubble beside unchanged pet"
 Shot "3-click"
 $first = [Desk]::Menu($app.Id)
 Mark
@@ -148,6 +208,14 @@ Check ((-not (MenuVisible)) -and (-not (HasEvent '\[trial\] opened|\[pet\] click
 [Desk]::Jump(300, 60)
 AwaitCheck { HasEvent '\[hit\] click-through ON' } "click-through restored"
 Shot "4-moved"
+Mark
+[Desk]::Jump(($cx - $dx), ($cy - $dy))
+AwaitCheck { HasEvent '\[hit\] click-through OFF' } "moved pet accepts input"
+ClickPet
+AwaitCheck { (HasEvent '\[trial\] opened') -and [Desk]::Adjacent($app.Id, ($x - $dx), ($y - $dy)) } "bubble reopens beside moved pet"
+Start-Sleep -Milliseconds 1800
+Shot "5-reopened"
+Dismiss
 Check (-not (Lines | Where-Object { $_ -match [regex]::Escape($env:USERNAME) -or $_ -match '\\Users\\' })) "no user name or path in log"
 Check (-not (Lines | Where-Object { $_ -match '\[error\]|\[trial\] open failed' })) "no errors in log"
-Write-Host "Click UI smoke passed"
+Write-Host "Bubble UI smoke passed"
