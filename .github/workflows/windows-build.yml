@@ -257,8 +257,10 @@ jobs:
               $exe = Join-Path $dir "${{ matrix.exe }}"
               if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "installed exe missing" }
               if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { throw "desktop shortcut missing" }
-              $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-              if ($shortcut.TargetPath -ne $exe) { throw "wrong desktop shortcut" }
+              # WScript.Shell TargetPath goes through the ANSI code page and turns Korean into '?'; Shell.Application reads the link as Unicode.
+              $linkItem = (New-Object -ComObject Shell.Application).Namespace((Split-Path -Parent $link)).ParseName((Split-Path -Leaf $link))
+              $target = $linkItem.GetLink.Path
+              if ($target -ne $exe) { throw "wrong desktop shortcut: '$target' (expected '$exe')" }
               $startup = Get-ItemPropertyValue -LiteralPath $runKey -Name $product
               if ($startup -ne ('"' + $exe + '"')) { throw "wrong login registration" }
               Write-Host "shortcut and login registration point to installed exe"
