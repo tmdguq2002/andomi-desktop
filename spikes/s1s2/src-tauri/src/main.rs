@@ -211,9 +211,12 @@ fn poll_loop(app: AppHandle, spike: Arc<Spike>) {
     let mut hold_pet = false;
     let mut logged_hit = None;
     let mut suspended = false;
+    // Starting the app counts as input. Otherwise a session that was already
+    // idle at launch would dispose the startup bubble while it is being built.
+    let started = Instant::now();
     loop {
         let cursor = native::cursor(&app);
-        let idle = native::idle_for();
+        let idle = native::idle_for().min(started.elapsed());
         if cursor.is_none() || idle >= Duration::from_secs(300) {
             if !suspended {
                 // Disposes the shared session and closes the bubble and the calendar.
