@@ -672,6 +672,33 @@ CI가 세 가지 산출물을 만든다. 사용자는 GitHub Actions 실행 결�
   - B와 Store판을 한 PC에 같이 설치하면 다른 앱 두 개가 된다. 뮤텍스로 동시 실행을 막고, Store판을 설치하기 전에 테스트판을 제거하라고 체크리스트에 적는다.
 - 상용 코드 서명 인증서(OV/EV)나 Azure Trusted Signing은 Store 경로에서는 필요 없다(Store가 서명한다). 그래서 이번 범위에서는 쓰지 않는다.
 
+#### 8.4.1 통합 시험판 NSIS 표시 이름 (UX-CHANGE-01)
+
+배포 대상인 통합 시험판(`spikes/s1s2`, 산출물 `Andomi-Windows-x64-Setup`)의 바로가기 이름은 한글 "안도미"로 한다. `apps/desktop`은 이전 버전이라 바꾸지 않는다.
+
+**결정: `productName`을 `"안도미"`로 바꾼다. 바로가기 이름만 따로 바꾸지 않는다.** Tauri 2.13.1 NSIS 템플릿은 `PRODUCTNAME` 하나로 다음 이름을 모두 만든다. 하나만 바꾸면 다른 이름과 맞지 않게 된다.
+
+| 위치 | 현재 | 변경 후 |
+|---|---|---|
+| 바탕화면·시작 메뉴 바로가기 | `AndomiSpikeS1S2.lnk` | `안도미.lnk` |
+| 설치된 앱 표시 이름, 제거 키 `HKCU\…\Uninstall\<이름>` | `AndomiSpikeS1S2` | `안도미` |
+| 기본 설치 폴더 `%LOCALAPPDATA%\<이름>` | `…\AndomiSpikeS1S2` | `…\안도미` |
+| HKCU Run 값 이름(`installer-hooks.nsh`) | `AndomiSpikeS1S2` | `안도미` |
+| 설치 관리자·exe 버전 정보(ProductName, FileDescription), 작업 관리자 시작 앱 표시 | `AndomiSpikeS1S2` | `안도미` |
+| 번들 원본 파일 `target/release/bundle/nsis/<이름>_<ver>_x64-setup.exe` | 영문 | 한글. CI가 `Andomi-Windows-x64-Setup.exe`로 복사하므로 배포 파일 이름은 ASCII로 유지된다 |
+
+- **바꾸지 않는 값**
+  - `mainBinaryName`은 ASCII `andomi-spike-s1s2`로 유지한다. CI matrix의 `exe`·`process`, `ui-smoke.ps1`의 `Get-Process`, 재시작 관리자의 실행 중 검사, 로그와 PowerShell 5.1 스크립트가 이 이름을 쓰고 콘솔 코드 페이지 문제를 피할 수 있다.
+  - `identifier`(`kr.or.auc.andomi.spike-s1s2`)도 유지한다. 일정 저장소(`%LOCALAPPDATA%\<identifier>\trial-v1.vault`), WebView2 데이터, AUMID, 자격 증명 대상 이름(§10.2)이 이 값을 사용하므로 바꾸면 기존 데이터를 잃는다.
+  - `문서\AndomiSpike` 로그 폴더와 MSIX `displayName`(이미 한글)은 이번 변경 범위가 아니다.
+- **기각한 대안: 설치 후 바로가기 이름만 변경.** 제거 절차는 `$DESKTOP\${PRODUCTNAME}.lnk`만 지우므로 제거 훅을 따로 만들어야 한다. 갱신 설치의 `CreateOrUpdateDesktopShortcut`이 영문 바로가기를 다시 만들 수 있다. 설치된 앱과 시작 앱 목록에는 여전히 영문 이름이 보인다.
+- **기존 설치 정리(업그레이드).** 제품 이름이 바뀌면 NSIS는 기존 `AndomiSpikeS1S2` 설치를 같은 앱으로 인식하지 않는다. 그대로 두면 두 앱이 함께 설치되고 로그인 시 두 번 실행된다. `installer-hooks.nsh`의 `NSIS_HOOK_PREINSTALL`에서 다음을 처리한다.
+  1. `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AndomiSpikeS1S2`의 `UninstallString`과 `InstallLocation`을 읽는다. 값이 있으면 `ExecWait '"<uninstall.exe>" /S _?=<InstallLocation>'`을 실행한다. `/DELETEAPPDATA`는 **넘기지 않는다**. 이 옵션이 있으면 `%LOCALAPPDATA%\<identifier>`의 일정 저장소가 지워진다. 이전 제거 프로그램은 실행 중인 이전 exe를 재시작 관리자로 종료한다. 이 처리는 자신의 경로에 있는 exe만 대상으로 하므로 새 설치 검사가 이전 exe를 대신 종료하지 않는다.
+  2. 제거 프로그램이 없거나 실패해도 설치를 멈추지 않는다. 이전 Run 값 `AndomiSpikeS1S2`와 `$DESKTOP\AndomiSpikeS1S2.lnk`, `$SMPROGRAMS\AndomiSpikeS1S2.lnk`를 직접 지운다. 이 이름은 이 제품만 쓰므로 바로가기 대상은 확인하지 않는다. 이전 제거 키는 이전 `uninstall.exe`가 실제로 없을 때만 지운다. 이후 `_?=`로 남은 `uninstall.exe`와 빈 폴더를 지운다.
+  3. 훅 파일에는 한글 문자열을 넣지 않는다. 새 이름은 `${PRODUCTNAME}`, 이전 이름은 ASCII 상수 `AndomiSpikeS1S2`로 참조해 `.nsh` 인코딩 문제를 피한다.
+- **유니코드와 한글 경로 위험.** Tauri 템플릿은 `Unicode true`로 빌드한다. 생성된 `installer.nsi`의 UTF-8 BOM 처리와 한글 `productName`의 CI 빌드 성공 여부는 **미확인**이므로 첫 CI에서 확인한다. 레지스트리, 바로가기, Rust 표준 라이브러리, WebView2는 UTF-16 API를 쓴다. Windows PowerShell 5.1이 BOM 없는 `.ps1`을 ANSI로 읽어 한글 리터럴이 깨지므로 검사 스크립트에는 한글 리터럴 대신 `[string]::new([char[]](0xC548,0xB3C4,0xBBF8))`을 쓴다. 이름을 접두어 `Andomi*`로 찾는 기존 CI 조건은 시험판에서 `-eq $product`로 바꾼다. 한글 COM에 넘기는 로고 경로는 설치 폴더가 아니라 `%LOCALAPPDATA%\kr.or.auc.andomi.spike-s1s2`(`hwp_com.rs`의 `logo()`)를 쓰므로 영향을 받지 않는다. 설치 폴더 경로를 ANSI API로 처리하는 백신, 보안 에이전트, 기관 자산관리 도구가 있는지는 **미확인**이며 공사 PC에서 실기로 확인한다.
+- 영향 받는 파일과 검증 절차는 [UX-CHANGE-01](ux-change-01.md)에 정리한다.
+
 ### 8.5 Store 제출 경로
 
 1. **Partner Center 개발자 계정**(사용자 결정): 공사 캐릭터와 공사 브랜드이므로 **회사(조직) 계정**을 권장한다. 조직 인증 서류와 수수료는 미확인(정책이 자주 바뀜). 계정 생성은 사용자가 직접 한다.
@@ -763,18 +790,40 @@ CI가 세 가지 산출물을 만든다. 사용자는 GitHub Actions 실행 결�
 
 ### 10.2 개인 EXAONE 키 관리 (KEY-01)
 
-개발용 Bitwarden 키와 직원 개인 키는 분리한다. 기존 데스크톱 골격의 `pet` 창에 임시 설정 화면을 둔다. 창은 460×540, 일반 제목 표시줄, 불투명, 항상 위 해제로 설정한다. 스파이크는 변경하지 않는다. 로컬 화면에서만 `window.__TAURI__.core.invoke`로 호출하며 외부 네트워크를 쓰지 않는다.
+개발용 Bitwarden 키와 직원 개인 키는 분리한다. 이 절의 기준 구현은 배포 대상인 통합 시험판 `spikes/s1s2`(`trial_ai.rs`, `trial.html`/`trial.js`)다. 이전 `apps/desktop`의 KEY-01 임시 설정 화면(`settings.js`, 세션 메모리 보관)은 이전 버전이며 이번 개정 대상이 아니다. 화면은 로컬 `trial` 창에서 `window.__TAURI__.core.invoke`로만 호출한다. 키 등록·상태 확인·삭제는 외부 네트워크를 쓰지 않는다.
 
-| IPC | 동작 |
+**UX-CHANGE-01 개정(사용자 결정, 2026-12-18).** 기존에는 키를 프로세스 메모리에만 두고 앱을 다시 실행할 때마다 입력받았다. 이를 바꿔 **Windows 자격 증명 관리자(Credential Manager)의 현재 사용자 범위에 저장**한다. 재실행할 때 자동으로 불러오고, 설정에서 삭제할 수 있다. 저장 형식은 아래와 같다.
+
+| 항목 | 값 |
 |---|---|
-| `exaone_key_status()` | 저장 상태만 확인 |
-| `exaone_key_save({key})` | 양끝 공백 제거 후 ASCII 0x21–0x7e 1~1024자 검증, `PENDING_USER_INPUT` 거부. 메모리의 기존 키 교체 |
-| `exaone_key_delete()` | 확인 후 메모리에서 즉시 삭제. 이미 없으면 성공 |
+| 구현 | `windows` 0.62 crate(이미 의존)에 `Win32_Security_Credentials` 기능만 추가해 `CredWriteW`/`CredReadW`/`CredDeleteW`/`CredFree`를 직접 호출한다. 새 crate가 없으므로 `Cargo.lock`의 패키지 목록과 `deny.toml`이 바뀌지 않는다 |
+| 유형·범위 | `CRED_TYPE_GENERIC`, `CRED_PERSIST_LOCAL_MACHINE`(현재 Windows 사용자의 이 PC 자격 증명 저장소에만 저장, 로밍 프로필로 이동하지 않음) |
+| 대상 이름(TargetName) | `kr.or.auc.andomi.spike-s1s2/exaone-api-key` (`<identifier>/exaone-api-key`. NSIS에서는 `${BUNDLEID}/exaone-api-key`) |
+| UserName | `EXAONE` (자격 증명 관리자 화면 표시용. 개인 식별 정보는 넣지 않는다) |
+| 값(CredentialBlob) | 검증을 통과한 키의 ASCII 바이트(최대 1024바이트, OS 한도 2560바이트 이내). 다른 메타데이터·이메일·일정과 연결하지 않는다 |
+| 보호 | Windows가 사용자 로그온 자격 증명 기반 DPAPI로 암호화한다. **같은 Windows 계정으로 실행되는 모든 프로세스는 읽을 수 있다.** 같은 계정의 악성 프로그램이나 잠금 해제된 세션을 쓰는 다른 사람은 막지 못한다 |
 
-성공은 `none`, `session` 중 하나, 실패는 `invalid_key`, `storage_error` 중 하나로 응답한다. 마스킹한 입력은 요청 직후 비운다. 키 조회 IPC, 자격 증명 관리자·일반 설정·로그·웹 저장소 기록, 클라우드 동기화와 유효성 확인용 API 전송은 금지한다.
+- **기각한 대안: `keyring` crate.** 현재 crates.io 최신은 4.2.0(MIT OR Apache-2.0)이다. 4.x는 `keyring-core`와 저장소별 crate(`windows-native-keyring-store` 1.1.0)로 구조가 바뀌어 3.x(`windows-native` 기능)와 API가 다르다. 새 패키지가 `Cargo.lock`에 늘고, `deny.toml` 라이선스 검사를 받아야 한다. 저장 범위 기본값(`CRED_PERSIST_ENTERPRISE`, 로밍 가능성)도 직접 확인해야 한다. 사용하는 Windows API는 네 개뿐이므로 직접 호출하는 편이 의존성과 검토 범위가 작다. 비 Windows 빌드에는 아래 모의 저장소를 쓴다.
+- **구조.** `trial_ai.rs`에 `KeyStore` 트레이트(`read() -> Result<Option<Zeroizing<String>>>`, `write(&str) -> Result<()>`, `delete() -> Result<()>`)를 둔다. Windows는 `CredentialStore`, 비 Windows와 단위 테스트는 `MemoryStore`와 오류 주입용 `FailingStore`를 쓴다. `AiState`는 저장소와 메모리 캐시 `Option<Zeroizing<String>>`, 세대 번호를 가진다. 요청할 때 캐시가 비어 있으면 저장소에서 한 번 읽어 채운다. `CredReadW` 버퍼는 복사 직후 0으로 덮고 `CredFree`한다.
 
-- PC 인계 시 Windows 계정 분리가 보장되지 않아 프로세스 메모리에만 보관한다. 앱을 다시 실행할 때마다 키를 재입력한다.
-- 인계 전에 이전 PC에서 키를 즉시 삭제하고 앱을 완전히 종료한다. 새 PC에서는 재입력한다. 로컬 삭제는 발급처의 키 폐기가 아니다. 이전 PC에 접근할 수 없거나 노출이 의심되면 발급처에서 기존 키를 폐기하고 재발급한다.
+| IPC | 동작 | 성공 | 실패 |
+|---|---|---|---|
+| `exaone_key_status()` | 캐시 또는 자격 증명 존재만 확인. 키 값은 반환하지 않는다 | `none`, `saved` | `credential_error` |
+| `exaone_key_save({key})` | 양끝 공백 제거 후 ASCII 0x21–0x7e 1~1024자 검증, `PENDING_USER_INPUT` 거부 → `CredWriteW`(기존 값 덮어쓰기) 성공 후에만 캐시 교체·세대 증가·문서 도우미 미리보기 취소 | `saved` | `invalid_key`, `credential_error` |
+| `exaone_key_delete()` | 확인 후 `lock_session`(캐시 삭제, 세대 증가, 일정 잠금, 달력 닫기) → `CredDeleteW`. 대상이 없으면(`ERROR_NOT_FOUND`) 성공 | `none` | `credential_error` |
+| `exaone_open_guide()` | 인자 없음. 코드에 고정한 `https://docs.exaone.ai/ko/docs/overview`를 `ShellExecuteW("open")`으로 기본 브라우저에 연다 | `ok` | `connection` |
+
+상태값 `session`은 없앤다. 문서 도우미 상태의 `ai` 필드도 `'none' | 'saved'`로 바꾼다. 마스킹한 입력은 요청 직후 비운다. 키 조회 IPC를 만들지 않는다. 자격 증명 관리자 이외의 파일, 일반 설정, 로그, 웹 저장소, 백업에는 키를 기록하지 않는다. 클라우드 동기화와 유효성 확인용 API 전송도 하지 않는다. 로그에는 `credential read failed` 같은 사건 이름과 Win32 오류 번호만 남기고 키와 대상 값은 남기지 않는다.
+
+- **잠금·무입력·창 닫기와의 관계.** 메모리 캐시만 내리고 저장된 자격 증명은 유지한다.
+  - 일반 창 닫기: 기존과 같다. 일정은 잠그고 대화는 지우며 캐시는 유지한다.
+  - 명시적 잠금, 달력 잠금, 5분 무입력, Windows 세션 잠금·접근 상실, 트레이 종료: 일정 잠금, 대화·문서 도우미 미리보기 삭제, **캐시 삭제와 세대 증가**(진행 중인 응답 폐기)를 수행한다. 자격 증명은 지우지 않는다. 다음 요청 때 자동으로 다시 읽으므로 키를 다시 입력하지 않는다.
+  - 그 결과 잠금 뒤 화면은 키 등록 단계가 아니라 메뉴로 돌아간다. 일정은 개인 암호를 다시 입력해야 볼 수 있다. 잠금 버튼 문구는 `잠금 · 키 지우기`에서 `잠금`으로 바꾼다. 달력 잠금 버튼도 `title` "안도미와 달력의 일정을 잠급니다. 저장된 키는 유지됩니다", `aria-label` "일정 잠금"으로 맞춘다.
+  - 키 삭제만이 저장된 키를 지운다. 삭제하면 기존처럼 일정도 잠근다.
+- **저장 실패.** `CredWriteW`가 실패하면 메모리에만 임시로 두지 않는다(대체 동작 없음). 이전 상태(`none` 또는 이전에 저장된 키)를 그대로 유지하고 `credential_error`를 돌려준다. 읽기 실패 시 상태는 `credential_error`다. UI는 `unknown`(확인 필요)과 `상태 다시 확인` 버튼을 보여 준다. 저장된 값이 검증 규칙에 맞지 않으면 `none`으로 처리하고 지우지 않는다. 다음 등록 때 덮어쓴다. 기관 그룹 정책(예: 자격 증명 저장 제한)으로 일반 자격 증명 쓰기가 막히는지는 **미확인**이므로 공사 PC 실기에서 확인한다.
+- **제거(uninstall).** `installer-hooks.nsh`의 `NSIS_HOOK_POSTUNINSTALL`에서 `$DeleteAppDataCheckboxState = 1`이고 `$UpdateMode <> 1`일 때만 `System::Call 'advapi32::CredDeleteW(w "${BUNDLEID}/exaone-api-key", i 1, i 0) i .r0'`을 실행한다. Tauri 제거 화면의 **앱 데이터 삭제** 확인란 또는 `/DELETEAPPDATA`와 같은 조건이며, 이때 일정 저장소도 함께 지운다. 확인란 없이 제거하면 키는 남는다. 재설치할 때 저장된 키가 의도치 않게 지워지지 않게 하려는 조건이다. Tauri CLI 2.13.1 NSIS 템플릿(`pages/reinstall.nsh`) 기준으로 재설치 경로는 셋이다. (1) 설치 관리자가 passive일 때만(무인자 더블클릭은 `installer-hooks.nsh`가 passive로 바꾼다) 이전 제거 프로그램을 `/P`로 실행하며, 확인 페이지가 없어 확인란이 선택되지 않으므로 키가 유지된다. (2) 대화형 재설치에서는 `/P` 없이 실행되어 **앱 데이터 삭제** 확인란이 있는 제거 확인 페이지가 보인다. 사용자가 확인란을 고르지 않으면 키가 유지되고, 고르면 일정 저장소와 함께 키도 지워진다. (3) `/S` 재설치는 재설치 페이지를 건너뛰어 이전 제거 프로그램을 실행하지 않는다. 제거 후 남은 키는 다시 설치하면 자동으로 불러온다. PC 인계 절차의 기본 경로는 **앱 설정에서 키 삭제**다.
+- **PC 인계.** 키가 Windows 계정에 남으므로 앱 종료만으로는 정리되지 않는다. 인계 전에 설정에서 키를 삭제한다. 앱을 제거하면서 정리할 때는 **앱 데이터 삭제**를 선택한다. 공용 Windows 계정에서는 같은 계정 사용자가 저장된 키로 AI 기능을 쓸 수 있다. 로컬 삭제는 발급처의 키 폐기가 아니다. 이전 PC에 접근할 수 없거나 노출이 의심되면 발급처에서 기존 키를 폐기하고 재발급한다.
+- **발급 안내 링크.** 키 입력란 바로 위, 안내 목록 아래에 **개인 API 키 발급받으러 가기 ↗** 버튼을 둔다(`id="guide"`). 미등록 첫 화면과 설정 화면에 모두 보인다. `<a href>`가 아니라 링크 모양의 `<button type="button">`으로 만들어 WebView가 직접 이동하지 않게 하고 `exaone_open_guide()`만 호출한다. `trial` 창의 `on_navigation(local)`은 외부 이동을 계속 거부한다. 허용 URL은 Rust 상수 하나로 고정한다. 화면에서 URL이나 인자를 받지 않는다. `tauri-plugin-opener`/`shell` 플러그인은 추가하지 않고 capability도 바꾸지 않는다. 열기에 실패한 경우에만 주소 `https://docs.exaone.ai/ko/docs/overview`를 선택 가능한 텍스트로 보여 준다.
 
 ### 10.3 개인 일정과 인사이동 시 백업·복원 (MOVE-01 설계 확정)
 
@@ -783,7 +832,7 @@ CI가 세 가지 산출물을 만든다. 사용자는 GitHub Actions 실행 결�
 1. **개인 데이터 잠금**. 공용 PC와 공용 Windows 계정에서도 개인별 로컬 일정 저장소를 별도 잠금 암호로 암호화한다. 시작 시 잠그고 자리 비움·Windows 잠금·사용자 전환 때 다시 잠근다. 잠금 중에는 일정 내용과 개인 알림을 노출하지 않고 잠금을 해제할 때 놓친 알림을 보여 준다. 공용 계정에서 다른 사람이 앱을 사용할 수 있으므로 인계 전에는 수동으로도 잠근다.
 2. **내보내기**. 잠금을 해제한 사용자의 일정 ID, 내용, 시간대, 반복·예외, 완료 상태, 알림 규칙과 발송 이력만 내보낸다. API 키, 인증정보, 잠금 암호, 첨부 파일과 로컬 경로는 제외한다. 별도 백업 암호로 무결성을 검증할 수 있게 암호화하고 기관이 허용한 위치에 저장한다. 평문 임시 파일을 만들지 않는다. 백업 암호를 잃으면 해당 파일은 복구할 수 없다. 원본에 접근할 수 있을 때 새 백업을 만든다.
 3. **불러오기**. 새 PC에서 대상 개인 저장소를 만들거나 잠금을 해제한다. 백업 암호와 무결성, 형식 버전, 크기, 일정 필드와 반복 규칙을 검증한 뒤 추가·중복·충돌 건수를 먼저 표시한다. ID와 내용이 같으면 건너뛰고 동일 ID의 내용이 다르면 사용자가 기존 유지 또는 교체를 고른다. 확인 후 일정과 알림 상태를 한 트랜잭션에 반영한다. 실패·취소 시 기존 데이터를 유지한다. 성공 후 발송 이력에 따라 알림을 재구성해 중복 발송을 방지한다.
-4. **이전 PC 정리**. 새 PC에서 일정 건수, 반복 일정, 다음 알림을 확인한다. 백업이나 복원만으로 원본을 자동 삭제하지 않는다. 이전 PC에서 본인 저장소 잠금을 해제하고 별도 삭제 확인을 거쳐 해당 사용자 데이터와 예약 알림을 정리한다. API 키도 따로 지우고 앱을 종료한다. 이전 PC에 접근할 수 없으면 담당 부서에 정리를 요청한다. 새 PC에서 기존 PC를 원격 삭제하지 않는다.
+4. **이전 PC 정리**. 새 PC에서 일정 건수, 반복 일정, 다음 알림을 확인한다. 백업이나 복원만으로 원본을 자동 삭제하지 않는다. 이전 PC에서 본인 저장소 잠금을 해제하고 별도 삭제 확인을 거쳐 해당 사용자 데이터와 예약 알림을 정리한다. API 키도 설정의 **키 삭제**로 Windows 자격 증명 관리자에서 따로 지우고 앱을 종료한다(§10.2). 이전 PC에 접근할 수 없으면 담당 부서에 정리를 요청한다. 새 PC에서 기존 PC를 원격 삭제하지 않는다.
 
 #### 일정 및 개인 데이터 설정 화면 계약
 
@@ -997,6 +1046,8 @@ S1/S2 결과에 따라 Tauri 유지 또는 WPF 셸 폴백을 결정한다(ADR로
 | R15 | 서명 안 된 MSIX 설치(`-AllowUnsigned`) 조건(미확인) | 관리자 없는 테스트 | 기본 경로는 인증서 1회 등록 |
 | R16 | 메인 포즈(입체)와 응용 포즈(평면) 스타일 차이 | 일관성 | 사용자 결정 |
 | R17 | 캐릭터 원본 저장소 보관(공사 IP) | 유출 | 비공개 저장소 |
+| R18 | 개인 EXAONE 키를 Windows 자격 증명 관리자에 저장(§10.2). 같은 Windows 계정의 프로세스와 공용 계정 사용자가 사용할 수 있고, 기관 그룹 정책이 저장을 막을 수 있음(미확인) | 키 노출·저장 실패 | 인계 전 키 삭제 안내, 제거 시 앱 데이터 삭제 선택, 실패 시 `credential_error` 표시 |
+| R19 | 한글 `productName`("안도미")에 따른 NSIS 빌드·한글 설치 경로·기존 `AndomiSpikeS1S2` 설치 정리(§8.4.1, 미확인) | 설치 실패, 이중 설치·이중 자동 실행 | 첫 CI에서 빌드·이전 설치 모의 정리 검사, 공사 PC 실기 |
 
 ## 17. 사용자 결정이 필요한 사항
 

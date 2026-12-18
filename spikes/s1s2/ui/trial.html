@@ -98,19 +98,20 @@
         <li><strong>API Key 발급하기</strong>를 눌러 본인 키를 만드세요.</li>
         <li>아래에 키를 붙여 넣고 등록하세요.</li>
       </ol>
-      <button id="guide">EXAONE 발급 페이지 열기 ↗</button>
+      <button type="button" id="guide" aria-describedby="guide-help">개인 API 키 발급받으러 가기 ↗</button>
+      <p id="guide-help">기본 브라우저에서 LG EXAONE 공식 안내 페이지가 열립니다.</p>
       <p id="address" hidden>브라우저에서 https://docs.exaone.ai/ko/docs/overview 를 여세요.</p>
     </div>
     <label for="key">본인이 발급받은 키</label>
     <input type="password" id="key" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <div class="row actions"><button id="save" class="primary">키 등록</button><button id="delete" hidden>키 삭제</button></div>
+    <div class="row actions"><button id="save" class="primary">저장하고 시작하기</button><button id="delete" hidden>키 삭제</button></div>
     <button id="test" class="wide" hidden>EXAONE 연결 시험</button>
   </section>
   <button id="retry" hidden>상태 다시 확인</button>
   </div>
   <footer>
     <span id="caution">시험용 자료만 입력하세요.</span>
-    <button id="lock" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>잠금 · 키 지우기</button>
+    <button id="lock" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>잠금</button>
   </footer>
   <dialog aria-labelledby="question">
     <h2 id="question"></h2>

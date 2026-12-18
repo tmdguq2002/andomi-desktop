@@ -220,20 +220,41 @@ jobs:
           Write-Host "removed app and certificate"
 
       - name: Smoke test (NSIS installer)
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           $keys = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*"
           $mine = { Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "Andomi*" } }
           $setup = "build/setup/${{ matrix.setup }}.exe"
           $trial = "${{ matrix.app }}" -eq "spike-s1s2"
+          # The uninstaller relaunches itself from %TEMP%, so -Wait may return early.
+          # NSIS 3.13 (bundled by Tauri 2.13.1) runs the copy as %TEMP%\~nsu<N>.tmp\Un.exe.
+          # Its uninstall key goes away before app data removal and NSIS_HOOK_POSTUNINSTALL,
+          # so wait for that copy to exit before judging what the uninstaller left behind.
+          function Wait-Removed {
+            for ($i = 0; $i -lt 30 -and (& $mine); $i++) { Start-Sleep -Seconds 1 }
+            $copies = @(Get-Process -Name Un -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "*\~nsu*.tmp\Un.exe" })
+            foreach ($copy in $copies) {
+              if (-not $copy.WaitForExit(60000)) { throw "uninstaller copy still running after 60 seconds" }
+            }
+          }
           if ($trial) {
-            $product = "AndomiSpikeS1S2"
+            # Korean productName built from code points: keep scripts free of Korean literals (PowerShell 5.1 reads BOM-less files as ANSI).
+            $product = [string]::new([char[]](0xC548, 0xB3C4, 0xBBF8))
+            $mine = { Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $product } }
             $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
             $link = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) "$product.lnk"
+            $cred = "kr.or.auc.andomi.spike-s1s2/exaone-api-key"
+            function Test-Credential {
+              $out = cmdkey "/list:$cred" | Out-String
+              $global:LASTEXITCODE = 0
+              return $out -match ('Target:.*' + [regex]::Escape($cred))
+            }
             function Check-AndomiInstall {
               $entry = & $mine
               if ($entry.DisplayName -ne $product) { throw "Andomi trial registration missing" }
-              $exe = Join-Path $entry.InstallLocation.Trim('"') "${{ matrix.exe }}"
+              $dir = $entry.InstallLocation.Trim('"')
+              if ($dir -ne (Join-Path $env:LOCALAPPDATA $product)) { throw "unexpected install folder" }
+              $exe = Join-Path $dir "${{ matrix.exe }}"
               if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "installed exe missing" }
               if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { throw "desktop shortcut missing" }
               $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
@@ -242,10 +263,29 @@ jobs:
               if ($startup -ne ('"' + $exe + '"')) { throw "wrong login registration" }
               Write-Host "shortcut and login registration point to installed exe"
             }
+            # A previous English-named installation whose uninstaller is gone. The new
+            # installer must remove its registration, login entry and shortcuts.
+            $old = "AndomiSpikeS1S2"
+            $oldKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$old"
+            $oldDir = Join-Path $env:LOCALAPPDATA $old
+            $oldLinks = @(
+              (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) "$old.lnk"),
+              (Join-Path ([Environment]::GetFolderPath('Programs')) "$old.lnk")
+            )
+            New-Item -Path $oldKey -Force | Out-Null
+            Set-ItemProperty -LiteralPath $oldKey -Name DisplayName -Value $old
+            Set-ItemProperty -LiteralPath $oldKey -Name InstallLocation -Value ('"' + $oldDir + '"')
+            Set-ItemProperty -LiteralPath $oldKey -Name UninstallString -Value ('"' + (Join-Path $oldDir "uninstall.exe") + '"')
+            Set-ItemProperty -LiteralPath $runKey -Name $old -Value ('"' + (Join-Path $oldDir "${{ matrix.exe }}") + '"')
+            foreach ($l in $oldLinks) { Set-Content -LiteralPath $l -Value "fake previous shortcut" }
             # Wait for the installer only. Its child application is meant to stay open.
             $installer = Start-Process $setup -PassThru
             if (-not $installer.WaitForExit(90000) -or $installer.ExitCode -ne 0) { throw "no-argument installation failed" }
             Check-AndomiInstall
+            if (Test-Path -LiteralPath $oldKey) { throw "previous installation still registered" }
+            if ((Get-Item -LiteralPath $runKey).GetValueNames() -contains $old) { throw "previous login registration not removed" }
+            foreach ($l in $oldLinks) { if (Test-Path -LiteralPath $l) { throw "previous shortcut not removed: $l" } }
+            Write-Host "previous English-named installation cleaned up"
             Start-Sleep -Seconds 10
             $running = Get-Process -Name "${{ matrix.process }}" -ErrorAction Stop
             if (@($running).Count -ne 1) { throw "expected one auto-launched trial" }
@@ -254,16 +294,36 @@ jobs:
           }
           $silent = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
           if ($silent.ExitCode -ne 0) { throw "silent install failed" }
-          if ($trial) { Check-AndomiInstall }
+          if ($trial) {
+            Check-AndomiInstall
+            # Dummy value only; never a real key.
+            cmdkey "/generic:$cred" /user:EXAONE /pass:ci-dummy-not-a-key | Out-Null
+            if ($LASTEXITCODE -or -not (Test-Credential)) { throw "could not store the dummy credential" }
+          }
           $app = & $mine
           if (-not $app) { throw "dev installer did not register an app" }
           Write-Host "installed as '$($app.DisplayName)' in $($app.InstallLocation)"
           Start-Process $app.UninstallString.Trim('"') -ArgumentList "/S" -Wait
-          Start-Sleep -Seconds 5
+          Wait-Removed
           if (& $mine) { throw "dev installer left the app registered" }
           if ($trial) {
             if (Test-Path -LiteralPath $link) { throw "trial desktop shortcut not removed" }
             if ((Get-Item -LiteralPath $runKey).GetValueNames() -contains $product) { throw "trial login registration not removed" }
+            if (-not (Test-Credential)) { throw "plain uninstall removed the saved key" }
+            Write-Host "plain uninstall kept the saved key"
+            $again = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
+            if ($again.ExitCode -ne 0) { throw "silent reinstall failed" }
+            Check-AndomiInstall
+            $app = & $mine
+            Start-Process $app.UninstallString.Trim('"') -ArgumentList "/S /DELETEAPPDATA" -Wait
+            Wait-Removed
+            if (& $mine) { throw "uninstall with app data removal left the app registered" }
+            for ($i = 0; $i -lt 30 -and (Test-Credential); $i++) { Start-Sleep -Seconds 1 }
+            if (Test-Credential) {
+              cmdkey "/delete:$cred" | Out-Null
+              throw "uninstall with app data removal left the saved key"
+            }
+            Write-Host "uninstall with app data removal deleted the saved key"
           }
           Write-Host "dev setup removed"
 

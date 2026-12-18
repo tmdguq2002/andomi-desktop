@@ -228,7 +228,7 @@ fn status_payload(app: &AppHandle, info: HwpStatus) -> Value {
     let p = panel(app);
     let mut value = json!({"hwp":info.hwp,"securityModule":if info.security_module{"registered"}else{"absent"},
         "mode":if p.expanded.load(SeqCst){"expanded"}else{"compact"},
-        "ai":if app.state::<AiState>().has_key(){"session"}else{"none"},
+        "ai":if app.state::<AiState>().has_key(){"saved"}else{"none"},
         "rules":p.rules(app).source});
     if let Some(version) = info.version {
         value["version"] = json!(version)

@@ -14,7 +14,7 @@
   let sendDelay = 30;
   const stub = {
     calls, failNext,
-    status: {hwp: "connected", version: "12.0", securityModule: "absent", mode: "compact", ai: "session", rules: "default"},
+    status: {hwp: "connected", version: "12.0", securityModule: "absent", mode: "compact", ai: "saved", rules: "default"},
     rulesWarning: null,
     logoAvailable: true,
     subscriptions: [],
@@ -131,7 +131,7 @@
     docs_templates: a => (keys(a, []), JSON.parse(JSON.stringify(templates))),
     docs_ai_preview: a => {
       keys(a, ["templateId", "fields", "includeSelection"]);
-      if (stub.status.ai !== "session") throw "invalid_key";
+      if (stub.status.ai !== "saved") throw "invalid_key";
       const t = templates.find(x => x.id === a.templateId);
       if (!t || typeof a.fields !== "object" || typeof a.includeSelection !== "boolean") throw "invalid_input";
       for (const f of t.fields) if (f.required && !String(a.fields[f.id] || "").trim()) throw "invalid_input";

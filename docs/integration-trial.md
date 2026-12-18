@@ -4,7 +4,7 @@
 
 ## 창과 구현 경계
 
-- `spikes/s1s2/src-tauri`가 기존 트레이에 **일정 및 AI 설정**을 추가한다. 창이 없으면 로컬 `trial.html`을 570×700 크기의 일반 창으로 열고, 있으면 그 창에 포커스를 준다. 창 라벨은 `trial`이다. 기존 `pet`에만 드롭과 위치 감시를 적용한다. 창 닫기와 앱 종료 시 열린 저장소를 잠그고 개인 키를 해제한다.
+- `spikes/s1s2/src-tauri`가 기존 트레이에 **일정 및 AI 설정**을 추가한다. 창이 없으면 로컬 `trial.html`을 570×700 크기의 일반 창으로 열고, 있으면 그 창에 포커스를 준다. 창 라벨은 `trial`이다. 기존 `pet`에만 드롭과 위치 감시를 적용한다. 창 닫기와 앱 종료 시 열린 저장소를 잠근다. 개인 키는 Windows 자격 증명 관리자에 저장된 값을 유지하고, 앱 종료·잠금·무입력 시 메모리 캐시만 지운다([architecture.md §10.2](architecture.md#102-개인-exaone-키-관리-key-01), UX-CHANGE-01).
 - `spikes/s1s2/ui/trial.html`, `trial.css`, `trial.js`에서 일정과 AI 설정을 제공한다. 기본 CSP를 유지하고 로컬 스크립트만 사용한다. HTML로 사용자 입력을 해석하지 않는다. 민감한 값은 웹 저장소, URL, 로그, 클립보드에 복사하지 않는다. 암호와 키는 가린 상태로 입력하고 요청 후 지운다.
 - Rust 코어는 사용자 데이터 명령 호출자가 로컬 `trial` 창인지 확인한다. 파일 대화상자, 암호화와 외부 연결은 코어에서만 실행한다. 암호 연산과 네트워크 대기 중 창을 멈추지 않는다. 쓰기는 직렬화하고 중복 실행이나 폐기된 세션의 늦은 결과로 유효한 데이터를 바꾸지 않는다.
 
@@ -21,12 +21,13 @@
 | `trial_add` | title, startAt | 저장에 성공한 뒤 일정 응답 |
 | `trial_export` | password, confirmation | 새 백업 저장 후 일정 응답 |
 | `trial_import` | password, confirmed=true | 일정이 없는 열린 저장소에만 복원하고 일정 응답 |
-| `exaone_key_status` | 없음 | `none` 또는 `session` |
-| `exaone_key_save` | key | `session` |
-| `exaone_key_delete` | 없음 | `none` |
+| `exaone_key_status` | 없음 | `none` 또는 `saved`(Windows 자격 증명 관리자에 저장됨) |
+| `exaone_key_save` | key | 자격 증명 관리자에 저장한 뒤 `saved` |
+| `exaone_key_delete` | 없음 | 일정을 잠그고 저장된 자격 증명을 지운 뒤 `none` |
+| `exaone_open_guide` | 없음 | 고정 주소 `https://docs.exaone.ai/ko/docs/overview`를 기본 브라우저로 연 뒤 `ok` |
 | `exaone_test` | confirmed=true | 응답 확인 후 `ok` |
 
-실패는 문자열 코드로 구분한다. 입력·암호·파일 관련 코드는 `invalid_input`, `invalid_envelope`, `locked`, `busy`, `already_exists`, `cancelled`, `storage_error`다. AI 연결에서는 `invalid_key`, `authentication`, `rate_limit`, `connection`, `invalid_response`를 추가로 사용한다. UI는 예상하지 못한 오류도 일반 안내로 처리한다. 오류에 파일 경로, 인증 헤더, 키, 일정 내용, 외부 응답 원문을 넣지 않는다.
+실패는 문자열 코드로 구분한다. 입력·암호·파일 관련 코드는 `invalid_input`, `invalid_envelope`, `locked`, `busy`, `already_exists`, `cancelled`, `storage_error`다. AI 연결에서는 `invalid_key`, `authentication`, `rate_limit`, `connection`, `invalid_response`를 추가로 사용한다. 자격 증명 관리자 읽기·쓰기·삭제 실패는 `credential_error`다. 일정 저장소 오류 `storage_error`와 구분한다. UI는 예상하지 못한 오류도 일반 안내로 처리한다. 오류에 파일 경로, 인증 헤더, 키, 일정 내용, 외부 응답 원문을 넣지 않는다.
 
 ## 저장과 인계
 
@@ -38,7 +39,7 @@
 
 ## EXAONE 연결
 
-저장소 암호와 API 키는 독립적이다. 키 등록은 앱 메모리에서만 처리한다. 등록, 일정 동작, 설정 창을 여는 과정에서 API를 호출하지 않는다. 사용자가 아래 고정 문장을 미리 보고 연결 시험을 승인할 때마다 LG 공식 `https://api.exaone.ai/v1/chat/completions`에 한 번 요청한다.
+저장소 암호와 API 키는 독립적이다. 키는 현재 Windows 사용자의 자격 증명 관리자(`CRED_TYPE_GENERIC`, `CRED_PERSIST_LOCAL_MACHINE`, 대상 `kr.or.auc.andomi.spike-s1s2/exaone-api-key`)에 저장하고, 재실행하면 자동으로 불러온다. 저장값은 설정의 키 삭제나 앱 제거 때 **앱 데이터 삭제**를 선택한 경우에만 지운다. 저장에 실패하면 메모리에만 두지 않고 이전 상태를 유지한다. 등록, 일정 동작, 설정 창을 여는 과정에서 API를 호출하지 않는다. 사용자가 아래 고정 문장을 미리 보고 연결 시험을 승인할 때마다 LG 공식 `https://api.exaone.ai/v1/chat/completions`에 한 번 요청한다.
 
 > 연결 확인용입니다. 안녕하세요 라고만 답하세요.
 
@@ -51,4 +52,4 @@
 1. 트레이에서 설정을 두 번 열어 한 창만 나타나는지 확인한다. 기존 캐릭터를 움직이고 카드에 연습 파일을 놓아 본다.
 2. 가상 일정 한 건을 추가해 잠금과 재실행 후 다시 열고, 오답 암호에서 내용이 노출되지 않는지 확인한다.
 3. 다른 암호로 백업하고 빈 별도 시험 환경에서 복원한다. 일정이 있는 환경, 손상된 백업, 잘못된 암호, 대화상자 취소도 확인한다.
-4. 키 등록과 교체, 삭제, 창 닫기 후 상태를 검사한다. 실제 외부 요청은 사용자 본인이 연결 시험에 동의한 경우에만 수행한다.
+4. 키 등록과 교체, 삭제, 창 닫기 후 상태를 검사한다. 앱 재실행 후 키가 자동으로 불러와지는지, 잠금·5분 무입력 후 키 재입력 없이 메뉴로 돌아오고 일정만 잠기는지, 키 삭제 후 자격 증명 관리자에서 항목이 사라지는지 확인한다. 실제 외부 요청은 사용자 본인이 연결 시험에 동의한 경우에만 수행한다.

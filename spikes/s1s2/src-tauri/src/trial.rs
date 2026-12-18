@@ -383,7 +383,8 @@ pub async fn calendar_add(win: WebviewWindow, title: String, start_at: String) -
     calendar_run(win, Request::Add(title, start_at)).await
 }
 
-/// Deletes the personal key, locks the store and closes both windows so no
+/// Drops the in-memory copy of the personal key (the key saved in the Windows
+/// Credential Manager stays), locks the store and closes both windows so no
 /// schedule stays visible in the bubble.
 #[tauri::command]
 pub async fn calendar_lock(win: WebviewWindow) -> Result<&'static str> {

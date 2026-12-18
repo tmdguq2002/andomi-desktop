@@ -1,15 +1,161 @@
-//! Session-only personal key. Each confirmed request carries one message.
+//! Personal key kept in the Windows Credential Manager. Each confirmed request
+//! carries one message.
 use crate::trial::authorize;
 use serde_json::{json, Value};
 use std::{io::Read, sync::Mutex, time::Duration};
-use tauri::{Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use zeroize::Zeroizing;
 
 const ENDPOINT: &str = "https://api.exaone.ai/v1/chat/completions";
 const PROMPT: &str = "연결 확인용입니다. 안녕하세요 라고만 답하세요.";
+/// The only page `exaone_open_guide` opens. The UI never passes a URL.
+const GUIDE_URL: &str = "https://docs.exaone.ai/ko/docs/overview";
+/// `<identifier>/exaone-api-key`; `installer-hooks.nsh` deletes the same name.
+pub(crate) const TARGET: &str = "kr.or.auc.andomi.spike-s1s2/exaone-api-key";
 const MAX_REPLY: usize = 65_536;
 type Reply = Result<&'static str, &'static str>;
 type Chat = Result<String, &'static str>;
+
+/// Persistent key storage. Errors carry the Win32 error number for the log.
+pub(crate) trait KeyStore: Send + Sync {
+    fn read(&self) -> Result<Option<Zeroizing<String>>, u32>;
+    /// Replaces any stored value.
+    fn write(&self, key: &str) -> Result<(), u32>;
+    /// Succeeds when nothing is stored.
+    fn delete(&self) -> Result<(), u32>;
+}
+
+#[cfg(windows)]
+pub(crate) struct CredentialStore {
+    target: Vec<u16>,
+}
+
+#[cfg(windows)]
+impl CredentialStore {
+    pub(crate) fn new(target: &str) -> Self {
+        Self {
+            target: target.encode_utf16().chain(Some(0)).collect(),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn win32(error: &windows::core::Error) -> u32 {
+    let hr = error.code().0 as u32;
+    if hr & 0xFFFF_0000 == 0x8007_0000 {
+        hr & 0xFFFF
+    } else {
+        hr
+    }
+}
+
+#[cfg(windows)]
+impl KeyStore for CredentialStore {
+    fn read(&self) -> Result<Option<Zeroizing<String>>, u32> {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::ERROR_NOT_FOUND;
+        use windows::Win32::Security::Credentials::{
+            CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
+        };
+        use zeroize::Zeroize;
+        let mut found: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: NUL-terminated UTF-16 target; `found` receives a buffer that
+        // is released with CredFree below.
+        let read = unsafe {
+            CredReadW(
+                PCWSTR(self.target.as_ptr()),
+                CRED_TYPE_GENERIC,
+                None,
+                &mut found,
+            )
+        };
+        if let Err(error) = read {
+            let code = win32(&error);
+            return if code == ERROR_NOT_FOUND.0 {
+                Ok(None)
+            } else {
+                Err(code)
+            };
+        }
+        if found.is_null() {
+            return Err(0);
+        }
+        // SAFETY: CredReadW succeeded, so `found` points to a valid CREDENTIALW
+        // whose blob holds `CredentialBlobSize` bytes until CredFree.
+        unsafe {
+            let credential = &*found;
+            let size = credential.CredentialBlobSize as usize;
+            let key = if credential.CredentialBlob.is_null() || size == 0 {
+                Zeroizing::new(String::new())
+            } else {
+                let blob = std::slice::from_raw_parts_mut(credential.CredentialBlob, size);
+                // A value that is not UTF-8 fails validation as an empty key.
+                let key = Zeroizing::new(std::str::from_utf8(blob).unwrap_or("").to_owned());
+                blob.zeroize();
+                key
+            };
+            CredFree(found as *const std::ffi::c_void);
+            Ok(Some(key))
+        }
+    }
+
+    fn write(&self, key: &str) -> Result<(), u32> {
+        use windows::core::PWSTR;
+        use windows::Win32::Security::Credentials::{
+            CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+        };
+        let mut target = self.target.clone();
+        let mut user: Vec<u16> = "EXAONE\0".encode_utf16().collect();
+        let blob = Zeroizing::new(key.as_bytes().to_vec());
+        let credential = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: PWSTR(target.as_mut_ptr()),
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_ptr() as *mut u8,
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            UserName: PWSTR(user.as_mut_ptr()),
+            ..Default::default()
+        };
+        // SAFETY: every pointer in `credential` outlives the call; CredWriteW
+        // only reads the blob.
+        unsafe { CredWriteW(&credential, 0) }.map_err(|e| win32(&e))
+    }
+
+    fn delete(&self) -> Result<(), u32> {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::ERROR_NOT_FOUND;
+        use windows::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
+        // SAFETY: NUL-terminated UTF-16 target.
+        match unsafe { CredDeleteW(PCWSTR(self.target.as_ptr()), CRED_TYPE_GENERIC, None) } {
+            Ok(()) => Ok(()),
+            Err(error) if win32(&error) == ERROR_NOT_FOUND.0 => Ok(()),
+            Err(error) => Err(win32(&error)),
+        }
+    }
+}
+
+/// Process-local store for non-Windows builds and tests. Clones share the value.
+#[cfg(any(test, not(windows)))]
+#[derive(Clone, Default)]
+pub(crate) struct MemoryStore(std::sync::Arc<Mutex<Option<Zeroizing<String>>>>);
+
+#[cfg(any(test, not(windows)))]
+impl KeyStore for MemoryStore {
+    fn read(&self) -> Result<Option<Zeroizing<String>>, u32> {
+        let value = self.0.lock().map_err(|_| 0u32)?;
+        Ok(value
+            .as_ref()
+            .map(|key| Zeroizing::new(key.as_str().to_owned())))
+    }
+    fn write(&self, key: &str) -> Result<(), u32> {
+        *self.0.lock().map_err(|_| 0u32)? = Some(Zeroizing::new(key.to_owned()));
+        Ok(())
+    }
+    fn delete(&self) -> Result<(), u32> {
+        *self.0.lock().map_err(|_| 0u32)? = None;
+        Ok(())
+    }
+}
 
 #[derive(Default)]
 struct Session {
@@ -18,52 +164,148 @@ struct Session {
     busy: bool,
 }
 
-#[derive(Default)]
-pub struct AiState(Mutex<Session>);
+/// IPC error code plus, for credential failures, the event and Win32 number
+/// that go to the log. Never the key or the target.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Fault {
+    code: &'static str,
+    event: Option<(&'static str, u32)>,
+}
 
-impl AiState {
-    pub fn has_key(&self) -> bool {
-        self.0.lock().is_ok_and(|session| session.key.is_some())
+impl From<&'static str> for Fault {
+    fn from(code: &'static str) -> Self {
+        Self { code, event: None }
+    }
+}
+
+impl Fault {
+    fn credential(event: &'static str, number: u32) -> Self {
+        Self {
+            code: "credential_error",
+            event: Some((event, number)),
+        }
     }
 
+    fn report(self, app: &AppHandle) -> &'static str {
+        if let Some((event, number)) = self.event {
+            if let Some(spike) = app.try_state::<std::sync::Arc<crate::Spike>>() {
+                spike.log.line("key", format!("{event} (error {number})"));
+            }
+        }
+        self.code
+    }
+}
+
+fn valid(key: &str) -> bool {
+    (1..=1024).contains(&key.len())
+        && key != "PENDING_USER_INPUT"
+        && key.bytes().all(|b| b.is_ascii_graphic())
+}
+
+pub struct AiState {
+    store: Box<dyn KeyStore>,
+    session: Mutex<Session>,
+}
+
+impl Default for AiState {
+    fn default() -> Self {
+        #[cfg(windows)]
+        let store = CredentialStore::new(TARGET);
+        #[cfg(not(windows))]
+        let store = MemoryStore::default();
+        Self::with_store(Box::new(store))
+    }
+}
+
+impl AiState {
+    pub(crate) fn with_store(store: Box<dyn KeyStore>) -> Self {
+        Self {
+            store,
+            session: Mutex::new(Session::default()),
+        }
+    }
+
+    /// Fills an empty cache from the store. A stored value that fails
+    /// validation counts as no key and is left for the next save to replace.
+    fn load(&self, session: &mut Session) -> Result<bool, Fault> {
+        if session.key.is_none() {
+            match self.store.read() {
+                Ok(Some(key)) if valid(&key) => session.key = Some(key),
+                Ok(_) => (),
+                Err(number) => return Err(Fault::credential("credential read failed", number)),
+            }
+        }
+        Ok(session.key.is_some())
+    }
+
+    fn status(&self) -> Result<&'static str, Fault> {
+        let mut session = self.session.lock().map_err(|_| "storage_error")?;
+        Ok(if self.load(&mut session)? {
+            "saved"
+        } else {
+            "none"
+        })
+    }
+
+    /// True when a key is cached or stored. Unreadable storage counts as none.
+    pub fn has_key(&self) -> bool {
+        self.session
+            .lock()
+            .is_ok_and(|mut session| self.load(&mut session).unwrap_or(false))
+    }
+
+    /// Drops the cached key and abandons pending replies. The stored key stays.
     pub fn clear(&self) {
-        let mut session = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
         session.key = None;
         session.generation = session.generation.wrapping_add(1);
     }
 
-    fn save(&self, input: String) -> Reply {
+    fn save(&self, input: String) -> Result<&'static str, Fault> {
         let input = Zeroizing::new(input);
         let key = input.trim();
-        if !(1..=1024).contains(&key.len())
-            || key == "PENDING_USER_INPUT"
-            || !key.bytes().all(|b| b.is_ascii_graphic())
-        {
-            return Err("invalid_key");
+        if !valid(key) {
+            return Err("invalid_key".into());
         }
-        let mut session = self.0.lock().map_err(|_| "storage_error")?;
+        let mut session = self.session.lock().map_err(|_| "storage_error")?;
+        // No in-memory fallback: a failed write keeps the previous state.
+        self.store
+            .write(key)
+            .map_err(|number| Fault::credential("credential write failed", number))?;
         session.key = Some(Zeroizing::new(key.to_owned()));
         session.generation = session.generation.wrapping_add(1);
-        Ok("session")
+        Ok("saved")
     }
 
-    fn begin(&self, confirmed: bool) -> Result<u64, &'static str> {
+    /// Removes the stored key. Holding the lock keeps a concurrent load from
+    /// caching the value that is being deleted.
+    fn delete(&self) -> Result<&'static str, Fault> {
+        let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        session.key = None;
+        session.generation = session.generation.wrapping_add(1);
+        self.store
+            .delete()
+            .map_err(|number| Fault::credential("credential delete failed", number))?;
+        Ok("none")
+    }
+
+    fn begin(&self, confirmed: bool) -> Result<u64, Fault> {
         if !confirmed {
-            return Err("cancelled");
+            return Err("cancelled".into());
         }
-        let mut session = self.0.lock().map_err(|_| "storage_error")?;
+        let mut session = self.session.lock().map_err(|_| "storage_error")?;
         if session.busy {
-            return Err("busy");
+            return Err("busy".into());
         }
-        if session.key.is_none() {
-            return Err("invalid_key");
+        if !self.load(&mut session)? {
+            return Err("invalid_key".into());
         }
         session.busy = true;
         Ok(session.generation)
     }
 
     fn finish(&self, generation: u64, reply: Chat) -> Chat {
-        let mut session = self.0.lock().map_err(|_| "storage_error")?;
+        let mut session = self.session.lock().map_err(|_| "storage_error")?;
         session.busy = false;
         if generation != session.generation {
             return Err("cancelled");
@@ -80,27 +322,22 @@ impl AiState {
 #[tauri::command]
 pub async fn exaone_key_status(win: WebviewWindow, state: State<'_, AiState>) -> Reply {
     authorize(&win)?;
-    let session = state.0.lock().map_err(|_| "storage_error")?;
-    Ok(if session.key.is_some() {
-        "session"
-    } else {
-        "none"
-    })
+    state.status().map_err(|f| f.report(win.app_handle()))
 }
 
 #[tauri::command]
 pub async fn exaone_key_save(win: WebviewWindow, state: State<'_, AiState>, key: String) -> Reply {
     authorize(&win)?;
-    let result = state.save(key)?;
+    let result = state.save(key).map_err(|f| f.report(win.app_handle()))?;
     crate::docs_helper::key_changed(win.app_handle());
     Ok(result)
 }
 
 #[tauri::command]
-pub async fn exaone_key_delete(win: WebviewWindow) -> Reply {
+pub async fn exaone_key_delete(win: WebviewWindow, state: State<'_, AiState>) -> Reply {
     authorize(&win)?;
     crate::trial::lock_session(win.app_handle());
-    Ok("none")
+    state.delete().map_err(|f| f.report(win.app_handle()))
 }
 
 #[tauri::command]
@@ -121,9 +358,7 @@ pub async fn exaone_open_guide(win: WebviewWindow) -> Reply {
             ) -> *mut std::ffi::c_void;
         }
         let open: Vec<u16> = "open\0".encode_utf16().collect();
-        let url: Vec<u16> = "https://docs.exaone.ai/ko/docs/overview\0"
-            .encode_utf16()
-            .collect();
+        let url: Vec<u16> = GUIDE_URL.encode_utf16().chain(Some(0)).collect();
         // SAFETY: static HTTPS destination, valid NUL-terminated UTF-16 pointers,
         // no parameters, no user-supplied paths or shell command line.
         let rc = unsafe {
@@ -244,7 +479,7 @@ fn probe(
         .build()
         .map_err(|_| "connection")?;
     let request = {
-        let session = ai.0.lock().map_err(|_| "storage_error")?;
+        let session = ai.session.lock().map_err(|_| "storage_error")?;
         if generation != session.generation {
             return Err("cancelled");
         }
@@ -297,7 +532,7 @@ async fn transmit(
     limits: Limits,
     active: impl Fn() -> bool + Send + 'static,
 ) -> Chat {
-    let generation = state.begin(confirmed)?;
+    let generation = state.begin(confirmed).map_err(|f| f.report(&handle))?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         probe(
             &handle.state::<AiState>(),
@@ -366,7 +601,7 @@ mod tests {
                 "messages":[{"role":"user","content":question}]
             })
         );
-        let state = AiState::default();
+        let state = memory();
         assert!(!state.has_key());
         state.save(key.into()).unwrap();
         assert!(state.has_key());
@@ -380,24 +615,220 @@ mod tests {
         assert_eq!(state.finish(ticket, Ok("old".into())), Err("cancelled"));
     }
 
+    fn memory() -> AiState {
+        AiState::with_store(Box::new(MemoryStore::default()))
+    }
+
+    fn code<T>(result: Result<T, Fault>) -> Result<T, &'static str> {
+        result.map_err(|fault| fault.code)
+    }
+
+    /// Fails the chosen operations; otherwise behaves like `MemoryStore`.
+    #[derive(Default)]
+    struct FailingStore {
+        inner: MemoryStore,
+        read: bool,
+        write: bool,
+        delete: bool,
+    }
+
+    impl KeyStore for FailingStore {
+        fn read(&self) -> Result<Option<Zeroizing<String>>, u32> {
+            if self.read {
+                return Err(1312);
+            }
+            self.inner.read()
+        }
+        fn write(&self, key: &str) -> Result<(), u32> {
+            if self.write {
+                return Err(5);
+            }
+            self.inner.write(key)
+        }
+        fn delete(&self) -> Result<(), u32> {
+            if self.delete {
+                return Err(5);
+            }
+            self.inner.delete()
+        }
+    }
+
     #[test]
     fn key_session_and_confirmation() {
-        let state = AiState::default();
-        assert_eq!(state.begin(true), Err("invalid_key"));
+        let state = memory();
+        assert_eq!(code(state.begin(true)), Err("invalid_key"));
         for bad in ["", " ", "PENDING_USER_INPUT", "a\nb", &"a".repeat(1025)] {
-            assert_eq!(state.save(bad.to_owned()), Err("invalid_key"));
+            assert_eq!(code(state.save(bad.to_owned())), Err("invalid_key"));
         }
-        assert_eq!(state.save(" dummy ".into()), Ok("session"));
-        assert_eq!(state.begin(false), Err("cancelled"));
+        assert_eq!(code(state.save(" dummy ".into())), Ok("saved"));
+        assert_eq!(code(state.begin(false)), Err("cancelled"));
         let ticket = state.begin(true).unwrap();
-        assert_eq!(state.begin(true), Err("busy"));
+        assert_eq!(code(state.begin(true)), Err("busy"));
         state.clear();
         assert_eq!(state.finish(ticket, Ok("ok".into())), Err("cancelled"));
-        assert_eq!(state.begin(true), Err("invalid_key"));
+        // The stored key is loaded again after a lock.
+        let ticket = state.begin(true).unwrap();
+        assert_eq!(state.finish(ticket, Ok("ok".into())), Ok("ok".into()));
+        assert_eq!(code(state.delete()), Ok("none"));
+        assert_eq!(code(state.begin(true)), Err("invalid_key"));
         assert_eq!(
             payload(PROMPT)["messages"],
             json!([{"role":"user","content":PROMPT}])
         );
+    }
+
+    #[test]
+    fn saved_key_survives_restart_and_lock() {
+        let store = MemoryStore::default();
+        let first = AiState::with_store(Box::new(store.clone()));
+        assert_eq!(code(first.status()), Ok("none"));
+        assert_eq!(code(first.save(" mock-key-1 ".into())), Ok("saved"));
+        assert_eq!(
+            store.read().unwrap().as_deref().map(String::as_str),
+            Some("mock-key-1")
+        );
+
+        // A new process reads the stored key without asking again.
+        let second = AiState::with_store(Box::new(store.clone()));
+        assert!(second.session.lock().unwrap().key.is_none());
+        assert_eq!(code(second.status()), Ok("saved"));
+        assert!(second.has_key());
+
+        // Lock, idle and quit drop only the cache and cancel pending replies.
+        let ticket = second.begin(true).unwrap();
+        second.clear();
+        assert!(second.session.lock().unwrap().key.is_none());
+        assert!(store.read().unwrap().is_some());
+        assert_eq!(second.finish(ticket, Ok("late".into())), Err("cancelled"));
+        assert_eq!(code(second.status()), Ok("saved"));
+
+        // Deleting removes the stored value; other instances find nothing.
+        assert_eq!(code(second.delete()), Ok("none"));
+        assert!(store.read().unwrap().is_none());
+        assert_eq!(code(second.status()), Ok("none"));
+        assert_eq!(
+            code(AiState::with_store(Box::new(store)).status()),
+            Ok("none")
+        );
+        // Deleting a missing key succeeds.
+        assert_eq!(code(second.delete()), Ok("none"));
+    }
+
+    #[test]
+    fn credential_failures_keep_the_previous_state() {
+        // Write failure with nothing stored: still none, no memory fallback.
+        let state = AiState::with_store(Box::new(FailingStore {
+            write: true,
+            ..Default::default()
+        }));
+        assert_eq!(
+            state.save("mock-key".into()),
+            Err(Fault::credential("credential write failed", 5))
+        );
+        assert_eq!(code(state.status()), Ok("none"));
+        assert!(!state.has_key());
+
+        // Write failure over a saved key: the old key stays in use.
+        let inner = MemoryStore::default();
+        inner.write("old-key").unwrap();
+        let state = AiState::with_store(Box::new(FailingStore {
+            inner: inner.clone(),
+            write: true,
+            ..Default::default()
+        }));
+        assert_eq!(code(state.status()), Ok("saved"));
+        let ticket = state.begin(true).unwrap();
+        assert_eq!(code(state.save("new-key".into())), Err("credential_error"));
+        assert_eq!(state.finish(ticket, Ok("ok".into())), Ok("ok".into()));
+        assert_eq!(
+            state
+                .session
+                .lock()
+                .unwrap()
+                .key
+                .as_deref()
+                .map(String::as_str),
+            Some("old-key")
+        );
+        assert_eq!(
+            inner.read().unwrap().as_deref().map(String::as_str),
+            Some("old-key")
+        );
+
+        // Read failure: status reports it, requests do not start.
+        let state = AiState::with_store(Box::new(FailingStore {
+            read: true,
+            ..Default::default()
+        }));
+        assert_eq!(
+            state.status(),
+            Err(Fault::credential("credential read failed", 1312))
+        );
+        assert_eq!(code(state.begin(true)), Err("credential_error"));
+        assert!(!state.has_key());
+
+        // Delete failure is reported; the cache is gone either way.
+        let inner = MemoryStore::default();
+        inner.write("old-key").unwrap();
+        let state = AiState::with_store(Box::new(FailingStore {
+            inner,
+            delete: true,
+            ..Default::default()
+        }));
+        assert_eq!(code(state.delete()), Err("credential_error"));
+        assert!(state.session.lock().unwrap().key.is_none());
+    }
+
+    #[test]
+    fn invalid_stored_value_counts_as_none() {
+        for stored in ["", "PENDING_USER_INPUT", "a b", "키", &"a".repeat(1025)] {
+            let store = MemoryStore::default();
+            store.write(stored).unwrap();
+            let state = AiState::with_store(Box::new(store.clone()));
+            assert_eq!(code(state.status()), Ok("none"));
+            assert_eq!(code(state.begin(true)), Err("invalid_key"));
+            // Left in place until the next save replaces it.
+            assert!(store.read().unwrap().is_some());
+            assert_eq!(code(state.save("mock-key".into())), Ok("saved"));
+            assert_eq!(
+                store.read().unwrap().as_deref().map(String::as_str),
+                Some("mock-key")
+            );
+        }
+    }
+
+    #[test]
+    fn credential_target_matches_identifier_and_uninstaller() {
+        let conf: Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        let identifier = conf["identifier"].as_str().unwrap();
+        assert_eq!(TARGET, format!("{identifier}/exaone-api-key"));
+        let hooks = include_str!("../installer-hooks.nsh");
+        assert!(hooks.contains("CredDeleteW(w \"${BUNDLEID}/exaone-api-key\""));
+        // NSIS reads the hook file without a BOM; keep it ASCII.
+        assert!(hooks.is_ascii());
+        assert_eq!(conf["mainBinaryName"], "andomi-spike-s1s2");
+        assert_eq!(conf["productName"], "\u{C548}\u{B3C4}\u{BBF8}");
+        assert!(GUIDE_URL.starts_with("https://docs.exaone.ai/"));
+    }
+
+    /// Real Credential Manager round trip on a throwaway target.
+    #[cfg(windows)]
+    #[test]
+    fn credential_manager_round_trip() {
+        let target = format!("kr.or.auc.andomi.spike-s1s2/test-{}", uuid::Uuid::new_v4());
+        let store = CredentialStore::new(&target);
+        assert_eq!(store.read(), Ok(None));
+        assert_eq!(store.delete(), Ok(()));
+        store.write("mock-key-a").unwrap();
+        store.write("mock-key-b").unwrap();
+        assert_eq!(
+            store.read().unwrap().as_deref().map(String::as_str),
+            Some("mock-key-b")
+        );
+        store.delete().unwrap();
+        assert_eq!(store.read(), Ok(None));
+        assert_eq!(store.delete(), Ok(()));
     }
 
     #[test]

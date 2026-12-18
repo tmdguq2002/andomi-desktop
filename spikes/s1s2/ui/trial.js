@@ -17,8 +17,11 @@ const errors = {
   authentication: "EXAONE 인증에 실패했습니다. 발급받은 키를 확인하세요.",
   rate_limit: "EXAONE 사용 한도에 도달했습니다. 나중에 다시 시도하세요.",
   connection: "EXAONE에 연결할 수 없습니다. 네트워크를 확인하세요.",
-  invalid_response: "EXAONE 응답을 확인할 수 없습니다."
+  invalid_response: "EXAONE 응답을 확인할 수 없습니다.",
+  credential_error: "Windows 자격 증명 관리자를 사용할 수 없어 키를 저장하거나 확인하지 못했습니다. 잠시 후 다시 시도하세요."
 };
+// Any failure of "키 삭제" may leave the key in Credential Manager.
+const deleteFailed = "키를 삭제하지 못했습니다. 키가 이 PC에 남아 있을 수 있으니 잠시 후 다시 시도하세요.";
 let state = "unknown";
 let keyStatus = "unknown";
 let page = "home";
@@ -91,15 +94,16 @@ function clearChat() {
   $("safe").checked = false;
 }
 
+// Locking or closing only drops the schedule and chat; the key stays saved
+// in Windows Credential Manager, so keyStatus is left untouched here.
 function forget() {
   clearAgenda();
   clearChat();
-  keyStatus = "none";
   page = "home";
 }
 
 function render() {
-  const registered = keyStatus === "session";
+  const registered = keyStatus === "saved";
   const unlocked = state === "unlocked";
   const create = state === "empty";
   const blocked = importing && $("items").childElementCount > 0;
@@ -109,7 +113,7 @@ function render() {
   const pose = registered ? {chat:"celebrate",agenda:"soccer",transfer:"helmet",ai:"goggles"}[page] : "celebrate";
   const src = "sprites/app-" + (pose || "celebrate") + "@2x.png";
   if ($("pose").getAttribute("src") !== src) $("pose").src = src;
-  $("caution").textContent = registered ? "자리를 비울 땐 잠가 주세요." : "시험용 자료만 사용하세요. 창만 닫으면 키가 유지됩니다.";
+  $("caution").textContent = registered ? "자리를 비울 땐 잠가 주세요." : "시험용 자료만 사용하세요.";
   $("heading").textContent = registered
     ? {home:"무엇을 도와드릴까요?",chat:"AI 대화",agenda:"내 일정",transfer:"백업 및 복원",ai:"설정"}[page]
     : "안녕하세요, 안도미예요!";
@@ -138,11 +142,11 @@ function render() {
     : importing ? "파일을 만들 때 정한 백업 암호를 입력하세요. 현재의 빈 저장소에 일정을 복원합니다."
     : "개인 암호와 다른 긴 백업 암호를 정하세요. 잊어버리면 이 파일을 열 수 없습니다.";
   $("transfer-file").textContent = importing ? "복원 안내 보기" : "새 백업 파일 저장";
-  $("badge").textContent = {none:"미등록", session:"키 등록됨", unknown:"확인 필요"}[keyStatus];
+  $("badge").textContent = {none:"미등록", saved:"이 PC에 저장됨", unknown:"확인 필요"}[keyStatus];
   $("key-note").textContent = registered
-    ? "키를 교체하거나 삭제할 수 있어요. 삭제하면 일정도 잠깁니다."
-    : "AI 대화와 내 일정을 쓰려면 개인 키를 등록하세요. 키는 앱을 다시 실행할 때마다 입력해야 합니다. 등록할 때는 형식만 검사합니다.";
-  $("save").textContent = registered ? "키 교체" : "등록하고 시작하기";
+    ? "키가 이 PC에 저장되어 있어요. 교체하거나 삭제할 수 있고, 삭제하면 일정도 잠깁니다. PC를 넘기기 전에 꼭 삭제하세요."
+    : "AI 대화와 내 일정을 쓰려면 개인 키를 등록하세요. 키는 이 Windows 계정의 자격 증명 관리자에 저장되어 다음 실행 때 자동으로 불러옵니다. 등록할 때는 형식만 검사합니다.";
+  $("save").textContent = registered ? "키 교체" : "저장하고 시작하기";
   $("test").hidden = $("delete").hidden = !registered;
   for (const el of document.querySelectorAll("#menu, #lock, #content :is(button,input,textarea)")) el.disabled = busy;
   $("send").disabled = busy || !$("message").value.trim() || [...$("message").value].length > 2000;
@@ -173,7 +177,7 @@ function applyStatus(data, preserveDraft = false) {
   $("empty").hidden = data.items.length !== 0;
 }
 
-async function run(action, progress = "처리 중…") {
+async function run(action, progress = "처리 중…", failure) {
   if (busy) return;
   busy = true;
   // Supersede an in-flight silent reload and redo it once this command ends.
@@ -186,8 +190,14 @@ async function run(action, progress = "처리 중…") {
     notice(await action());
   } catch (error) {
     if (error === "locked") forget();
+    if (error === "credential_error") {
+      // The saved key could not be written or read: show "확인 필요" and
+      // the "상태 다시 확인" button until exaone_key_status answers again.
+      forget();
+      keyStatus = "unknown";
+    }
     const known = typeof error === "string" && Object.hasOwn(errors, error);
-    notice(known ? errors[error] : "요청을 처리할 수 없습니다. 이 창을 닫고 다시 열어 주세요.", true);
+    notice(failure ?? (known ? errors[error] : "요청을 처리할 수 없습니다. 이 창을 닫고 다시 열어 주세요."), true);
   } finally {
     busy = false;
     render();
@@ -231,7 +241,7 @@ async function refreshCalendarItems() {
 
 function keyRequest(command, args) {
   return invoke("exaone_key_" + command, args).then(status => {
-    if (status !== "none" && status !== "session") throw "storage_error";
+    if (status !== "none" && status !== "saved") throw "storage_error";
     keyStatus = status;
   });
 }
@@ -239,7 +249,7 @@ function keyRequest(command, args) {
 function load() {
   run(async () => {
     await keyRequest("status");
-    if (keyStatus !== "session") return forget();
+    if (keyStatus !== "saved") return forget();
     if (page === "agenda" || page === "transfer") applyStatus(await invoke("trial_status"));
   });
 }
@@ -286,7 +296,7 @@ async function withPassword(command, field, repeat, extra = {}) {
 errors.mismatch = "암호가 일치하지 않습니다. 두 칸에 같은 암호를 입력하세요.";
 
 function go(next) {
-  if (busy || dialog.open || keyStatus !== "session") return;
+  if (busy || dialog.open || keyStatus !== "saved") return;
   clearAgenda();
   $("message").value = "";
   $("length").textContent = "0 / 2,000";
@@ -315,7 +325,7 @@ $("lock").onclick = () => run(async () => {
   forget();
   render();
   await invoke("trial_lock");
-  return "일정을 잠그고 개인 키와 대화를 지웠습니다.";
+  return "일정을 잠그고 대화를 지웠습니다. 저장된 키는 유지됩니다.";
 });
 
 $("calendar").onclick = () => run(async () => {
@@ -357,15 +367,15 @@ $("save").onclick = () => run(async () => {
   await keyRequest("save", {key});
   clearChat();
   page = "home";
-  return "키 등록 완료 · 설정에서 연결을 확인하세요.";
+  return "키를 이 PC에 저장했어요 · 다음 실행부터 자동으로 불러옵니다. 설정에서 연결을 확인하세요.";
 });
 $("delete").onclick = () => {
   clearInputs();
-  ask("이 창에서 키를 지울까요?", "EXAONE에서 발급받은 키 자체는 유지됩니다.", "키 삭제", () => run(async () => {
+  ask("이 PC에 저장된 키를 삭제할까요?", "Windows 자격 증명 관리자에서 키를 지우고 일정을 잠급니다. EXAONE에서 발급받은 키 자체는 폐기되지 않습니다.", "키 삭제", () => run(async () => {
     await keyRequest("delete");
     forget();
-    return "등록한 키와 대화를 지우고 일정을 잠갔습니다.";
-  }));
+    return "저장된 키와 대화를 지우고 일정을 잠갔습니다.";
+  }, undefined, deleteFailed));
 };
 $("test").onclick = () => {
   clearInputs();
@@ -376,9 +386,16 @@ $("test").onclick = () => {
 };
 $("guide").onclick = () => run(async () => {
   clearInputs();
-  $("address").hidden = false;
-  await invoke("exaone_open_guide");
-  return "기본 브라우저에서 LG EXAONE 발급 페이지를 확인하세요.";
+  $("address").hidden = true;
+  try {
+    await invoke("exaone_open_guide");
+  } catch (error) {
+    // Only when the default browser could not be opened, show the fixed
+    // address as selectable text. The WebView itself never navigates.
+    $("address").hidden = false;
+    throw error;
+  }
+  return "기본 브라우저에서 EXAONE 안내 페이지를 열었어요. 발급받은 키를 아래에 붙여 넣으세요.";
 });
 
 function bubble(text, mine) {

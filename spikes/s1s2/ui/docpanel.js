@@ -99,7 +99,7 @@ const make = (tag, cls, value) => { const el = document.createElement(tag); if (
 const isStr = v => typeof v === "string";
 const connected = () => status.hwp === "connected";
 const readable = () => status.hwp === "connected" || status.hwp === "readonly";
-const aiReady = () => status.ai === "session";
+const aiReady = () => status.ai === "saved";
 
 function seoulToday() {
   const p = {};
@@ -173,7 +173,7 @@ function renderStateList() {
     ["버전", isStr(status.version) ? status.version : "-"],
     ["보안 모듈", status.securityModule === "registered" ? "등록됨" : "없음"],
     ["서식 규칙", {default: "기본값", user: "사용자 파일", user_invalid: "사용자 파일 오류 · 기본값 사용"}[status.rules] || "기본값"],
-    ["AI 키", aiReady() ? "이번 세션에 등록됨" : "없음"]
+    ["AI 키", aiReady() ? "이 PC에 저장됨" : "없음"]
   ];
   const dl = $("state-list");
   dl.replaceChildren();

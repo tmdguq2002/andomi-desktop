@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "AndomiSpikeS1S2",
+  "productName": "안도미",
   "mainBinaryName": "andomi-spike-s1s2",
   "version": "0.1.0",
   "identifier": "kr.or.auc.andomi.spike-s1s2",
