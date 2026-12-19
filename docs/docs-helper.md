@@ -1,9 +1,10 @@
 # OFC-00 · 공문서 도우미 설계 (1차 배포 범위)
 
 - 상태: 설계 v1 (2026-12-18). 구현 작업은 [tasks.md](tasks.md#공문서-도우미-1차)의 OFC-01~05와 OFC-QA다.
+- **엔진 교체(2026-12-19)**: 한글 COM 대신 [rhwp](https://github.com/edwardkim/rhwp) 0.9.2로 HWP/HWPX **파일**을 직접 만들고 고친다. 상세 명세는 [design/rhwp-migration.md](design/rhwp-migration.md)다. 이 문서의 §2(한글 자동화), §3.3(도킹), §5.3의 실행기·§5.4(되돌리기), §6의 `[표지 넣기]` 절차, §9.2(COM 시험)는 더 이상 쓰지 않는다. 파서(§5.1~5.2), 조판 모델, 서식 규칙(§4), AI 양식과 전송 확인(§7)은 그대로다. `hwp_com.rs`와 `docs_helper/tracking.rs`는 컴파일에서만 빠져 있고, Windows 실기 검증 뒤 지운다.
 - 대상: [통합 시험판](integration-trial.md)(`spikes/s1s2`)에 공문서 도우미 창을 하나 더 붙인다. 별도 창을 추가하는 방식은 [바탕화면 달력](calendar.md)과 같다.
 - 확정된 사용자 결정. 이 문서에서 다시 논의하지 않는다.
-  1. 지금 열려 있는 한글 문서를 한컴오피스 한글 자동화(HwpObject COM)로 직접 고친다. Windows 전용이고 한글이 설치돼 있어야 한다. 한글이 없으면 도우미는 "한글 필요" 상태로 비활성화한다.
+  1. ~~지금 열려 있는 한글 문서를 한글 자동화(COM)로 고친다.~~ → 2026-12-19 결정으로 파일 기반이다. (a) 마크다운이나 AI 양식으로 새 HWPX를 만들고, (b) 기존 HWP/HWPX를 열어 서식을 적용한 뒤 **다른 이름으로** 저장한다. 원본은 덮어쓰지 않는다. 한글 설치 여부와 상관없이 동작한다.
   2. 문서 내용은 **보낼 때마다 확인 대화상자**에서 전송 내용을 보여 주고 직원이 명시적으로 승인한 경우에만 EXAONE에 보낸다. 조용히 보내는 경로는 없다.
   3. 1차 범위는 팔레트, 글머리, 표지, 마크다운↔공문서(되돌리기 포함), AI 양식이다. 명패·참석명단, 차트, 안양시 지도, 공사 전용 서식 패키지는 2차로 미루고 확장 지점만 둔다.
 - 기존 문서와의 관계
@@ -23,18 +24,18 @@ flowchart LR
     TRIAL[trial 창<br/>말풍선 메뉴] -->|docs_show| CORE
     DOCP[docpanel 창<br/>팔레트·작업 시트] -->|invoke docs_*| CORE[Rust 코어<br/>docs_helper.rs]
     CORE --> FMT[andomi-docfmt<br/>순수 Rust: 규칙·파서·조판·역변환·양식]
-    CORE --> STA[hwp-sta 스레드<br/>HwpDriver 구현 hwp_com.rs]
-    CORE --> DOCK[dock 감시<br/>WinEvent 훅]
+    CORE --> HWPDOC[andomi-hwpdoc<br/>rhwp: DocOp → HWPX/HWP 바이트]
+    CORE --> FILE[docs_helper/file.rs<br/>열기·저장 대화상자, 원자적 쓰기]
     CORE --> AI[trial_ai.rs<br/>AiState·EXAONE 전송]
   end
-  STA -- out-of-proc COM<br/>IDispatch 늦은 바인딩 --> HWP[Hwp.exe<br/>사용자가 연 문서]
-  DOCK -. HWND 위치·최소화·전경 .-> HWP
+  FILE -- 원본은 읽기만 --> DISK[(사용자가 고른<br/>.hwp/.hwpx)]
   AI -- 확인 후 1회 --> EX[(api.exaone.ai)]
 ```
 
 - **andomi-docfmt**(새 순수 crate, `crates/andomi-docfmt`, workspace `default-members`에 포함): 서식 규칙(JSON), 마크다운 방언 파서, 조판 모델(`DocOp` 계획), 역변환, 변환 기록 지문, AI 양식 렌더링, 도킹 좌표 계산을 맡는다. Windows나 Tauri에 의존하지 않으므로 Linux에서 단위 테스트한다. `HwpDriver` 트레이트와 모의 구현(`MockHwp`)도 여기에 둔다.
-- **hwp_com.rs**(spike crate, `cfg(windows)`): `HwpDriver`의 실제 구현이다. COM을 다루는 코드는 여기에만 둔다.
-- **docs_helper.rs**(spike crate): 창 수명, 권한 검사, IPC, 도킹, AI 미리보기와 전송 연결을 맡는다.
+- **andomi-hwpdoc**(새 crate, `crates/andomi-hwpdoc`): `DocOp`를 rhwp 호출로 바꿔 새 HWPX를 만들고(`create`), 기존 파일의 글머리 문단에 서식을 적용한다(`inspect`, `restyle`). 바이트를 받아 바이트를 돌려줄 뿐 파일·네트워크를 다루지 않는다. Linux에서 다시 열어 값을 검사한다.
+- **docs_helper.rs**(spike crate): 창 수명, 권한 검사, IPC, 열어 둔 파일 상태, AI 미리보기와 전송 연결을 맡는다. 대화상자와 경로 검사는 `docs_helper/file.rs`, 표지 로고는 `docs_helper/logo.rs`다.
+- ~~hwp_com.rs~~(COM 구현): 컴파일에서 빠졌다. 파일만 남아 있다.
 - 워커(`andomi-worker`)는 쓰지 않는다. 워커는 네트워크 없이 파일을 처리하는 프로세스이고, 이 기능은 사용자가 연 문서를 대화형으로 고친다. 기존 `hwp-to-pdf`(BE-31)와는 COM 유틸리티(`dispatch` 도우미 함수)만 나중에 공유할 수 있다.
 
 ## 2. 한글 자동화 방식
@@ -142,34 +143,27 @@ pub trait HwpDriver {
 
 ### 3.1 열기와 단일 인스턴스
 
-- 진입점은 말풍선 메뉴의 **공문서 도우미** 항목이다(`trial` → `docs_show()`). 1차에서는 트레이 항목을 추가하지 않는다.
-- 창 라벨은 `docpanel`, 로컬 페이지는 `/docpanel.html`이다. 이미 열려 있으면 새로 만들지 않고 복원하며 한글에 다시 연결을 시도한다. 창 생성은 달력처럼 `spawn_blocking`에서 하고, 위치를 정한 다음에 보여 준다.
-- 말풍선(`trial`)을 닫아도 docpanel은 유지된다. 글머리, 표지, 마크다운 기능은 일정 저장소나 키 상태에 의존하지 않는다. AI 양식은 키가 저장되어 있을 때(`ai: 'saved'`)만 활성화된다.
-- `trial::clear`(5분 무입력, 세션 접근 상실, 앱 종료)와 `lock_session`(잠금, 키 삭제)이 실행되면 docpanel의 **AI 미리보기, AI 응답, 마크다운 입력란, 변환 기록**을 지우고 진행 중인 AI 요청을 세대 번호로 무효화한다. 두 경로 모두 메모리의 키 캐시를 비우지만, Windows 자격 증명 관리자에 저장된 키는 설정의 키 삭제(`exaone_key_delete`: `lock_session` 후 `CredDeleteW`)에서만 지운다([architecture.md §10.2](architecture.md#102-개인-exaone-키-관리-key-01)). 팔레트는 닫지 않는다. 앱 종료 시에는 창을 닫고 COM 연결을 해제한다.
+- 진입점은 말풍선 메뉴의 **공문서 도우미** 항목이다(`trial` → `docs_show()`). 개인 키가 없으면 `invalid_key`로 거부하고 창을 열지 않는다.
+- 창 라벨은 `docpanel`, 로컬 페이지는 `/docpanel.html`이다. 이미 열려 있으면 새로 만들지 않고 앞으로 가져온다.
+- `trial::clear`(5분 무입력, 세션 접근 상실, 앱 종료)와 `lock_session`(잠금, 키 삭제)이 실행되면 docpanel의 **AI 미리보기, AI 응답, 마크다운 입력란, 열어 둔 파일 상태**를 지우고 진행 중인 요청을 세대 번호로 무효화한다. 저장 대화상자가 떠 있는 동안 잠기면 그 결과는 쓰지 않는다(`locked`). 키를 지우면 창을 닫는다.
 
 ### 3.2 모양과 크기
 
-| 모드 | 크기(논리 px) | 내용 |
-|---|---|---|
-| `compact`(팔레트) | 56 × 최대 440 | 세로 버튼 열: `□ ○ − · * ※`(규칙 파일의 단계 순서), 구분선, [표지], [MD], [AI 양식], [⋯ 연결 상태]. 맨 위에 끌기 손잡이와 닫기 |
-| `expanded`(작업 시트) | 400 × 660 | 표지 입력, 마크다운 편집·검사·적용·되돌리기, AI 양식 입력과 전송 확인. 상단 [팔레트로] 버튼 |
+- 400 × 660 고정, 한 화면이고 창 스크롤이 없다(문제 목록과 입력란, 전송 확인 본문만 안에서 스크롤). 팔레트(compact)와 도킹은 없다.
+- 위에서부터 헤더(끌기 영역 `docs_drag`, 닫기), 탭 `[새 문서] [파일 서식] [표지] [AI 양식]`, 알림줄 한 줄, 탭 내용이다.
+  - **새 문서**: 마크다운 입력란(260px), [검사], 검사 요약과 문제 목록, `표지 포함`, `[새 HWPX로 저장…]`(검사 오류가 있으면 비활성).
+  - **파일 서식**: `[파일 열기…]`, 파일 카드(이름, 형식, 문단, 서식 대상, 표 수), 저장 형식(HWPX 기본, HWP), `표지 포함`, `[서식 적용 후 다른 이름으로 저장…]`, `[파일 닫기]`.
+  - **표지**: 제목(+AI변환 후보), 부제, 날짜, 기관명, 로고. 넣는 버튼은 없고 위 두 탭의 `표지 포함`으로 맨 앞에 들어간다.
+  - **AI 양식**: 양식 선택과 입력, 전송 확인(§7.2). 응답은 새 문서 탭 입력란으로 들어간다.
+- 창 속성: 테두리 없음, 그림자 있음, 크기 조절 불가, 작업표시줄 숨김, 제목 "안도미 · 공문서 도우미".
 
-- 창 속성: 테두리 없음, 투명 아님, 그림자 있음, 크기 조절 불가, 작업표시줄 숨김, 제목 "안도미 · 공문서 도우미". Windows 접근성 도구와 Esc 처리는 말풍선 규칙을 따른다(확인 대화상자가 떠 있으면 Esc는 대화상자만 취소한다).
-- 버튼 아이콘 옆에 툴팁으로 "1단계 □ (휴먼명조 15pt)"처럼 규칙 이름을 보여 준다. 키보드로 모든 버튼에 접근할 수 있다.
-- 한글이 없거나 연결되지 않은 상태에서는 기능 버튼을 회색으로 바꾸고 안내 한 줄과 [다시 연결]을 보여 준다. 숨기지 않는다(architecture.md §8.3의 "한글 필요" 원칙).
+### 3.3 저장 흐름
 
-### 3.3 한글 창에 붙기(도킹)
-
-- **위치 계산**(순수 함수, andomi-docfmt `dock::place`): 입력은 한글 창의 보이는 사각형(`DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)`, 물리 px), 한글 창이 있는 모니터의 작업 영역과 배율, 팔레트 모드와 크기, 사용자가 끌어서 정한 세로 오프셋이다. 우선순위는 다음과 같다.
-  1. 한글 창 오른쪽 바깥(간격 4px)에 맞추고, 세로 위치는 한글 창 위쪽에서 오프셋만큼 내린다.
-  2. 오른쪽에 자리가 없으면 왼쪽 바깥에 둔다.
-  3. 둘 다 없으면(최대화 등) 한글 창 안쪽 오른쪽 가장자리에서 24px 안으로 들인다. 세로 오프셋 기본값은 160 논리 px다. 한글 리본·도구상자를 가리지 않기 위한 값이고, 실기 후 조정한다.
-  4. 결과를 작업 영역 안으로 자른다. 작업 시트(`expanded`)도 같은 규칙으로 놓는다.
-- 배율은 **한글 창이 있는 모니터**(`MonitorFromWindow`)의 값을 쓴다. 모니터를 옮기면 다음 위치 변경 때 크기를 다시 계산한다. 음수 좌표 보조 모니터도 지원한다. 앱은 기존처럼 Per-Monitor v2로 동작한다.
-- **추적**: docpanel이 열려 있는 동안 전용 스레드에서 `SetWinEventHook(WINEVENT_OUTOFCONTEXT)`를 한글 프로세스 ID로 한정해 건다. 받는 이벤트는 `EVENT_OBJECT_LOCATIONCHANGE`(대상 HWND, `OBJID_WINDOW`만), `EVENT_SYSTEM_MINIMIZESTART/END`, `EVENT_SYSTEM_MOVESIZEEND`, `EVENT_OBJECT_DESTROY`다. 전경 변화는 프로세스와 무관한 `EVENT_SYSTEM_FOREGROUND`로 받는다. 위치 변경은 16ms 단위로 합쳐 `SetWindowPos(SWP_NOACTIVATE)`로 옮긴다. 훅이 실패하면 250ms 폴링으로 대신한다.
-- **최소화와 종료**: 한글이 최소화되면 팔레트를 숨기고, 복원되면 다시 보여 준다. 한글 창이 없어지면 연결을 끊고 팔레트를 마지막 위치에 "연결 끊김" 상태로 남긴다. 다른 한글 창을 쓰려면 [다시 연결]을 누른다(§2.3의 2단계부터 다시).
-- **항상 위 정책**: 시스템 전체 항상 위로 두지 않는다. 전경 창이 대상 한글 창이거나 docpanel 자신일 때만 `HWND_TOPMOST`로 두고, 다른 앱이 전경이 되면 `HWND_NOTOPMOST`로 바꾼 뒤 한글 창 바로 위 Z 순서(`SetWindowPos(hwndInsertAfter=한글 창의 바로 위)`)에 둔다. 다른 앱을 가리지 않으면서 한글 위에는 보이게 하기 위해서다. 한글 창을 소유자(owner)로 지정하는 방식은 프로세스 사이에서 입력 큐가 묶여 한글이 멈출 때 앱도 함께 멈출 수 있어서 쓰지 않는다.
-- **포커스**: 버튼을 누르면 docpanel이 활성화될 수 있다. 한글의 블록 선택은 포커스를 잃어도 유지된다(실기 확인 대상, **미확인**). 글머리, 표지, 변환 작업이 끝나면 한글 창을 다시 전경으로 가져온다(`SetForegroundWindow`. 우리가 전경이므로 허용된다). 작업 시트에 글자를 입력하는 동안에는 포커스를 가져오지 않는다.
+- 대화상자는 Rust가 `rfd`로 docpanel에 모달로 띄운다(docpanel에 파일 권한을 주지 않는다). 취소하면 `cancelled`다.
+- 새 문서 기본 이름은 `{# 제목 또는 '공문서'}.hwpx`, 파일 서식 기본 이름은 원본 폴더의 `{원본 이름}_서식.{hwpx|hwp}`다. 파일 이름에 쓸 수 없는 글자는 `_`로 바꾸고 50자로 자른다.
+- 원본과 같은 경로(대소문자 차이, 아직 없는 경로 포함)면 `same_file`로 막는다. 같은 폴더의 임시 파일에 쓴 뒤 이름을 바꾼다. 원본은 열 때 한 번 읽기만 한다(50MB, `.hwp`/`.hwpx`만).
+- rhwp가 저장 형식에서 표현하지 못하는 요소를 보고하면 저장하지 않고 `content_loss`다.
+- 응답과 오류에 전체 경로를 넣지 않는다. 파일 이름만 돌려준다.
 
 ## 4. 공문서 서식 규칙 (설정 데이터)
 
@@ -370,33 +364,30 @@ enum DocOp {
 
 | 호출 창 | 명령 | 인자 | 결과 | 주요 오류 |
 |---|---|---|---|---|
-| trial | `docs_show()` | - | 단일 docpanel 창을 열거나 앞으로 가져온 뒤 `ok` | `locked` |
+| trial | `docs_show()` | - | 단일 docpanel 창을 열거나 앞으로 가져온 뒤 `ok` | `invalid_key`, `locked` |
 | docpanel | `docs_status()` | - | `Status`(아래) | - |
-| docpanel | `docs_reconnect()` | - | 다시 연결한 뒤 `Status` | `hwp_not_installed`, `hwp_not_running` |
-| docpanel | `docs_layout({mode})` | `'compact'\|'expanded'` | `{side:'left'\|'right'\|'inside'}`. 코어가 크기와 위치를 적용한다 | - |
-| docpanel | `docs_rules()` | - | `{name, levels:[{id,symbol,font,size}], source:'default'\|'user', warning?}` | - |
-| docpanel | `docs_bullet({level})` | `'l1'..'l4'\|'note'\|'ref'\|'none'` | `{paragraphs:number}` | `hwp_*`, `unsupported_selection`, `too_large` |
-| docpanel | `docs_cover({title, subtitle?, date, org?, logo})` | 문자열, `date`는 `YYYY-MM-DD`, `logo` bool | `{logo:'inserted'\|'skipped'\|'denied'}` | `invalid_input`, `hwp_*` |
+| docpanel | `docs_drag()` | - | 헤더를 끌면 창 이동, `ok` | `locked` |
+| docpanel | `docs_rules()` | - | `{name, levels:[{id,symbol,font,size}], source:'default'\|'user', logoAvailable, warning?}` | - |
 | docpanel | `docs_md_check({markdown})` | 문자열 | `{ok, issues, stats}` | `too_large` |
-| docpanel | `docs_md_import()` | - | `{markdown}`(현재 블록 텍스트) | `no_selection`, `hwp_*` |
-| docpanel | `docs_md_apply({markdown, target})` | `target: 'cursor'\|'selection'` | `{recordId, paragraphs, tables}` | `invalid_markdown`, `no_selection`, `hwp_*` |
-| docpanel | `docs_md_revert({write})` | `write`: 문서에 되돌릴지 | `{markdown, exact, warnings}` | `revert_unavailable`, `hwp_*` |
+| docpanel | `docs_md_save({markdown, cover})` | `cover: Cover \| null` | 저장 대화상자 → 새 HWPX → `{name, paragraphs, tables, logo}` | `invalid_markdown`, `too_large`, `invalid_input`, `cancelled`, `same_file`(열어 둔 원본), `content_loss`, `save_failed` |
+| docpanel | `docs_file_open()` | - | 열기 대화상자 → `{name, format:'hwp'\|'hwpx', paragraphs, targets, tables}` | `cancelled`, `invalid_file`, `too_large` |
+| docpanel | `docs_file_save({cover, format})` | `format: 'hwpx'\|'hwp'` | 저장 대화상자 → 서식 적용본 → `{name, formatted, logo}` | `no_file`, `cancelled`, `same_file`, `invalid_input`, `content_loss`, `save_failed` |
+| docpanel | `docs_file_close()` | - | 열어 둔 파일 상태를 비우고 `ok` | - |
 | docpanel | `docs_templates()` | - | `[{id, title, fields:[{id,label,kind,required,max}]}]` | - |
-| docpanel | `docs_ai_preview({templateId, fields, includeSelection})` | | `{previewId, message, chars, limit, destination, includesSelection, expiresInSec}` | `invalid_input`, `too_large`, `no_selection`, `invalid_key` |
+| docpanel | `docs_ai_preview({templateId, fields})` | | `{previewId, message, chars, limit, destination, expiresInSec}` | `invalid_input`, `too_large`, `invalid_key` |
 | docpanel | `docs_ai_send({previewId, confirmed})` | | `{markdown, check}`(`cover-title`이면 `{candidates:[...]}`) | `cancelled`, `preview_expired`, `busy`, `invalid_key`, `authentication`, `rate_limit`, `connection`, `invalid_response` |
 | docpanel | `docs_ai_cancel()` | - | `ok` | - |
-| docpanel | `docs_close()` | - | docpanel만 닫는다 | - |
+| docpanel | `docs_close()` | - | docpanel을 닫고 열어 둔 파일 상태도 비운다 | - |
+
+`Cover = {title, subtitle?, date, org?, logo: boolean}`이고 `layout::cover`가 검증한다. 로고 파일이 없거나 검증에 실패하면 결과의 `logo`는 `"skipped"`다.
 
 `Status`:
 
 ```ts
 type Status = {
-  hwp: 'not_installed' | 'not_running' | 'connected' | 'busy' | 'readonly';
-  version?: string;                       // Version 속성에서 얻은 "12.0" 형식. 문서 이름·경로는 넣지 않는다
-  securityModule: 'registered' | 'absent';
-  mode: 'compact' | 'expanded';
   ai: 'none' | 'saved';                   // 키 저장 여부만
   rules: 'default' | 'user' | 'user_invalid';
+  file: null | { name: string; format: 'hwp' | 'hwpx' };   // 열어 둔 파일(이름만)
 };
 ```
 
@@ -404,26 +395,20 @@ type Status = {
 
 | 이벤트 | 대상 | 본문 |
 |---|---|---|
-| `docs://status` | docpanel | `Status`. 연결, 최소화 복원, 모달 상태가 바뀔 때 |
-| `docs://layout` | docpanel | `{side}`. 도킹 위치가 바뀔 때 |
-| `docs://cleared` | docpanel | 없음. §3.1의 지우기가 일어났을 때 입력란·미리보기·응답을 비운다 |
+| `docs://status` | docpanel | `Status`. 파일 열기·닫기, 키 상태가 바뀔 때 |
+| `docs://cleared` | docpanel | 없음. §3.1의 지우기가 일어났을 때 입력란·미리보기·응답·열어 둔 파일을 비운다 |
 
-오류 코드(문자열). UI는 모르는 코드를 일반 안내로 처리한다. 오류에 문서 내용, 경로, HRESULT 원문을 넣지 않는다(HRESULT는 16진수로만 로그에 남긴다).
+오류 코드(문자열). UI는 모르는 코드를 일반 안내로 처리한다. 오류에 문서 내용과 경로를 넣지 않는다.
 
 | 코드 | 의미 | 안내 문구(요지) |
 |---|---|---|
-| `hwp_not_installed` | 한글 ProgID 없음 | 이 PC에 한글이 있어야 해요 |
-| `hwp_not_running` | 연결할 한글 창·문서 없음, 연결 끊김 | 한글에서 문서를 연 뒤 [다시 연결] |
-| `hwp_busy` | 한글에 대화상자가 열려 있거나 다른 작업이 진행 중 | 한글 창의 대화상자를 닫고 다시 눌러 주세요 |
-| `hwp_readonly` | 읽기 전용, 배포용 문서 | 편집할 수 없는 문서예요 |
-| `hwp_unresponsive` | 시간 초과 | 한글이 응답하지 않아요. 결과를 확인해 주세요 |
-| `hwp_failed` | 액션 실패(HRESULT, Execute false) | 일부만 바뀌었을 수 있어요. Ctrl+Z |
-| `security_denied` | 파일 접근 승인 거부·시간 초과(로고) | 로고 없이 넣었어요 |
-| `no_selection` | 블록이 필요한 동작에 블록 없음 | 한글에서 범위를 먼저 선택해 주세요 |
-| `unsupported_selection` | 리스트가 여럿이거나 개체 선택 상태 | 본문이나 셀 하나 안에서만 선택해 주세요 |
-| `too_large` | 문단·글자·표 상한 초과 | 나눠서 해 주세요 |
+| `invalid_file` | 열 수 없는 파일(암호·배포용 포함), 확장자 다름 | 열 수 없는 파일이에요 |
+| `too_large` | 파일 50MB, 마크다운 20,000자 초과 | 너무 커요 |
+| `same_file` | 저장 위치가 원본과 같음 | 다른 이름을 골라 주세요 |
+| `content_loss` | 저장하면 빠지는 요소가 있음 | 저장하지 않았어요. 원본은 그대로예요 |
+| `save_failed` | 쓰기 실패 | 다른 폴더나 이름으로 다시 |
+| `no_file` | 열어 둔 파일 없음 | 먼저 파일을 열어 주세요 |
 | `invalid_markdown` | 파서 오류 | 줄 번호와 코드를 표시 |
-| `revert_unavailable` | 대상 범위가 없거나 문서에 쓸 원문 기록이 일치하지 않음 | 범위를 선택한 뒤 [입력란으로만]에서 결과를 확인해 주세요 |
 | `preview_expired` | 미리보기 만료, 재사용 | 다시 확인해 주세요 |
 | `invalid_input`, `cancelled`, `busy`, `locked`, `invalid_key`, `authentication`, `rate_limit`, `connection`, `invalid_response` | 기존 시험판 코드와 같은 뜻 | 기존 문구 |
 
@@ -451,20 +436,9 @@ type Status = {
 - 설치 스모크는 기존대로 유지한다. docpanel 창 자동 열기 검사는 1차에서 필수로 두지 않는다(러너에 한글이 없어 연결 상태만 확인 가능).
 - 한글 동작 자체는 CI로 검증할 수 없다. 결과 보고에서 "CI 통과"와 "실기 확인"을 구분한다.
 
-### 9.3 사용자 실기 점검표 (비개발자용 개요, 상세는 OFC-QA가 `test-checklist.md`에 추가)
+### 9.3 사용자 실기 점검표
 
-준비: 한글 버전 기록(도움말 > 정보), 가상 내용만 쓴 연습 문서 2개, (선택) 로고 PNG. 실제 공문서와 개인정보는 쓰지 않는다.
-
-1. 한글을 끈 상태에서 말풍선 > 공문서 도우미를 연다 → "한글에서 문서를 열어 주세요"가 뜨고 버튼이 회색인가.
-2. 한글로 연습 문서를 열고 [다시 연결] → 팔레트가 한글 창 오른쪽에 붙는가. 한글 창을 옮기기, 크기 바꾸기, 최대화, 최소화, 다른 모니터로 옮기기에서 따라오는가. 다른 앱을 앞에 띄우면 팔레트가 그 앱을 가리지 않는가.
-3. 세 줄을 선택하고 □, ○, − 를 차례로 눌러 기호, 들여쓰기, 글자 크기가 바뀌는가. 같은 버튼을 두 번 눌러도 기호가 하나인가. 둘째 줄 들여쓰기가 기호 뒤 글자에 맞는가(값이 두 배로 들어가지 않는가). 한글의 [문단 모양] 대화상자에서 왼쪽 여백과 내어쓰기 값을 사진으로 남긴다.
-4. 한글에 대화상자(예: 글자 모양)를 띄운 채 버튼을 누르면 "대화상자를 닫아 주세요"가 뜨고 문서가 바뀌지 않는가.
-5. 표지: 제목을 넣고 [표지 넣기] → 첫 쪽에 표지가 생기고 본문이 다음 쪽부터 시작하는가. 로고를 켰을 때 한글의 접근 허용 창이 뜨는지, 허용과 거부 각각의 결과를 기록한다.
-6. 마크다운 예시(§5.1)를 붙여 넣고 [검사] → [적용] → 번호, 기호, 표, 조직도가 맞는가. [되돌리기] → 원래 글이 똑같이 돌아오는가. 앱을 다시 시작한 뒤 표를 한 칸 고치고 블록을 선택한다. [문서에 되돌리기]가 차단되고 원문이 유지되는가. [입력란으로만]에서 고친 내용이 반영된 마크다운이 나오는가.
-7. Ctrl+Z를 몇 번 눌러야 적용 전으로 돌아가는지 기록한다.
-8. AI 양식(키 등록 후): 추진계획 필드를 가상 내용으로 채우고 [미리 보기] → 확인 창에 보낼 글 전체와 받는 곳이 보이는가. [취소]하면 아무것도 보내지 않는가. [보내기] → 응답이 입력란에 들어오고 문서는 그대로인가. [적용]으로 문서가 만들어지는가. 선택 내용 포함을 켰을 때 강조 문구가 보이는가.
-9. 5분 동안 입력하지 않거나 말풍선에서 잠그면 AI 응답과 입력란이 비워지는가. 팔레트는 남아 있는가.
-10. 한글을 닫으면 팔레트가 "연결 끊김"으로 바뀌고 앱이 멈추지 않는가.
+rhwp 경로의 실기 점검은 [design/rhwp-migration.md §9.3](design/rhwp-migration.md#93-windows-실기-검증-한글-2020-2022-각각)과 [test-checklist.md](test-checklist.md)의 공문서 도우미 항목을 따른다. Linux 테스트는 `cargo test -p andomi-docfmt -p andomi-hwpdoc`이고, 만든 바이트를 rhwp로 다시 열어 문단 모양·글자 모양·표·표지를 검사한다.
 
 ## 10. 사용자 확인이 필요한 항목 (기본값으로 진행)
 

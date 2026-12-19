@@ -421,7 +421,7 @@ pub fn parse(input: &str, rules: &Rules) -> Parsed {
         if let Some(content) = body.strip_prefix("- ").map(str::trim) {
             if !content.is_empty() {
                 let mut depth = indent / 2 + 1;
-                if indent % 2 != 0 || depth > 4 {
+                if !indent.is_multiple_of(2) || depth > 4 {
                     issues.push(Issue::new(lineno, IssueCode::IndentRounded));
                     depth = depth.min(4);
                 }

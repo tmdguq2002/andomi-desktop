@@ -1,0 +1,4 @@
+안도미 제3자 고지
+
+공문서 도우미는 rhwp(https://github.com/edwardkim/rhwp, MIT License)를 사용합니다.
+this software is based in part on the work of the Independent JPEG Group.

@@ -20,6 +20,8 @@ env:
   CARGO_TERM_COLOR: always
   TAURI_CLI_VERSION: 2.13.1
   MSIX_PUBLISHER: CN=Andomi Test
+  # rhwp → aws-lc-sys: use the bundled NASM objects (docs/design/rhwp-migration.md §1 #8).
+  AWS_LC_SYS_PREBUILT_NASM: "1"
 
 jobs:
   build:
@@ -76,7 +78,9 @@ jobs:
 
       - name: Integrated trial unit tests (offline fixtures, no API key)
         if: matrix.app == 'spike-s1s2'
-        run: cargo test -p andomi-spike-s1s2 --release --locked
+        env:
+          ANDOMI_HWPDOC_SAMPLES: ${{ github.workspace }}/build/rhwp-samples
+        run: cargo test -p andomi-spike-s1s2 -p andomi-hwpdoc --release --locked
 
       - name: tauri build (exe + NSIS dev installer)
         working-directory: ${{ matrix.dir }}
@@ -161,8 +165,11 @@ jobs:
               "",
               "이 파일은 MSIX 패키지 검사용입니다. 일반 시험에는 별도 Andomi-Windows-x64-Setup ZIP을 사용하세요.",
               "개인 PC에서 가상 자료로만 시험하세요. AI 대화에서 전송을 승인한 질문은 LG로 전달됩니다.",
-              "통합 시험 안내 https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/click-trial.md"
+              "통합 시험 안내 https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/click-trial.md",
+              "",
+              "this software is based in part on the work of the Independent JPEG Group"
             )
+            Copy-Item -Recurse build/rhwp-samples "$a/rhwp-samples"
           }
           Set-Content -Encoding utf8BOM -Path "$a/README.txt" -Value $readme
           $nsis = Get-ChildItem target/release/bundle/nsis -Filter *-setup.exe | Select-Object -First 1

@@ -24,6 +24,7 @@ pub mod layout;
 pub mod md;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
+pub mod restyle;
 pub mod revert;
 pub mod rules;
 pub mod template;

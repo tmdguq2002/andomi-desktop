@@ -1,0 +1,13 @@
+[package]
+name = "andomi-hwpdoc"
+description = "Builds and restyles HWP/HWPX files for the 공문서 도우미 with rhwp. Bytes in, bytes out: no Tauri, file system or network."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+andomi-docfmt = { path = "../andomi-docfmt" }
+# 0.9.x changes its API between patches; the calls live only in write.rs and restyle.rs.
+rhwp = { version = "=0.9.2", default-features = false }
+serde_json.workspace = true

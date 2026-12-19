@@ -22,55 +22,19 @@ small { font-size:11px; color:var(--muted); font-weight:400 }
 .note { color:var(--muted); font-size:12px; margin-top:6px }
 .warn { color:#8a4a0c }
 
-/* ---------- compact palette ---------- */
-body[data-mode=expanded] #palette { display:none }
-body[data-mode=compact] #sheet { display:none!important }
-#palette { width:56px; max-height:440px; height:100%; display:flex; flex-direction:column; align-items:center; gap:2px; padding:3px 4px; border:1px solid var(--line); background:var(--paper); overflow-y:auto; scrollbar-width:none }
-#p-bullets { gap:2px }
-#p-bullets button, #palette .tool { min-height:28px }
-body:not([data-hwp=connected]) #p-bullets button { min-height:24px }
-.grip { width:100%; height:10px; display:grid; place-items:center; cursor:grab; flex:none }
-.grip span { width:24px; height:4px; border-radius:2px; background:#cfcae9 }
-#palette .icon { width:30px; min-height:30px; flex:none }
-.bullets { display:flex; flex-direction:column; gap:3px; width:100% }
-.bullets button { width:100%; min-height:30px; padding:0; font-size:18px; line-height:1; font-family:"Malgun Gothic","Batang",serif; border-radius:8px; background:#f6f5fc; border-color:#e2e0f1 }
-.bullets .none { font-size:12px; color:var(--muted) }
-#palette hr { width:70%; border:none; border-top:1px solid var(--line); margin:3px 0 }
-.tool { width:100%; min-height:30px; padding:0; font-size:12px; border-radius:8px; letter-spacing:-.5px }
-#p-cover { background:#ede8ff; color:#443399 }
-#p-md { background:#daf4e9; color:#145d50 }
-#p-ai { background:#ffeed8; color:#874216 }
-.state { position:relative; font-size:18px; line-height:1 }
-.state::after { content:""; position:absolute; top:4px; right:5px; width:8px; height:8px; border-radius:50%; background:var(--dot,#9a9ab0) }
-.plabel { font-size:11px; line-height:1.25; text-align:center; color:var(--dot-text,var(--muted)); font-weight:700; word-break:keep-all }
-.plabel:empty { display:none }
-#p-reconnect { background:#efedff; color:var(--purple) }
-body[data-alert] .state { box-shadow:inset 0 0 0 2px var(--error) }
-
-/* connection colours shared by the palette dot and the sheet status bar */
-body[data-hwp=connected] { --dot:#1f9d74 }
-body[data-hwp=busy],body[data-hwp=readonly] { --dot:#d68a1b; --dot-text:#8a4a0c }
-body:is([data-hwp=not_installed],[data-hwp=not_running],[data-hwp=lost]) { --dot:#c3473a; --dot-text:var(--error) }
-
-/* ---------- expanded work sheet ---------- */
+/* ---------- work sheet (400 × 660, no window scroll) ---------- */
 #sheet { width:100%; height:100%; max-width:400px; display:flex; flex-direction:column; border:1px solid var(--line); background:var(--paper) }
-#sheet header { display:flex; align-items:center; gap:8px; padding:10px 12px 6px 16px }
+#sheet header { display:flex; align-items:center; gap:8px; height:44px; flex:none; padding:0 12px 0 16px }
 [data-doc-drag] { cursor:grab; user-select:none }
 #sheet h1 { font-size:17px; letter-spacing:-.6px; flex:1 }
-.statusbar { display:flex; align-items:center; gap:7px; margin:0 12px; padding:6px 10px; border-radius:10px; background:#f3f2fa; font-size:12px; min-height:34px }
-.dot { width:9px; height:9px; border-radius:50%; background:var(--dot,#9a9ab0); flex:none }
-#hwp-text { flex:1 }
-#rules-note { margin:4px 16px 0 }
-.row-bullets { flex-direction:row; padding:8px 12px 0 }
-.row-bullets button { flex:1; min-height:32px }
-.tabs { display:flex; gap:4px; margin:8px 12px 0; border-bottom:1px solid var(--line) }
-.tabs button { flex:1; border:none; border-radius:8px 8px 0 0; background:transparent; color:var(--muted); min-height:34px; font-size:13px }
+#rules-note { margin:2px 16px 0; flex:none }
+.tabs { display:flex; gap:2px; margin:0 12px; border-bottom:1px solid var(--line); flex:none }
+.tabs button { flex:1; border:none; border-radius:8px 8px 0 0; background:transparent; color:var(--muted); min-height:36px; padding:4px 2px; font-size:13px }
 .tabs [aria-selected=true] { color:var(--purple); background:#efedff; box-shadow:inset 0 -3px 0 var(--purple) }
-#feedback { margin:6px 16px 0; font-size:12px; font-weight:700; color:var(--ok); white-space:pre-wrap }
-#feedback:empty { display:none }
+#feedback { margin:4px 16px 0; min-height:20px; font-size:12px; line-height:1.4; font-weight:700; color:var(--ok); white-space:pre-wrap; flex:none }
 #feedback.error { color:var(--error) }
-#content { flex:1; min-height:0; overflow:auto; padding:2px 16px 12px; scrollbar-width:thin; display:flex; flex-direction:column }
-#content>section:not([hidden]) { flex:1 1 auto; min-height:0; display:flex; flex-direction:column }
+#content { flex:1; min-height:0; overflow-x:hidden; overflow-y:auto; scrollbar-width:thin; padding:2px 16px 12px; display:flex; flex-direction:column }
+#content>section:not([hidden]) { flex:1 0 auto; display:flex; flex-direction:column }
 #content>section>* { flex:none }
 label { display:block; margin:7px 0 3px; font-size:13px; font-weight:700 }
 label.check { display:flex; align-items:center; gap:6px; font-weight:400; margin:8px 0 0 }
@@ -83,9 +47,12 @@ textarea { resize:none; display:block; font-family:Consolas,"D2Coding","Malgun G
 .labelrow { display:flex; align-items:baseline; justify-content:space-between }
 .issues { list-style:none; padding:0; margin-top:4px }
 .issues .more { color:var(--muted) }
-#md>#md-text { flex:1 1 auto; min-height:88px }
-/* Bullets are for typing in the document; the form tabs use the room. */
-#sheet:has(#tab-md[aria-selected=false]) #s-bullets { display:none }
+#md>#md-text { height:248px }
+.issues { max-height:96px; overflow:auto }
+.card { margin-top:10px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:#f7f6fd }
+.card.empty .fname { color:var(--muted); font-weight:400 }
+.fname { font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.closefile { align-self:flex-end; margin-top:8px }
 #ai .tpl { display:flex; align-items:center; gap:8px; margin-top:6px }
 #ai .tpl label { margin:0; flex:none }
 #ai-fields { display:grid; grid-template-columns:92px minmax(0,1fr); gap:6px 8px; align-items:start; margin-top:8px }
@@ -98,15 +65,10 @@ textarea { resize:none; display:block; font-family:Consolas,"D2Coding","Malgun G
 .issues .warning { color:#8a4a0c }
 fieldset.target { border:none; padding:0; margin:10px 0 0; display:flex; gap:14px; flex-wrap:wrap }
 fieldset.target legend { font-size:13px; font-weight:700; padding:0; float:left; width:100% }
-.sub { margin-top:10px; padding-top:8px; border-top:1px solid #e7e9f3 }
-.sub h2 { font-size:14px }
 .candidates { list-style:none; padding:0; margin-top:6px; display:flex; flex-direction:column; gap:4px }
 .candidates button { width:100%; text-align:left; font-weight:400; font-size:13px; white-space:pre-wrap }
 .pending { display:flex; align-items:center; gap:8px; margin:6px 12px 0; padding:8px 10px; background:#f3f2fa; border-radius:10px; font-size:12px }
 .pending span { flex:1 }
-.statepanel h2 { font-size:15px; margin-top:6px }
-.statepanel dl { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; margin-top:8px; font-size:13px }
-.statepanel dt { color:var(--muted) }
 
 /* ---------- dialogs ---------- */
 dialog { width:calc(100% - 24px); max-width:356px; max-height:calc(100% - 24px); padding:16px; border:1px solid var(--line); border-radius:16px; color:var(--ink); background:var(--paper); box-shadow:0 6px 18px #19163830; display:none; flex-direction:column }
@@ -115,7 +77,6 @@ dialog::backdrop { background:#17163866 }
 dialog h2 { font-size:16px; letter-spacing:-.4px }
 .dest { font-size:12px; color:var(--muted); margin-top:6px }
 .dest strong { color:var(--ink) }
-.highlight { margin-top:8px; padding:6px 10px; border-radius:8px; background:#fff0d6; color:#7a3d00; font-weight:700; font-size:13px }
 #confirm pre { margin:10px 0 0; padding:10px; flex:1 1 auto; min-height:120px; max-height:300px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; background:#f1eff8; border-radius:10px; font:13px/1.5 "Malgun Gothic",system-ui,sans-serif }
 .meta { display:flex; justify-content:space-between; font-size:12px; color:var(--muted); margin-top:6px; font-variant-numeric:tabular-nums }
 .meta .expired { color:var(--error); font-weight:700 }

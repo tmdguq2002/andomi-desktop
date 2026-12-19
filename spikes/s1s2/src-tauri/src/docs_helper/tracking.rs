@@ -1,3 +1,4 @@
+//! 사용하지 않음. rhwp 경로 실기 검증 후 삭제(docs/design/rhwp-migration.md §3.4).
 //! Window tracking never touches COM. Out-of-context hooks run only on
 //! the installing thread. Polling also covers missed events and dead HWNDs.
 use super::*;

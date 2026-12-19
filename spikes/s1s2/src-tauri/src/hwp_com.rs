@@ -1,3 +1,4 @@
+//! 사용하지 않음. rhwp 경로 실기 검증 후 삭제(docs/design/rhwp-migration.md §3.4).
 //! Late-bound automation of an already open Hancom document. No COM
 //! interfaces cross the apartment boundary, including in errors or logs.
 use andomi_docfmt::driver::*;

@@ -171,6 +171,17 @@ pub fn calendar(screen: &Screen) -> Rect {
     Rect::new(work.right() - margin - w, work.y + margin, w, h)
 }
 
+/// 공문서 도우미: 400×660 logical px centred in the work area, shrunk to
+/// keep a margin on small screens (the panel content then scrolls).
+pub fn docpanel(screen: &Screen) -> Rect {
+    let s = screen.scale;
+    let work = screen.work;
+    let margin = px(16.0, s).min(work.w / 8).min(work.h / 8).max(0);
+    let w = px(400.0, s).min(work.w - 2 * margin).max(1);
+    let h = px(660.0, s).min(work.h - 2 * margin).max(1);
+    Rect::new(work.x + (work.w - w) / 2, work.y + (work.h - h) / 2, w, h)
+}
+
 /// Poll frequently over the pet or while moving, and slow down at rest.
 pub fn poll_interval(engaged: bool, idle_for: Duration) -> Duration {
     Duration::from_millis(if engaged {
@@ -337,6 +348,24 @@ mod tests {
         assert!(inside(small.work, r));
         assert!(r.w < px(1000.0, 1.5) && r.h < px(680.0, 1.5));
         assert_eq!(small.work.right() - r.right(), px(16.0, 1.5));
+    }
+
+    #[test]
+    fn docpanel_fits_above_the_taskbar() {
+        for scale in SCALES {
+            for m in screens(scale) {
+                assert!(inside(m.work, docpanel(&m)), "{scale}");
+            }
+        }
+        // 1366×768 at 125 %: 660 logical (825 px) is taller than the work area.
+        let small = Screen {
+            bounds: Rect::new(0, 0, 1366, 768),
+            work: Rect::new(0, 0, 1366, 728),
+            scale: 1.25,
+        };
+        let r = docpanel(&small);
+        assert!(inside(small.work, r));
+        assert_eq!((r.w, r.h), (px(400.0, 1.25), 728 - 2 * px(16.0, 1.25)));
     }
 
     #[test]

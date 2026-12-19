@@ -34,6 +34,14 @@ allow = [
     "MPL-2.0",
 ]
 
+# rhwp가 고친 JPEG 코덱. IJG는 허용형이며 배포 문서에 출처 문구가 필요하다(windows-build.yml README).
+[[licenses.exceptions]]
+crate = "rhwp-jpeg-encoder"
+allow = ["IJG"]
+[[licenses.exceptions]]
+crate = "rhwp-zune-jpeg"
+allow = ["IJG"]
+
 [licenses.private]
 # Workspace crates are `publish = false` and carry no license field.
 ignore = true

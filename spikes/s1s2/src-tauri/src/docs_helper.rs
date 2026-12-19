@@ -1,33 +1,34 @@
 //! The panel cannot submit an arbitrary message or open arbitrary files.
+//! Documents are files: (a) markdown → a new HWPX, (b) an opened HWP/HWPX
+//! restyled and saved under another name (docs/design/rhwp-migration.md).
 use crate::{
     trial,
     trial_ai::{self, AiState},
 };
 use andomi_docfmt::{
-    exec,
-    layout::Cover,
+    layout::{self, Cover},
     md,
-    revert::History,
     template::{self, PreviewStore},
-    DocError, HwpDriver, HwpState, HwpStatus, LoadedRules, RulesSource,
+    DocError, DocOp, LoadedRules, RulesSource,
 };
+use andomi_hwpdoc::Format;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     io::Read,
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
-        Arc, Mutex, MutexGuard, OnceLock,
+        Mutex, MutexGuard, OnceLock,
     },
 };
 use tauri::{
     AppHandle, Emitter, EventTarget, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
 };
-#[cfg(windows)]
-use {andomi_docfmt::HwpError, std::time::Duration};
-#[cfg(windows)]
-mod tracking;
+mod file;
+mod logo;
 type Result<T> = std::result::Result<T, &'static str>;
 const LABEL: &str = "docpanel";
 #[derive(Default)]
@@ -48,19 +49,22 @@ impl Consent {
         }
     }
 }
+/// The file opened for (b). Only the bytes read once; no document object.
+#[derive(Clone)]
+struct Opened {
+    path: PathBuf,
+    name: String,
+    format: Format,
+    bytes: Vec<u8>,
+}
 #[derive(Default)]
 pub struct Panel {
     opening: AtomicBool,
-    expanded: AtomicBool,
     lifetime: AtomicU64,
     session: AtomicU64,
     consent: Mutex<Consent>,
-    history: Mutex<Arc<Mutex<History>>>,
+    opened: Mutex<Option<Opened>>,
     rules: OnceLock<LoadedRules>,
-    #[cfg(windows)]
-    sta: crate::hwp_com::HwpSta,
-    #[cfg(windows)]
-    dock: Mutex<tracking::Dock>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -113,29 +117,13 @@ impl Panel {
     fn revoke(&self) {
         self.session.fetch_add(1, SeqCst);
         lock(&self.consent).cancel();
-        // Never wait for a COM call while handling lock or destruction.
-        *lock(&self.history) = Arc::default();
-        #[cfg(windows)]
-        self.sta.reset();
+        *lock(&self.opened) = None;
     }
 }
 pub fn clear(app: &AppHandle) {
     panel(app).revoke();
     emit(app, "docs://cleared", Value::Null);
-    if app.get_webview_window(LABEL).is_some() {
-        emit(
-            app,
-            "docs://status",
-            status_payload(
-                app,
-                HwpStatus {
-                    hwp: HwpState::NotRunning,
-                    version: None,
-                    security_module: false,
-                },
-            ),
-        );
-    }
+    refresh(app);
 }
 #[tauri::command]
 pub async fn docs_show(win: WebviewWindow) -> Result<&'static str> {
@@ -162,15 +150,12 @@ fn open(app: &AppHandle) -> Result<&'static str> {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
-        #[cfg(windows)]
-        p.sta.reset();
         refresh(app);
         return Ok("ok");
     }
-    p.expanded.store(false, SeqCst);
     let win = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("docpanel.html".into()))
         .title("안도미 · 공문서 도우미")
-        .inner_size(56., 440.)
+        .inner_size(400., 660.)
         .visible(false)
         .decorations(false)
         .shadow(true)
@@ -191,9 +176,22 @@ fn open(app: &AppHandle) -> Result<&'static str> {
             p.revoke();
         }
     });
-    let _ = win.center();
-    #[cfg(windows)]
-    tracking::start(&win);
+    match win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten())
+    {
+        Some(monitor) => {
+            let rect = crate::logic::docpanel(&crate::to_screen(&monitor));
+            // The first move may change the window's display scale and size.
+            crate::native::place(&win, rect);
+            crate::native::place(&win, rect);
+        }
+        None => {
+            let _ = win.center();
+        }
+    }
     let _ = win.show();
     let _ = win.set_focus();
     Ok("ok")
@@ -207,121 +205,37 @@ pub fn dismiss(app: &AppHandle) {
 #[tauri::command]
 pub async fn docs_close(win: WebviewWindow) -> Result<&'static str> {
     authorize(&win)?.revoke();
-    win.destroy().map_err(|_| "hwp_failed")?;
+    win.destroy().map_err(|_| "save_failed")?;
+    Ok("ok")
+}
+#[tauri::command]
+pub async fn docs_drag(win: WebviewWindow) -> Result<&'static str> {
+    authorize(&win)?;
+    win.start_dragging().map_err(|_| "locked")?;
     Ok("ok")
 }
 
-fn status(app: &AppHandle) -> Result<Value> {
+fn status(app: &AppHandle) -> Value {
     let p = panel(app);
-    #[cfg(windows)]
-    let query = p.sta.call(Duration::from_secs(10), |d| {
-        d.status().map_err(HwpError::code)
-    });
-    #[cfg(not(windows))]
-    let query: Result<HwpStatus> = {
-        let _ = p;
-        Err("hwp_not_installed")
-    };
-    let info = query.unwrap_or_else(|code| HwpStatus {
-        hwp: match code {
-            "hwp_not_installed" => HwpState::NotInstalled,
-            "hwp_busy" => HwpState::Busy,
-            "hwp_readonly" => HwpState::Readonly,
-            _ => HwpState::NotRunning,
-        },
-        version: None,
-        security_module: false,
-    });
-    Ok(status_payload(app, info))
-}
-fn status_payload(app: &AppHandle, info: HwpStatus) -> Value {
-    let p = panel(app);
-    let mut value = json!({"hwp":info.hwp,"securityModule":if info.security_module{"registered"}else{"absent"},
-        "mode":if p.expanded.load(SeqCst){"expanded"}else{"compact"},
-        "ai":if app.state::<AiState>().has_key(){"saved"}else{"none"},
-        "rules":p.rules(app).source});
-    if let Some(version) = info.version {
-        value["version"] = json!(version)
-    }
-    value
+    let file = lock(&p.opened)
+        .as_ref()
+        .map(|o| json!({"name":o.name,"format":o.format.as_str()}));
+    json!({"ai":if app.state::<AiState>().has_key(){"saved"}else{"none"},
+        "rules":p.rules(app).source,"file":file})
 }
 fn refresh(app: &AppHandle) {
-    let app = app.clone();
-    let p = panel(&app);
-    let life = p.lifetime.load(SeqCst);
-    let epoch = p.session.load(SeqCst);
-    if app.get_webview_window(LABEL).is_none() {
-        return;
+    if app.get_webview_window(LABEL).is_some() {
+        emit(app, "docs://status", status(app))
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        let p = panel(&app);
-        if p.lifetime.load(SeqCst) != life || p.session.load(SeqCst) != epoch {
-            return;
-        }
-        if let Ok(s) = status(&app) {
-            if p.lifetime.load(SeqCst) == life && p.session.load(SeqCst) == epoch {
-                emit(&app, "docs://status", s)
-            }
-        }
-    });
 }
 pub fn key_changed(app: &AppHandle) {
     lock(&panel(app).consent).cancel();
     refresh(app)
 }
-async fn query(win: WebviewWindow, reconnect: bool) -> Result<Value> {
-    let p = authorize(&win)?;
-    #[cfg(windows)]
-    if reconnect {
-        p.sta.reset()
-    }
-    #[cfg(not(windows))]
-    let _ = (p, reconnect);
-    tauri::async_runtime::spawn_blocking(move || status(win.app_handle()))
-        .await
-        .map_err(|_| "hwp_failed")?
-}
 #[tauri::command]
 pub async fn docs_status(win: WebviewWindow) -> Result<Value> {
-    query(win, false).await
-}
-#[tauri::command]
-pub async fn docs_reconnect(win: WebviewWindow) -> Result<Value> {
-    let s = query(win.clone(), true).await?;
-    emit(win.app_handle(), "docs://status", s.clone());
-    match s["hwp"].as_str() {
-        Some("not_installed") => Err("hwp_not_installed"),
-        Some("not_running") => Err("hwp_not_running"),
-        _ => Ok(s),
-    }
-}
-#[tauri::command]
-pub async fn docs_layout(win: WebviewWindow, mode: String, drag: Option<bool>) -> Result<Value> {
-    let p = authorize(&win)?;
-    let expanded = match mode.as_str() {
-        "compact" => false,
-        "expanded" => true,
-        _ => return Err("invalid_input"),
-    };
-    p.expanded.store(expanded, SeqCst);
-    if drag == Some(true) {
-        #[cfg(windows)]
-        {
-            lock(&p.dock).dragging = true;
-        }
-        win.start_dragging().map_err(|_| "hwp_failed")?;
-    }
-    #[cfg(windows)]
-    let side = tracking::position(&win, true)?;
-    #[cfg(not(windows))]
-    let side = "inside";
-    Ok(json!({"side":side}))
-}
-fn logo_size(_width: f64) -> Option<andomi_docfmt::SizeHu> {
-    #[cfg(windows)]
-    return crate::hwp_com::logo_size(_width);
-    #[cfg(not(windows))]
-    None
+    authorize(&win)?;
+    Ok(status(win.app_handle()))
 }
 #[tauri::command]
 pub async fn docs_rules(win: WebviewWindow) -> Result<Value> {
@@ -329,109 +243,11 @@ pub async fn docs_rules(win: WebviewWindow) -> Result<Value> {
     let summary = loaded.rules.summary();
     let mut value = json!({"name":summary.name,"levels":summary.levels,
         "source":if loaded.source==RulesSource::User{"user"}else{"default"},
-        "logoAvailable":loaded.rules.cover.logo.use_logo && logo_size(loaded.rules.cover.logo.width_mm).is_some()});
+        "logoAvailable":loaded.rules.cover.logo.use_logo && logo::size(loaded.rules.cover.logo.width_mm).is_some()});
     if let Some(w) = loaded.warning {
         value["warning"] = json!(w)
     }
     Ok(value)
-}
-
-// Reject stale completions even if a blocking call outlives its window.
-async fn run<T: Send + 'static>(
-    win: &WebviewWindow,
-    seconds: u64,
-    edit: bool,
-    job: impl FnOnce(&mut dyn HwpDriver) -> Result<T> + Send + 'static,
-) -> Result<T> {
-    let p = authorize(win)?;
-    let session = p.session.load(SeqCst);
-    let handle = win.app_handle().clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let p = panel(&handle);
-        if p.session.load(SeqCst) != session {
-            return Err("locked");
-        }
-        #[cfg(windows)]
-        {
-            if p.sta.hwnd() == 0 {
-                return Err("hwp_not_running");
-            }
-            let handle = handle.clone();
-            p.sta.call(Duration::from_secs(seconds), move |driver| {
-                if panel(&handle).session.load(SeqCst) != session {
-                    return Err("locked");
-                }
-                if edit {
-                    match driver.status().map_err(HwpError::code)?.hwp {
-                        HwpState::Connected => (),
-                        HwpState::Readonly => return Err("hwp_readonly"),
-                        HwpState::Busy => return Err("hwp_busy"),
-                        _ => return Err("hwp_not_running"),
-                    }
-                }
-                job(driver)
-            })
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (seconds, job, edit);
-            Err("hwp_not_installed")
-        }
-    })
-    .await
-    .map_err(|_| "hwp_failed")?;
-    if p.session.load(SeqCst) != session {
-        return Err("locked");
-    }
-    #[cfg(windows)]
-    if edit && result.is_ok() {
-        tracking::focus(win, p.sta.hwnd());
-    }
-    if matches!(result, Err("hwp_busy" | "hwp_not_running" | "hwp_readonly")) {
-        refresh(win.app_handle())
-    }
-    result
-}
-#[tauri::command]
-pub async fn docs_bullet(win: WebviewWindow, level: String) -> Result<Value> {
-    let rules = authorize(&win)?.rules(win.app_handle()).rules.clone();
-    let count = run(&win, 10, true, move |d| {
-        exec::bullet(d, &rules, &level).map_err(DocError::code)
-    })
-    .await?;
-    Ok(json!({"paragraphs":count}))
-}
-#[tauri::command]
-pub async fn docs_cover(
-    win: WebviewWindow,
-    title: String,
-    subtitle: Option<String>,
-    date: String,
-    org: Option<String>,
-    logo: bool,
-    confirmed: Option<bool>,
-) -> Result<Value> {
-    let rules = authorize(&win)?.rules(win.app_handle()).rules.clone();
-    let logo = if logo {
-        logo_size(rules.cover.logo.width_mm)
-    } else {
-        None
-    };
-    let cover = Cover {
-        title,
-        subtitle,
-        date,
-        org,
-        logo,
-    };
-    let result = run(&win, 60, true, move |d| {
-        if confirmed != Some(true) && exec::same_title(d, &cover.title).map_err(DocError::code)? {
-            return Err("duplicate_title");
-        }
-        exec::cover(d, &rules, &cover).map_err(DocError::code)
-    })
-    .await?;
-    Ok(json!({"logo":result}))
 }
 fn check(win: &WebviewWindow, markdown: &str) -> Result<md::CheckResult> {
     let rules = &authorize(win)?.rules(win.app_handle()).rules;
@@ -444,37 +260,186 @@ fn check(win: &WebviewWindow, markdown: &str) -> Result<md::CheckResult> {
 pub async fn docs_md_check(win: WebviewWindow, markdown: String) -> Result<md::CheckResult> {
     check(&win, &markdown)
 }
-#[tauri::command]
-pub async fn docs_md_import(win: WebviewWindow) -> Result<Value> {
-    let markdown = run(&win, 10, false, |d| exec::import(d).map_err(DocError::code)).await?;
-    Ok(json!({"markdown":markdown}))
+
+#[derive(Deserialize)]
+pub struct CoverInput {
+    title: String,
+    subtitle: Option<String>,
+    date: String,
+    org: Option<String>,
+    logo: bool,
+}
+/// Cover ops and the logo to place, if any.
+fn cover_ops(
+    loaded: &LoadedRules,
+    cover: Option<CoverInput>,
+) -> Result<(Vec<DocOp>, Option<andomi_hwpdoc::Logo>)> {
+    let Some(c) = cover else {
+        return Ok((Vec::new(), None));
+    };
+    let rules = &loaded.rules;
+    let logo = (c.logo && rules.cover.logo.use_logo)
+        .then(|| logo::load(rules.cover.logo.width_mm))
+        .flatten();
+    let cover = Cover {
+        title: c.title,
+        subtitle: c.subtitle,
+        date: c.date,
+        org: c.org,
+        logo: logo.as_ref().map(|l| andomi_docfmt::SizeHu {
+            width: l.width_hu as i32,
+            height: l.height_hu as i32,
+        }),
+    };
+    let ops = layout::cover(&cover, rules).map_err(DocError::code)?;
+    Ok((ops, logo))
+}
+/// Runs dialogs and file work off the main thread; a lock, timeout or
+/// closed window in the meantime discards the result.
+async fn blocking<T: Send + 'static>(
+    win: &WebviewWindow,
+    job: impl FnOnce(&WebviewWindow) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let p = authorize(win)?;
+    let session = p.session.load(SeqCst);
+    let worker = win.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if panel(worker.app_handle()).session.load(SeqCst) != session {
+            return Err("locked");
+        }
+        job(&worker)
+    })
+    .await
+    .map_err(|_| "save_failed")?;
+    if p.session.load(SeqCst) != session {
+        return Err("locked");
+    }
+    result
+}
+fn still(win: &WebviewWindow, session: u64) -> Result<()> {
+    if panel(win.app_handle()).session.load(SeqCst) == session {
+        Ok(())
+    } else {
+        Err("locked")
+    }
 }
 #[tauri::command]
-pub async fn docs_md_apply(
+pub async fn docs_md_save(
     win: WebviewWindow,
     markdown: String,
-    target: String,
-) -> Result<exec::Applied> {
+    cover: Option<CoverInput>,
+) -> Result<Value> {
     let p = authorize(&win)?;
-    let rules = p.rules(win.app_handle()).rules.clone();
-    let history = lock(&p.history).clone();
-    run(&win, 60, true, move |d| {
-        exec::apply(d, &rules, &mut lock(&history), &markdown, &target).map_err(DocError::code)
+    let loaded = p.rules(win.app_handle());
+    if markdown.chars().count() > md::MAX_CHARS {
+        return Err("too_large");
+    }
+    let parsed = md::parse(&markdown, &loaded.rules);
+    if !parsed.ok() {
+        return Err("invalid_markdown");
+    }
+    let title = parsed.blocks.iter().find_map(|b| match b {
+        md::Block::Title { runs } => Some(runs.iter().map(|r| r.text.as_str()).collect::<String>()),
+        _ => None,
+    });
+    let (mut ops, logo) = cover_ops(loaded, cover)?;
+    ops.extend(layout::plan(&parsed.blocks, &loaded.rules));
+    let rules = loaded.rules.clone();
+    let session = p.session.load(SeqCst);
+    let original = lock(&p.opened).as_ref().map(|o| o.path.clone());
+    blocking(&win, move |win| {
+        let name = format!(
+            "{}.hwpx",
+            file::sanitize(title.as_deref().unwrap_or("공문서"))
+        );
+        let path = file::with_ext(
+            file::pick_save(win, None, &name, Format::Hwpx)?,
+            Format::Hwpx,
+        );
+        if original.is_some_and(|o| file::same_file(&o, &path)) {
+            return Err("same_file");
+        }
+        let built = andomi_hwpdoc::create(&ops, &rules, logo.as_ref()).map_err(|e| e.code())?;
+        still(win, session)?;
+        file::write(&path, &built.bytes)?;
+        Ok(
+            json!({"name":file::name(&path),"paragraphs":built.paragraphs,
+            "tables":built.tables,"logo":built.logo}),
+        )
     })
     .await
 }
 #[tauri::command]
-pub async fn docs_md_revert(
-    win: WebviewWindow,
-    write: bool,
-) -> Result<andomi_docfmt::revert::Reverted> {
+pub async fn docs_file_open(win: WebviewWindow) -> Result<Value> {
     let p = authorize(&win)?;
     let rules = p.rules(win.app_handle()).rules.clone();
-    let history = lock(&p.history).clone();
-    run(&win, 60, write, move |d| {
-        exec::revert(d, &rules, &mut lock(&history), write).map_err(DocError::code)
+    let session = p.session.load(SeqCst);
+    let (opened, summary) = blocking(&win, move |win| {
+        let path = file::pick_open(win)?;
+        let bytes = file::read(&path)?;
+        let summary = andomi_hwpdoc::inspect(&bytes, &rules).map_err(|e| e.code())?;
+        let opened = Opened {
+            name: file::name(&path),
+            format: summary.format,
+            path,
+            bytes,
+        };
+        Ok((opened, summary))
+    })
+    .await?;
+    let value = json!({"name":opened.name,"format":summary.format.as_str(),
+        "paragraphs":summary.paragraphs,"targets":summary.targets,"tables":summary.tables});
+    {
+        let mut slot = lock(&p.opened);
+        still(&win, session)?;
+        *slot = Some(opened);
+    }
+    refresh(win.app_handle());
+    Ok(value)
+}
+#[tauri::command]
+pub async fn docs_file_save(
+    win: WebviewWindow,
+    cover: Option<CoverInput>,
+    format: String,
+) -> Result<Value> {
+    let p = authorize(&win)?;
+    let format = match format.as_str() {
+        "hwpx" => Format::Hwpx,
+        "hwp" => Format::Hwp,
+        _ => return Err("invalid_input"),
+    };
+    let opened = lock(&p.opened).clone().ok_or("no_file")?;
+    let loaded = p.rules(win.app_handle());
+    let (ops, logo) = cover_ops(loaded, cover)?;
+    let rules = loaded.rules.clone();
+    let session = p.session.load(SeqCst);
+    blocking(&win, move |win| {
+        let stem = opened
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = format!("{}_서식.{}", file::sanitize(&stem), format.as_str());
+        let path = file::pick_save(win, opened.path.parent(), &name, format)?;
+        let path = file::with_ext(path, format);
+        if file::same_file(&opened.path, &path) {
+            return Err("same_file");
+        }
+        let cover = (!ops.is_empty()).then_some(ops.as_slice());
+        let built = andomi_hwpdoc::restyle(&opened.bytes, &rules, cover, logo.as_ref(), format)
+            .map_err(|e| e.code())?;
+        still(win, session)?;
+        file::write(&path, &built.bytes)?;
+        Ok(json!({"name":file::name(&path),"formatted":built.formatted,"logo":built.logo}))
     })
     .await
+}
+#[tauri::command]
+pub async fn docs_file_close(win: WebviewWindow) -> Result<&'static str> {
+    *lock(&authorize(&win)?.opened) = None;
+    refresh(win.app_handle());
+    Ok("ok")
 }
 #[tauri::command]
 pub async fn docs_templates(win: WebviewWindow) -> Result<Vec<template::Template>> {
@@ -486,27 +451,16 @@ pub async fn docs_ai_preview(
     win: WebviewWindow,
     template_id: String,
     fields: HashMap<String, String>,
-    include_selection: bool,
 ) -> Result<template::Preview> {
     let p = authorize(&win)?;
     if !win.state::<AiState>().has_key() {
         return Err("invalid_key");
     }
-    let epoch = {
-        let mut consent = lock(&p.consent);
-        consent.cancel();
-        consent.epoch
-    };
-    let selection = if include_selection {
-        Some(run(&win, 10, false, |d| exec::import(d).map_err(DocError::code)).await?)
-    } else {
-        None
-    };
     let mut consent = lock(&p.consent);
-    consent.current(epoch)?;
+    consent.cancel();
     consent
         .previews
-        .preview(&template_id, &fields, selection.as_deref())
+        .preview(&template_id, &fields, None)
         .map_err(DocError::code)
 }
 #[tauri::command]
@@ -609,13 +563,18 @@ mod tests {
         assert_eq!(requests, vec![approved.message]);
     }
     #[test]
-    fn revocation_invalidates_history_pending_and_in_flight_data() {
+    fn revocation_invalidates_opened_file_pending_and_in_flight_data() {
         let p = Panel::default();
-        let old = lock(&p.history).clone();
+        *lock(&p.opened) = Some(Opened {
+            path: PathBuf::from("원본.hwpx"),
+            name: "원본.hwpx".into(),
+            format: Format::Hwpx,
+            bytes: vec![1],
+        });
         let epoch = lock(&p.consent).epoch;
         let token = preview(&mut lock(&p.consent).previews);
         p.revoke();
-        assert!(!Arc::ptr_eq(&old, &lock(&p.history)));
+        assert!(lock(&p.opened).is_none());
         let mut consent = lock(&p.consent);
         assert_eq!(consent.current(epoch), Err("cancelled"));
         assert_eq!(

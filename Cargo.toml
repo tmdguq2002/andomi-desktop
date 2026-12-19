@@ -4,6 +4,7 @@ members = [
     "crates/andomi-api",
     "crates/andomi-docfmt",
     "crates/andomi-drop",
+    "crates/andomi-hwpdoc",
     "crates/andomi-processors",
     "crates/andomi-worker",
     "crates/andomi-vault",
@@ -16,6 +17,7 @@ default-members = [
     "crates/andomi-api",
     "crates/andomi-docfmt",
     "crates/andomi-drop",
+    "crates/andomi-hwpdoc",
     "crates/andomi-processors",
     "crates/andomi-worker",
     "crates/andomi-vault",
@@ -24,7 +26,7 @@ default-members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.93.1"
 publish = false
 
 [workspace.dependencies]

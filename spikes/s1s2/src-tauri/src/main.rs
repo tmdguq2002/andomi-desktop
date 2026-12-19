@@ -8,8 +8,6 @@
 mod assist;
 mod docs_helper;
 mod hitmask;
-#[cfg(windows)]
-mod hwp_com;
 mod logger;
 mod logic;
 mod prefs;
@@ -453,15 +451,13 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             docs_helper::docs_show,
             docs_helper::docs_status,
-            docs_helper::docs_reconnect,
-            docs_helper::docs_layout,
+            docs_helper::docs_drag,
             docs_helper::docs_rules,
-            docs_helper::docs_bullet,
-            docs_helper::docs_cover,
             docs_helper::docs_md_check,
-            docs_helper::docs_md_import,
-            docs_helper::docs_md_apply,
-            docs_helper::docs_md_revert,
+            docs_helper::docs_md_save,
+            docs_helper::docs_file_open,
+            docs_helper::docs_file_save,
+            docs_helper::docs_file_close,
             docs_helper::docs_templates,
             docs_helper::docs_ai_preview,
             docs_helper::docs_ai_send,
