@@ -15,7 +15,8 @@ const errors = {
   storage_error: "저장소나 파일에 접근할 수 없습니다. 위치와 권한을 확인하세요.",
   invalid_key: "사용할 수 있는 개인 API 키를 등록하세요.",
   authentication: "EXAONE 인증에 실패했습니다. 발급받은 키를 확인하세요.",
-  rate_limit: "EXAONE 사용 한도에 도달했습니다. 나중에 다시 시도하세요.",
+  rate_limit: "요청이 잠시 많습니다. 몇 초 뒤 다시 시도하세요.",
+  schedule_unclear: "일정으로 이해하지 못했어요. 예: 18일 13시 주간회의",
   connection: "EXAONE에 연결할 수 없습니다. 네트워크를 확인하세요.",
   invalid_response: "EXAONE 응답을 확인할 수 없습니다.",
   credential_error: "Windows 자격 증명 관리자를 사용할 수 없어 키를 저장하거나 확인하지 못했습니다. 잠시 후 다시 시도하세요.",
@@ -199,7 +200,7 @@ function applyStatus(data, preserveDraft = false) {
   } else $("empty").textContent = "아직 등록한 일정이 없습니다.";
 }
 // The bubble shows only the next few entries; the calendar shows them all.
-const SHOWN = 3;
+const SHOWN = 2;
 
 async function run(action, progress = "처리 중…", failure) {
   if (busy) return;
@@ -459,6 +460,9 @@ async function send() {
   if (busy || dialog.open || !$("draft").hidden) return;
   const message = $("message").value.trim();
   if (!message || [...message].length > 2000) return;
+  withConsent(message, deliver);
+}
+async function withConsent(message, next) {
   if (consent !== true) {
     busy = true;
     render();
@@ -466,13 +470,13 @@ async function send() {
     try { stored = await invoke("ai_consent_status") === true; } catch { stored = false; }
     busy = false;
     render();
-    if (!stored) return askConsent(message);
+    if (!stored) return askConsent(message, next);
     consent = true;
   }
-  deliver(message);
+  next(message);
 }
 
-function askConsent(message) {
+function askConsent(message, next = deliver) {
   ask("AI 대화 전에 한 번만 확인해 주세요",
     "질문은 등록한 키로 LG EXAONE에 전송됩니다. 동의는 이 PC에 저장되어 다음부터는 묻지 않고 바로 보냅니다.",
     "동의하고 보내기", async () => {
@@ -480,7 +484,7 @@ function askConsent(message) {
         if (await invoke("ai_consent_save", {agreed: true}) !== true) throw "storage_error";
         consent = true;
       });
-      if (consent === true) deliver(message);
+      if (consent === true) next(message);
     }, null, true);
 }
 
@@ -512,6 +516,35 @@ $("message").addEventListener("keydown", e => {
   if (e.isComposing || e.keyCode === 229) return;
   e.preventDefault();
   if (!e.repeat) send();
+});
+
+// [내 일정] one-line entry: the chat's extraction and card, never a chat answer.
+function quickSchedule() {
+  if (busy || dialog.open) return;
+  const message = $("quick").value.trim();
+  if (!message || [...message].length > 200) return;
+  withConsent(message, text => run(async () => {
+    let draft;
+    try {
+      draft = await invoke("exaone_schedule", {message: text});
+    } catch (error) {
+      if (error === "consent_required") consent = undefined;
+      throw error;
+    }
+    if (!draft || typeof draft !== "object") throw "invalid_response";
+    $("quick").value = "";
+    clearAgenda();
+    page = "chat";
+    bubble(text, true);
+    openDraft(draft);
+    return "일정 내용을 확인하고 [등록]을 누르세요.";
+  }, "EXAONE이 일정을 읽고 있습니다…"));
+}
+$("quick-go").onclick = quickSchedule;
+$("quick").addEventListener("keydown", e => {
+  if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+  e.preventDefault();
+  if (!e.repeat) quickSchedule();
 });
 
 // Schedule proposal from the chat. Nothing is saved until [등록].

@@ -30,7 +30,7 @@ const errors = {
   locked: "요청이 거부됐어요. 공문서 도우미를 닫고 말풍선에서 다시 열어 주세요.",
   invalid_key: "개인 API 키가 없어요. 말풍선 > 설정에서 키를 등록해 주세요.",
   authentication: "EXAONE 인증에 실패했어요. 발급받은 키를 확인하세요.",
-  rate_limit: "EXAONE 사용 한도에 도달했어요. 나중에 다시 시도하세요.",
+  rate_limit: "요청이 잠시 많습니다. 몇 초 뒤 다시 시도하세요.",
   connection: "EXAONE에 연결할 수 없어요. 네트워크를 확인하세요.",
   invalid_response: "EXAONE 응답을 확인할 수 없어요."
 };

@@ -462,10 +462,11 @@ const VERIFY: Limits = Limits {
     bytes: MAX_REPLY,
     seconds: 20,
 };
-/// Schedule extraction: the instructions plus a chat-sized message.
+/// Schedule extraction: the instructions plus a chat-sized message. The
+/// reply may be a plain chat answer, so it gets the chat's token budget.
 const EXTRACT: Limits = Limits {
     chars: 3200,
-    tokens: 1024,
+    tokens: 2048,
     bytes: MAX_REPLY,
     seconds: 45,
 };
@@ -574,8 +575,30 @@ fn probe(
     if !active() {
         return Err("cancelled");
     }
-    let response = request.send().map_err(|_| "connection")?;
+    let again = request.try_clone();
+    let mut response = request.send().map_err(|_| "connection")?;
+    let header = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok());
+    if let (Some(wait), Some(again)) = (short_wait(response.status().as_u16(), header), again) {
+        std::thread::sleep(wait);
+        let session = ai.session.lock().map_err(|_| "storage_error")?;
+        if generation != session.generation || !active() {
+            return Err("cancelled");
+        }
+        drop(session);
+        response = again.send().map_err(|_| "connection")?;
+    }
     check_reply(response.status().as_u16(), response, limits)
+}
+
+/// A 429 whose `Retry-After` asks for at most 5 seconds is sent once more:
+/// the server says when it will accept the request, and the user would
+/// otherwise just press the button again. Longer or missing waits are shown.
+fn short_wait(status: u16, retry_after: Option<&str>) -> Option<Duration> {
+    let seconds: u64 = retry_after?.trim().parse().ok()?;
+    (status == 429 && seconds <= 5).then(|| Duration::from_secs(seconds.max(1)))
 }
 
 async fn send(
@@ -636,15 +659,10 @@ pub enum ChatReply {
     Schedule(Draft),
 }
 
-/// Errors after which a second (plain chat) request would fail the same way.
-fn final_error(code: &str) -> bool {
-    !matches!(code, "invalid_response" | "invalid_input")
-}
-
 /// AI chat needs the one-time consent instead of a confirmation per message.
-/// Messages that look like "18일 13시에 회의 등록해줘" first go through one
-/// extraction request; when that yields no valid schedule the message is sent
-/// again as a plain question.
+/// Messages that look like "18일 13시에 회의 등록해줘" go out as one
+/// extraction request that also answers non-schedule questions, so every
+/// message is exactly one request (two back-to-back requests drew HTTP 429).
 #[tauri::command]
 pub async fn exaone_chat(
     win: WebviewWindow,
@@ -660,20 +678,45 @@ pub async fn exaone_chat(
     let plain = !message.trim().is_empty() && message.chars().count() <= CHAT.chars;
     let now = jiff::Timestamp::now().in_tz(assist::ZONE).ok();
     if let Some(now) = now.filter(|_| plain && assist::wants_schedule(&message)) {
-        let prompt = assist::extraction_prompt(&message, &now);
-        match transmit(handle.clone(), &state, true, prompt, EXTRACT, || true).await {
-            Ok(text) => {
-                if let Some(draft) = assist::parse_draft(&text, now.date()) {
-                    return Ok(ChatReply::Schedule(draft));
-                }
-            }
-            Err(code) if final_error(code) => return Err(code),
-            Err(_) => (),
-        }
+        let prompt = assist::extraction_prompt(&message, &now, true);
+        let text = transmit(handle, &state, true, prompt, EXTRACT, || true).await?;
+        return match assist::read_extraction(&text, now.date()) {
+            assist::Extracted::Schedule(draft) => Ok(ChatReply::Schedule(draft)),
+            assist::Extracted::Chat(answer) => Ok(ChatReply::Reply(answer)),
+            assist::Extracted::Unclear => Err("schedule_unclear"),
+        };
     }
     transmit(handle, &state, true, message, CHAT, || true)
         .await
         .map(ChatReply::Reply)
+}
+
+/// [내 일정] one-line entry ("18일 13시 주간회의"): the same consent, key and
+/// extraction as the chat, but never a chat answer.
+#[tauri::command]
+pub async fn exaone_schedule(
+    win: WebviewWindow,
+    state: State<'_, AiState>,
+    settings: State<'_, Settings>,
+    message: String,
+) -> Result<Draft, &'static str> {
+    authorize(&win)?;
+    if !settings.get().ai_consent {
+        return Err("consent_required");
+    }
+    if message.trim().is_empty() || message.chars().count() > 200 {
+        return Err("invalid_input");
+    }
+    let now = jiff::Timestamp::now()
+        .in_tz(assist::ZONE)
+        .map_err(|_| "invalid_input")?;
+    let prompt = assist::extraction_prompt(&message, &now, false);
+    let handle = win.app_handle().clone();
+    let text = transmit(handle, &state, true, prompt, EXTRACT, || true).await?;
+    match assist::read_extraction(&text, now.date()) {
+        assist::Extracted::Schedule(draft) => Ok(draft),
+        _ => Err("schedule_unclear"),
+    }
 }
 
 #[tauri::command]
@@ -886,7 +929,17 @@ mod tests {
             serde_json::to_value(ChatReply::Schedule(draft)).unwrap(),
             json!({"schedule":{"title":"회의","date":"2026-12-22","start":"13:00","end":null,"allDay":false}})
         );
-        assert!(!final_error("invalid_response") && final_error("connection"));
+        let s = Some;
+        assert_eq!(short_wait(429, s("2")), Some(Duration::from_secs(2)));
+        assert_eq!(short_wait(429, s("0")), Some(Duration::from_secs(1)));
+        for (status, header) in [
+            (429, s("6")),
+            (429, None),
+            (429, s("Wed, 21 Oct 2026 07:28:00 GMT")),
+            (503, s("1")),
+        ] {
+            assert_eq!(short_wait(status, header), None);
+        }
     }
 
     #[test]
