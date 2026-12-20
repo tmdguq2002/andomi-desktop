@@ -8,6 +8,7 @@ use rhwp::DocumentCore;
 
 pub mod auc;
 mod evidence;
+pub mod skill;
 mod units;
 mod write;
 

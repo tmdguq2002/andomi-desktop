@@ -113,7 +113,9 @@ name = "andomi-hwpdoc"
 version = "0.1.0"
 dependencies = [
  "andomi-docfmt",
+ "regex",
  "rhwp",
+ "roxmltree 0.21.3",
  "serde_json",
  "sha2",
  "zip",

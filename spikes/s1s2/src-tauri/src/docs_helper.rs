@@ -36,24 +36,17 @@ pub async fn docs_auc_import(win: WebviewWindow) -> Result<String> {
     blocking(&win, |window| {
         #[cfg(windows)]
         {
-            let configured = |name| {
-                std::env::var_os(name)
-                    .map(PathBuf::from)
-                    .ok_or("auc_install")
-            };
-            let root = configured("ANDOMI_AUC_DOCS")?;
-            let python = configured("ANDOMI_PYTHON")?;
             let input = rfd::FileDialog::new()
                 .set_parent(window)
                 .add_filter("auc-docs JSON", &["json"])
                 .pick_file()
                 .ok_or("cancelled")?;
-            skill::render(&root, &python, &input)
+            skill::render(&input)
         }
         #[cfg(not(windows))]
         {
             let _ = window;
-            Err("auc_install")
+            Err("auc_windows")
         }
     })
     .await
