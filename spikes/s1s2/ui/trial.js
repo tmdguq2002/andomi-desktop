@@ -6,6 +6,10 @@ const dialog = document.querySelector("dialog");
 const bytes = value => new TextEncoder().encode(value).length;
 const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
 const errors = {
+  update_network: "GitHub 릴리스를 확인할 수 없습니다.",
+  update_signature: "업데이트 서명 또는 버전을 확인하지 못해 설치를 중단했습니다.",
+  update_key: "이 빌드에는 업데이트 공개 키가 없습니다.",
+  update_editor: "작업을 저장하고 편집기를 닫은 뒤 다시 시도하세요.",
   invalid_input: "입력한 값과 길이를 확인하세요.",
   invalid_envelope: "암호가 다르거나 파일을 열 수 없습니다.",
   locked: "잠금 상태입니다. 개인 암호를 입력하세요.",
@@ -14,14 +18,14 @@ const errors = {
   cancelled: "작업을 취소했습니다.",
   storage_error: "저장소나 파일에 접근할 수 없습니다. 위치와 권한을 확인하세요.",
   invalid_key: "사용할 수 있는 개인 API 키를 등록하세요.",
-  authentication: "EXAONE 인증에 실패했습니다. 발급받은 키를 확인하세요.",
+  authentication: "AI 인증에 실패했습니다. 발급받은 키를 확인하세요.",
   rate_limit: "요청이 잠시 많습니다. 몇 초 뒤 다시 시도하세요.",
   schedule_unclear: "일정으로 이해하지 못했어요. 예: 18일 13시 주간회의",
-  connection: "EXAONE에 연결할 수 없습니다. 네트워크를 확인하세요.",
-  invalid_response: "EXAONE 응답을 확인할 수 없습니다.",
+  connection: "AI 서비스에 연결할 수 없습니다. 네트워크를 확인하세요.",
+  invalid_response: "AI 응답을 확인할 수 없습니다.",
   credential_error: "Windows 자격 증명 관리자를 사용할 수 없어 키를 저장하거나 확인하지 못했습니다. 잠시 후 다시 시도하세요.",
   unverified: "지금 키를 확인할 수 없습니다. 인터넷 연결을 확인하고 다시 시도하세요. 키는 저장하지 않았습니다.",
-  key_rejected: "EXAONE이 이 키를 인증하지 않았습니다. 발급받은 키를 다시 확인하세요. 키는 저장하지 않았습니다.",
+  key_rejected: "AI 서비스가 이 키를 인증하지 않았습니다. 발급받은 키를 다시 확인하세요. 키는 저장하지 않았습니다.",
   consent_required: "일정 전송 동의가 필요합니다. 다시 보내면 동의 창이 열립니다.",
   draft_input: "제목, 날짜, 시작 시각을 확인하세요. 종료 시각은 시작보다 늦어야 합니다.",
   draft_empty: "먼저 [내 일정]에서 일정 저장소를 만들어 주세요.",
@@ -30,6 +34,12 @@ const errors = {
 // Any failure of "키 삭제" may leave the key in Credential Manager.
 const deleteFailed = "키를 삭제하지 못했습니다. 키가 이 PC에 남아 있을 수 있으니 잠시 후 다시 시도하세요.";
 let state = "unknown";
+let activeProvider = "exaone";
+const providerName = () => $("provider").querySelector('[value="' + activeProvider + '"]').textContent;
+$("provider").onchange = () => {
+  $("key").value = "";
+  document.querySelector(".guide").hidden = $("provider").value !== "exaone";
+};
 let keyStatus = "unknown";
 let page = "home";
 let importing = false;
@@ -103,7 +113,11 @@ function clearProposal() {
 
 // Locking or closing only drops the schedule and proposal; the key stays saved
 // in Windows Credential Manager, so keyStatus is left untouched here.
+let reminderEpoch = 0;
 function forget() {
+  reminderEpoch++;
+  $("reminder").hidden = true;
+  $("reminder-text").textContent = "";
   clearAgenda();
   clearProposal();
   page = "home";
@@ -148,10 +162,10 @@ function render() {
     : importing ? "파일을 만들 때 정한 백업 암호를 입력하세요. 현재의 빈 저장소에 일정을 복원합니다."
     : "개인 암호와 다른 긴 백업 암호를 정하세요. 잊어버리면 이 파일을 열 수 없습니다.";
   $("transfer-file").textContent = importing ? "복원 안내 보기" : "새 백업 파일 저장";
-  $("badge").textContent = {none:"미등록", saved:"이 PC에 저장됨", unknown:"확인 필요"}[keyStatus];
+  $("badge").textContent = {none:"미등록", saved:providerName() + " 저장됨", unknown:"확인 필요"}[keyStatus];
   $("key-note").textContent = registered
     ? "키가 이 PC에 저장되어 있어요. 교체하거나 삭제할 수 있고, 삭제하면 일정도 잠깁니다. PC를 넘기기 전에 꼭 삭제하세요."
-    : "내 일정, 공문서 도우미는 개인 키를 등록한 뒤에 쓸 수 있어요. 등록할 때 EXAONE에 확인 요청을 한 번 보내 키가 맞는지 보고, 맞으면 이 Windows 계정의 자격 증명 관리자에 저장해 다음 실행 때 자동으로 불러옵니다.";
+    : "내 일정, 공문서 도우미는 개인 키를 등록한 뒤에 쓸 수 있어요. 등록할 때 선택한 서비스에 확인 요청을 한 번 보내 키가 맞는지 보고, 맞으면 이 Windows 계정의 자격 증명 관리자에 저장해 다음 실행 때 자동으로 불러옵니다.";
   $("save").textContent = registered ? "키 교체" : "저장하고 시작하기";
   $("test").hidden = $("delete").hidden = !registered;
   for (const el of document.querySelectorAll("#menu, #lock, #content :is(button,input,textarea,select)")) el.disabled = busy;
@@ -184,7 +198,14 @@ function applyStatus(data, preserveDraft = false) {
     time.textContent = item.startAt.slice(0,16).replace("T", " ");
     const title = document.createElement("span");
     title.textContent = item.title;
-    li.append(time, title);
+    if (item.completed) title.style.textDecoration = "line-through";
+    const toggle = document.createElement("button");
+    toggle.textContent = item.completed ? "복원" : "완료";
+    toggle.onclick = () => run(async () => {
+      applyStatus(await invoke("schedule_complete", {id:item.id, completed:!item.completed}), true);
+      return item.completed ? "일정을 복원했어요." : "완료했어요.";
+    });
+    li.append(time, title, toggle);
     list.append(li);
   }
   $("items").append(list);
@@ -261,8 +282,12 @@ async function refreshCalendarItems() {
 }
 
 function keyRequest(command, args) {
-  return invoke("exaone_key_" + command, args).then(status => {
+  return invoke("exaone_key_" + command, args).then(async status => {
     if (status !== "none" && status !== "saved") throw "storage_error";
+    if (command === "save") consent = undefined;
+    activeProvider = status === "saved" ? await invoke("ai_provider") : "exaone";
+    $("provider").value = activeProvider;
+    $("provider").onchange();
     keyStatus = status;
   });
 }
@@ -347,6 +372,7 @@ $("lock").onclick = () => run(async () => {
   forget();
   render();
   await invoke("trial_lock");
+  forget();
   return "일정을 잠갔습니다. 저장된 키는 유지됩니다.";
 });
 
@@ -382,24 +408,32 @@ $("transfer-file").onclick = () => {
     return "일정을 복원했습니다.";
   }));
 };
+$("update").onclick = () => run(async () => {
+  const result = await invoke("update_check");
+  if (!result.latest) return "공개된 정식 릴리스가 없어요.";
+  if (!result.newer) return "최신 버전입니다. (" + result.current + ")";
+  ask("안도미 " + result.latest + " 설치", "현재 " + result.current + "입니다. 문서를 저장하고 편집기를 닫아 주세요. 서명 확인 후 설치 프로그램을 열고 앱을 종료합니다.", "다운로드 및 설치",
+    () => run(() => invoke("update_install", {version:result.latest}), "다운로드 및 서명 확인 중…"));
+  return "";
+}, "GitHub에서 확인 중…");
 $("save").onclick = () => run(async () => {
   const key = $("key").value.trim();
   clearInputs();
   if (!/^[!-~]{1,1024}$/.test(key) || key === "PENDING_USER_INPUT") throw "invalid_key";
   try {
-    await keyRequest("save", {key});
+    await keyRequest("save", {key, provider:$("provider").value});
   } catch (error) {
-    // Could not reach EXAONE: keep the masked key so "다시 시도" is one click.
+    // Could not reach provider: keep the masked key so "다시 시도" is one click.
     if (error === "unverified") $("key").value = key;
     throw error === "invalid_key" ? "key_rejected" : error;
   }
   clearProposal();
   page = "home";
   return "키를 확인하고 이 PC에 저장했어요 · 다음 실행부터 자동으로 불러옵니다.";
-}, "EXAONE에 키를 확인하고 있어요…");
+}, "선택한 서비스에 키를 확인하고 있어요…");
 $("delete").onclick = () => {
   clearInputs();
-  ask("이 PC에 저장된 키를 삭제할까요?", "Windows 자격 증명 관리자에서 키를 지우고 일정을 잠급니다. EXAONE에서 발급받은 키 자체는 폐기되지 않습니다.", "키 삭제", () => run(async () => {
+  ask("이 PC에 저장된 키를 삭제할까요?", "Windows 자격 증명 관리자에서 키를 지우고 일정을 잠급니다. 서비스에서 발급받은 키 자체는 폐기되지 않습니다.", "키 삭제", () => run(async () => {
     await keyRequest("delete");
     forget();
     return "저장된 키를 지우고 일정을 잠갔습니다.";
@@ -407,10 +441,10 @@ $("delete").onclick = () => {
 };
 $("test").onclick = () => {
   clearInputs();
-  ask("LG EXAONE에 한 번 전송할까요?", "등록된 키로 인증하고 다음 문장만 보냅니다. “연결 확인용입니다. 안녕하세요 라고만 답하세요.”", "전송 및 확인", () => run(async () => {
+  ask(providerName() + "에 한 번 전송할까요?", "등록된 키로 인증하고 다음 문장만 보냅니다. “연결 확인용입니다. 안녕하세요 라고만 답하세요.”", "전송 및 확인", () => run(async () => {
     if (await invoke("exaone_test", {confirmed:true}) !== "ok") throw "invalid_response";
-    return "EXAONE 연결에 성공했습니다.";
-  }, "EXAONE 응답을 기다리는 중…"));
+    return "AI 연결에 성공했습니다.";
+  }, "AI 응답을 기다리는 중…"));
 };
 $("guide").onclick = () => run(async () => {
   clearInputs();
@@ -437,12 +471,12 @@ async function withConsent(message, next) {
     if (!stored) return askConsent(message, next);
     consent = true;
   }
-  ask("일정을 EXAONE에 보낼까요?", "아래 문장에서 일정을 추출합니다.", "보내기", () => next(message), message, false);
+  ask("일정을 " + providerName() + "에 보낼까요?", "아래 문장에서 일정을 추출합니다.", "보내기", () => next(message), message, false);
 }
 
 function askConsent(message, next) {
   ask("일정 전송 전에 한 번만 확인해 주세요",
-    "입력한 일정은 등록한 키로 LG EXAONE에 전송됩니다. 동의는 이 PC에 저장되어 다음부터는 전송할 내용만 확인합니다.",
+    "입력한 일정은 등록한 키로 " + providerName() + "에 전송됩니다. 동의는 이 PC에 저장되어 다음부터는 전송할 내용만 확인합니다.",
     "동의하고 보내기", async () => {
       await run(async () => {
         if (await invoke("ai_consent_save", {agreed: true}) !== true) throw "storage_error";
@@ -459,7 +493,7 @@ function quickSchedule() {
   withConsent(message, text => run(async () => {
     let draft;
     try {
-      draft = await invoke("exaone_schedule", {message: text});
+      draft = await invoke("exaone_schedule", {message: text, provider:activeProvider});
     } catch (error) {
       if (error === "consent_required") consent = undefined;
       throw error;
@@ -470,7 +504,7 @@ function quickSchedule() {
     page = "proposal";
     openDraft(draft);
     return "일정 내용을 확인하고 [등록]을 누르세요.";
-  }, "EXAONE이 일정을 읽고 있습니다…"));
+  }, "AI 서비스가 일정을 읽고 있습니다…"));
 }
 $("quick-go").onclick = quickSchedule;
 $("quick").addEventListener("keydown", e => {
@@ -552,8 +586,9 @@ $("remind").onchange = () => {
 };
 async function takeReminders() {
   let list;
+  const epoch = reminderEpoch;
   try { list = await invoke("reminder_take"); } catch { return; }
-  if (!Array.isArray(list)) return;
+  if (epoch !== reminderEpoch || !Array.isArray(list)) return;
   const lines = list.filter(r => r && typeof r.title === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(str(r.startAt))
       && Number.isInteger(r.minutesLeft) && r.minutesLeft >= 0)
     .map(r => `${r.startAt.slice(11, 16)} ${r.title} · ${r.minutesLeft > 0 ? r.minutesLeft + "분 뒤 시작" : "지금 시작"}`);

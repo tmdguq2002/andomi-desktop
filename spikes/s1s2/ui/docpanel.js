@@ -10,7 +10,7 @@ const invoke = (name, args) => {
 const listen = (name, fn) =>
   window.__TAURI__.event.listen(name, fn, { target: { kind: "WebviewWindow", label: "docpanel" } });
 
-const DESTINATION = "api.exaone.ai · k-exaone (LG AI연구원)";
+const DESTINATION = "등록한 AI 서비스";
 const MD_LIMIT = 20000;
 const errors = {
   file_changed: "원본이 바뀌었어요. 다른 이름으로 저장해 주세요.",
@@ -19,6 +19,9 @@ const errors = {
   studio: "편집기를 열지 못했어요. 오프라인 번들과 문서 형식을 확인하세요.",
   too_large: "한 번에 처리하기에 너무 커요. 나눠서 해 주세요.",
   auc_content: "첫 줄에 # 제목을 쓰고 본문을 입력해 주세요. 조직도는 원본 서식을 해제한 뒤 열 수 있어요.",
+  auc_install: "auc-docs 설치와 버전, ANDOMI_AUC_DOCS 및 ANDOMI_PYTHON 경로를 확인하세요.",
+  auc_privacy: "개인정보 검사에 걸렸어요. 이름·전화·이메일을 자리표시로 바꿔 주세요.",
+  auc_json: "auc-docs용 JSON 내용과 문서 종류를 확인하세요.",
   auc_pages: "요지가 한 장을 넘어요. 내용을 줄이거나 사진 칸을 빼 주세요.",
   invalid_markdown: "마크다운에 오류가 있어요. 아래 줄 번호와 내용을 확인해 주세요.",
   invalid_file: "열 수 없는 파일이에요. 암호나 배포용 문서인지 확인해 주세요.",
@@ -32,10 +35,10 @@ const errors = {
   busy: "다른 작업을 처리 중이에요. 잠시 후 다시 시도하세요.",
   locked: "요청이 거부됐어요. 공문서 도우미를 닫고 말풍선에서 다시 열어 주세요.",
   invalid_key: "개인 API 키가 없어요. 말풍선 > 설정에서 키를 등록해 주세요.",
-  authentication: "EXAONE 인증에 실패했어요. 발급받은 키를 확인하세요.",
+  authentication: "AI 서비스 인증에 실패했어요. 발급받은 키를 확인하세요.",
   rate_limit: "요청이 잠시 많습니다. 몇 초 뒤 다시 시도하세요.",
-  connection: "EXAONE에 연결할 수 없어요. 네트워크를 확인하세요.",
-  invalid_response: "EXAONE 응답을 확인할 수 없어요.",
+  connection: "AI 서비스에 연결할 수 없어요. 네트워크를 확인하세요.",
+  invalid_response: "AI 서비스 응답을 확인할 수 없어요.",
 };
 const GENERIC = "요청을 처리할 수 없어요. 잠시 후 다시 시도해 주세요.";
 const issueText = {
@@ -715,6 +718,15 @@ async function create(markdown = null) {
   if (form) resetQuestions();
   $("md").close();
 }
+$("auc-import").onclick = operation(async () => {
+  $("ai").close();
+  if (!(await discard())) return;
+  const gen = aiGen;
+  const data = await invoke("docs_auc_import");
+  if (gen !== aiGen) return;
+  await load(data, "markdown");
+  notify("auc-docs 검사 완료 · 이름, 연락처, 문서번호, 시행일자를 확인하고 저장하세요.");
+});
 async function openFile() {
   if (!(await discard())) return;
   const source = await invoke("docs_file_open");
@@ -826,7 +838,20 @@ function showChanges(original, replacement) {
 }
 $("apply").onclick = operation(async () => {
   try {
-    receipt = await editor.applyTextCommand(proposal.command);
+    const command = proposal.command;
+    const gen = aiGen;
+    const frame = document.querySelector(".surface:not(.staging) iframe");
+    const {port1, port2} = new MessageChannel();
+    $("compare").close();
+    await new Promise(resolve => {
+      port1.onmessage = resolve;
+      setTimeout(resolve, 200);
+      frame?.contentWindow?.postMessage("andomi-before-apply", "http://studio.localhost", [port2]);
+    });
+    port1.close();
+    if (gen !== aiGen) return;
+    receipt = await editor.applyTextCommand(command);
+    frame?.contentWindow?.postMessage("andomi-applied", "http://studio.localhost");
     modified = true;
     notify("문단을 바꿨어요. AI 메뉴에서 되돌릴 수 있어요.");
   } catch {

@@ -67,7 +67,7 @@
     <footer>
       <span id="feedback" role="status"></span>
       <span id="ai-pending" hidden>
-        EXAONE 응답 대기 중
+        AI 서비스 응답 대기 중
         <button id="ai-abort">기다리지 않기</button>
       </span>
     </footer>
@@ -125,7 +125,7 @@
             type="button"
             id="cover-ai"
             class="pill"
-            title="입력한 제목 한 줄만 확인 후 EXAONE에 보내 후보를 받아요"
+            title="입력한 제목 한 줄만 확인 후 AI 서비스에 보내 후보를 받아요"
           >
             AI 제목 후보…
           </button>
@@ -168,6 +168,8 @@
         <div id="ai-kind">
           <label for="ai-template">문서 종류</label>
           <select id="ai-template"></select>
+          <button type="button" id="auc-import">auc-docs JSON으로 만들기…</button>
+          <p class="note">설치한 원본 스킬로 생성하고 개인정보를 검사합니다. 외부 전송 없이 새 문서로 열어요.</p>
         </div>
         <p id="form-guide" class="note"></p>
         <div id="ai-fields"></div>
@@ -201,7 +203,7 @@
     </dialog>
     <!-- 전송 확인(§7.2) -->
     <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-warn">
-      <h2 id="confirm-title">EXAONE에 보낼 내용 확인</h2>
+      <h2 id="confirm-title">AI 서비스에 보낼 내용 확인</h2>
       <p class="dest">
         받는 곳
         <strong id="confirm-dest"></strong>

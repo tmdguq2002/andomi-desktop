@@ -112,6 +112,8 @@ jobs:
           if ($LASTEXITCODE) { throw "Studio smoke failed" }
 
       - name: tauri build (exe + NSIS dev installer)
+        env:
+          ANDOMI_UPDATE_PUBLIC_KEY: ${{ vars.ANDOMI_UPDATE_PUBLIC_KEY }}
         working-directory: ${{ matrix.dir }}
         run: |
           bunx "@tauri-apps/cli@${{ env.TAURI_CLI_VERSION }}" build --ci --bundles nsis --config "${{ github.workspace }}/build/version.conf.json"

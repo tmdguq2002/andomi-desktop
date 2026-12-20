@@ -9,6 +9,59 @@ use std::{io::Read, sync::Mutex, time::Duration};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use zeroize::Zeroizing;
 
+#[derive(Clone, Copy, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Exaone,
+    Openai,
+    Gemini,
+    Claude,
+}
+impl Provider {
+    pub fn destination(self) -> &'static str {
+        match self {
+            Self::Exaone => "api.exaone.ai · k-exaone",
+            Self::Openai => "api.openai.com · gpt-4.1-mini",
+            Self::Gemini => "generativelanguage.googleapis.com · gemini-2.5-flash",
+            Self::Claude => "api.anthropic.com · claude-haiku-4-5",
+        }
+    }
+    fn request(
+        self,
+        c: &reqwest::blocking::Client,
+        key: &str,
+        message: &str,
+        limits: Limits,
+    ) -> reqwest::blocking::RequestBuilder {
+        if self == Self::Exaone {
+            return c
+                .post(ENDPOINT)
+                .bearer_auth(key)
+                .json(&request_payload(message, limits));
+        }
+        let (url, model) = match self {
+            Self::Openai => ("https://api.openai.com/v1/chat/completions", "gpt-4.1-mini"),
+            Self::Gemini => (
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                "gemini-2.5-flash",
+            ),
+            Self::Claude => ("https://api.anthropic.com/v1/messages", "claude-haiku-4-5"),
+            Self::Exaone => unreachable!(),
+        };
+        let request = c.post(url).json(&json!({
+            "model": model, "max_tokens": limits.tokens,
+            "messages": [{"role":"user","content":message}]
+        }));
+        if self == Self::Claude {
+            request
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01")
+        } else {
+            request.bearer_auth(key)
+        }
+    }
+}
 const ENDPOINT: &str = "https://api.exaone.ai/v1/chat/completions";
 const PROMPT: &str = "연결 확인용입니다. 안녕하세요 라고만 답하세요.";
 /// The only page `exaone_open_guide` opens. The UI never passes a URL.
@@ -108,7 +161,7 @@ impl KeyStore for CredentialStore {
             CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
         };
         let mut target = self.target.clone();
-        let mut user: Vec<u16> = "EXAONE\0".encode_utf16().collect();
+        let mut user: Vec<u16> = "Andomi AI\0".encode_utf16().collect();
         let blob = Zeroizing::new(key.as_bytes().to_vec());
         let credential = CREDENTIALW {
             Type: CRED_TYPE_GENERIC,
@@ -162,6 +215,7 @@ impl KeyStore for MemoryStore {
 
 #[derive(Default)]
 struct Session {
+    provider: Provider,
     key: Option<Zeroizing<String>>,
     generation: u64,
     busy: bool,
@@ -236,7 +290,19 @@ impl AiState {
     fn load(&self, session: &mut Session) -> Result<bool, Fault> {
         if session.key.is_none() {
             match self.store.read() {
-                Ok(Some(key)) if valid(&key) => session.key = Some(key),
+                Ok(Some(blob)) => {
+                    let (provider, key) = match blob.split_once(' ') {
+                        None => (Provider::Exaone, blob.as_str()),
+                        Some((tag, key)) => match serde_json::from_str::<Provider>(tag) {
+                            Ok(p) => (p, key),
+                            Err(_) => return Ok(false),
+                        },
+                    };
+                    if valid(key) {
+                        session.provider = provider;
+                        session.key = Some(Zeroizing::new(key.to_owned()));
+                    }
+                }
                 Ok(_) => (),
                 Err(number) => return Err(Fault::credential("credential read failed", number)),
             }
@@ -244,6 +310,14 @@ impl AiState {
         Ok(session.key.is_some())
     }
 
+    pub fn provider(&self) -> Provider {
+        let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        if self.load(&mut s).unwrap_or(false) {
+            s.provider
+        } else {
+            Provider::Exaone
+        }
+    }
     fn status(&self) -> Result<&'static str, Fault> {
         let mut session = self.session.lock().map_err(|_| "storage_error")?;
         Ok(if self.load(&mut session)? {
@@ -267,10 +341,19 @@ impl AiState {
         session.generation = session.generation.wrapping_add(1);
     }
 
-    /// Checks the format, asks EXAONE whether it accepts the key and stores
+    /// Checks the format, asks the provider whether it accepts the key and stores
     /// it only then. `verify` never sees the stored key or the session lock.
+    #[cfg(test)]
     fn save_checked(
         &self,
+        input: String,
+        verify: impl FnOnce(&str) -> Result<(), &'static str>,
+    ) -> Result<&'static str, Fault> {
+        self.register(Provider::Exaone, input, verify)
+    }
+    fn register(
+        &self,
+        provider: Provider,
         input: String,
         verify: impl FnOnce(&str) -> Result<(), &'static str>,
     ) -> Result<&'static str, Fault> {
@@ -285,10 +368,14 @@ impl AiState {
         let checked = verify(key);
         self.verifying.store(false, Ordering::SeqCst);
         checked?;
-        self.save(key.to_owned())
+        self.store_key(provider, key.to_owned())
     }
 
+    #[cfg(test)]
     fn save(&self, input: String) -> Result<&'static str, Fault> {
+        self.store_key(Provider::Exaone, input)
+    }
+    fn store_key(&self, provider: Provider, input: String) -> Result<&'static str, Fault> {
         let input = Zeroizing::new(input);
         let key = input.trim();
         if !valid(key) {
@@ -296,9 +383,18 @@ impl AiState {
         }
         let mut session = self.session.lock().map_err(|_| "storage_error")?;
         // No in-memory fallback: a failed write keeps the previous state.
+        let blob = Zeroizing::new(if provider == Provider::Exaone {
+            key.to_owned()
+        } else {
+            format!(
+                "{} {key}",
+                serde_json::to_string(&provider).map_err(|_| "storage_error")?
+            )
+        });
         self.store
-            .write(key)
+            .write(&blob)
             .map_err(|number| Fault::credential("credential write failed", number))?;
+        session.provider = provider;
         session.key = Some(Zeroizing::new(key.to_owned()));
         session.generation = session.generation.wrapping_add(1);
         Ok("saved")
@@ -365,23 +461,35 @@ fn verdict(code: u16) -> Result<(), &'static str> {
 /// One minimal request with the candidate key over the same fixed HTTPS
 /// route as every other request: no redirects, no retries, time limits.
 /// The body is not read; the status alone decides.
-fn verify_online(key: &str) -> Result<(), &'static str> {
-    let response = client(VERIFY)
-        .map_err(|_| "unverified")?
-        .post(ENDPOINT)
-        .json(&request_payload(PROMPT, VERIFY))
-        .bearer_auth(key)
+fn verify_online(provider: Provider, key: &str) -> Result<(), &'static str> {
+    let response = provider
+        .request(
+            &client(VERIFY).map_err(|_| "unverified")?,
+            key,
+            PROMPT,
+            VERIFY,
+        )
         .send()
         .map_err(|_| "unverified")?;
     verdict(response.status().as_u16())
 }
 
 #[tauri::command]
-pub async fn exaone_key_save(win: WebviewWindow, key: String) -> Reply {
+pub async fn ai_provider(
+    win: WebviewWindow,
+    state: State<'_, AiState>,
+) -> Result<Provider, &'static str> {
+    authorize(&win)?;
+    Ok(state.provider())
+}
+#[tauri::command]
+pub async fn exaone_key_save(win: WebviewWindow, key: String, provider: Provider) -> Reply {
     authorize(&win)?;
     let handle = win.app_handle().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        handle.state::<AiState>().save_checked(key, verify_online)
+        handle
+            .state::<AiState>()
+            .register(provider, key, |key| verify_online(provider, key))
     })
     .await
     .map_err(|_| "storage_error")?;
@@ -391,6 +499,7 @@ pub async fn exaone_key_save(win: WebviewWindow, key: String) -> Reply {
         }
     }
     let result = result.map_err(|f| f.report(win.app_handle()))?;
+    win.state::<Settings>().record(|p| p.ai_consent = false);
     crate::docs_helper::key_changed(win.app_handle());
     Ok(result)
 }
@@ -488,9 +597,9 @@ fn request_payload(message: &str, limits: Limits) -> Value {
 
 #[cfg(test)]
 fn check(code: u16, body: impl Read) -> Chat {
-    check_reply(code, body, CHAT)
+    check_reply(Provider::Exaone, code, body, CHAT)
 }
-fn check_reply(code: u16, body: impl Read, limits: Limits) -> Chat {
+fn check_reply(provider: Provider, code: u16, body: impl Read, limits: Limits) -> Chat {
     match code {
         200 => (),
         401 | 403 => return Err("authentication"),
@@ -505,9 +614,25 @@ fn check_reply(code: u16, body: impl Read, limits: Limits) -> Chat {
         return Err("invalid_response");
     }
     let data: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid_response")?;
+    if provider == Provider::Claude {
+        if data["role"] != "assistant"
+            || data["stop_reason"] != "end_turn"
+            || !data["error"].is_null()
+            || data["content"].as_array().map(Vec::len) != Some(1)
+            || data["content"][0]["type"] != "text"
+        {
+            return Err("invalid_response");
+        }
+        return data["content"][0]["text"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or("invalid_response");
+    }
     let choice = &data["choices"][0];
     let msg = &choice["message"];
-    if data["model"] != "k-exaone"
+    if (provider == Provider::Exaone && data["model"] != "k-exaone")
         || !data["error"].is_null()
         || data["choices"].as_array().map(Vec::len) != Some(1)
         || choice["finish_reason"] != "stop"
@@ -558,22 +683,24 @@ fn probe(
     active: impl Fn() -> bool,
 ) -> Chat {
     let client = client(limits).map_err(|_| "connection")?;
-    let request = {
+    let (provider, request) = {
         let session = ai.session.lock().map_err(|_| "storage_error")?;
         if generation != session.generation {
             return Err("cancelled");
         }
         let key = session.key.as_ref().ok_or("invalid_key")?;
         validate_input(message, key, limits)?;
-        client
-            .post(ENDPOINT)
-            .json(&request_payload(message, limits))
-            .bearer_auth(key.as_str())
+        (
+            session.provider,
+            session.provider.request(&client, key, message, limits),
+        )
     };
     if !active() {
         return Err("cancelled");
     }
-    let again = request.try_clone();
+    let again = (limits.chars != DOCUMENT.chars)
+        .then(|| request.try_clone())
+        .flatten();
     let mut response = request.send().map_err(|_| "connection")?;
     let header = response
         .headers()
@@ -582,13 +709,16 @@ fn probe(
     if let (Some(wait), Some(again)) = (short_wait(response.status().as_u16(), header), again) {
         std::thread::sleep(wait);
         let session = ai.session.lock().map_err(|_| "storage_error")?;
-        if generation != session.generation || !active() {
+        if generation != session.generation {
             return Err("cancelled");
         }
         drop(session);
+        if !active() {
+            return Err("cancelled");
+        }
         response = again.send().map_err(|_| "connection")?;
     }
-    check_reply(response.status().as_u16(), response, limits)
+    check_reply(provider, response.status().as_u16(), response, limits)
 }
 
 /// A 429 whose `Retry-After` asks for at most 5 seconds is sent once more:
@@ -655,6 +785,7 @@ pub async fn exaone_schedule(
     state: State<'_, AiState>,
     settings: State<'_, Settings>,
     message: String,
+    provider: Provider,
 ) -> Result<Draft, &'static str> {
     authorize(&win)?;
     if !settings.get().ai_consent {
@@ -668,7 +799,10 @@ pub async fn exaone_schedule(
         .map_err(|_| "invalid_input")?;
     let prompt = assist::extraction_prompt(&message, &now);
     let handle = win.app_handle().clone();
-    let text = transmit(handle, &state, true, prompt, EXTRACT, || true).await?;
+    let text = transmit(handle.clone(), &state, true, prompt, EXTRACT, move || {
+        handle.state::<AiState>().provider() == provider
+    })
+    .await?;
     assist::parse_draft(&text, now.date()).ok_or("schedule_unclear")
 }
 
@@ -993,6 +1127,33 @@ mod tests {
         assert!(state.session.lock().unwrap().key.is_none());
     }
 
+    #[test]
+    fn registered_provider_survives_lock_and_rejects_tool_output() {
+        for provider in [Provider::Claude, Provider::Gemini, Provider::Openai] {
+            let state = memory();
+            state
+                .register(provider, "dummy".into(), |_| Ok(()))
+                .unwrap();
+            state.clear();
+            assert!(state.provider() == provider);
+            let body = if provider == Provider::Claude {
+                json!({"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]})
+            } else {
+                json!({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})
+            };
+            assert_eq!(
+                check_reply(provider, 200, body.to_string().as_bytes(), CHAT).unwrap(),
+                "ok"
+            );
+            assert!(check_reply(
+                provider,
+                200,
+                br#"{"content":[{"type":"tool_use"}]}"#.as_slice(),
+                CHAT
+            )
+            .is_err());
+        }
+    }
     #[test]
     fn invalid_stored_value_counts_as_none() {
         for stored in ["", "PENDING_USER_INPUT", "a b", "키", &"a".repeat(1025)] {

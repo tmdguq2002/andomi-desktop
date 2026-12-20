@@ -185,6 +185,10 @@ try {
     assert.equal(await page.$eval("#after ins", el => el.textContent), "을");
     await shot("r7compare");
     await click("#apply");
+    const applied = page.frames().find(f => f.url().startsWith(studio));
+    await applied.waitForSelector(".andomi-applied span", {visible:true, timeout:3000});
+    assert.equal(await applied.$eval(".andomi-applied span", el => el.textContent.includes("안도미")), true);
+    await shot("applied");
     await menu("undo");
     await page.waitForFunction(() => document.querySelector("#feedback").textContent.includes("되돌렸"));
     await menu("save");
@@ -292,11 +296,14 @@ try {
     window.requests = [];
     window.__TAURI__ = {
       event: { listen() {} },
-      core: { async invoke(name) {
+      core: { async invoke(name, args) {
         requests.push(name);
+        const item = {id:"abc", title:"알림 시험", startAt:"2099-01-01T09:00:00+09:00"};
+        if (name === "schedule_complete") return {state:"unlocked", items:[{...item, completed:args.completed}]};
         return {
-          exaone_key_status: "saved", trial_bubble: { side: "top", offset: 100 },
-          docs_show: "ok", trial_status: { state: "unlocked", items: [] },
+          ai_provider:"gemini", exaone_key_status: "saved", trial_bubble: { side: "top", offset: 100 },
+          docs_show: "ok", trial_status: { state: "unlocked", items: [item] },
+          update_check: {current:"1.0.0",latest:"1.1.0",newer:true},
           ai_consent_status: true, exaone_schedule: { title: "회의", date: "2027-01-01", allDay: true },
         }[name];
       } },
@@ -312,16 +319,56 @@ try {
   await page.waitForFunction(() => requests.includes("docs_show"));
   await page.click('[aria-controls="agenda"]');
   await page.waitForSelector("#quick:enabled", { visible: true });
+  await page.click("#items button");
+  await page.waitForFunction(() => document.querySelector("#items span")?.style.textDecoration === "line-through");
+  await page.click("#items button");
+  await page.waitForFunction(() => document.querySelector("#items span")?.style.textDecoration === "");
   await page.type("#quick", "회의");
   await page.click("#quick-go");
   await page.waitForSelector("dialog[open]");
   assert.equal(await page.evaluate(() => requests.includes("exaone_schedule")), false);
+  assert.match(await page.$eval("#question", el => el.textContent), /Gemini/);
   await page.click("#accept");
   await page.waitForSelector("#draft-title", { visible: true });
   await page.click("#draft-cancel");
   await page.waitForSelector("#quick", { visible: true });
   assert.equal(await page.evaluate(() => requests.includes("trial_add")), false);
-  console.log("menu, schedule preview and cancel passed");
+  await page.click("#menu");
+  await page.click('[aria-controls="ai"]');
+  await page.waitForSelector("#update:enabled", {visible:true});
+  assert.equal(await page.$eval("#provider", el => el.value), "gemini");
+  await page.type("#key", "mock");
+  await page.select("#provider", "claude");
+  assert.equal(await page.$eval("#key", el => el.value), "");
+  await page.click("#update");
+  await page.waitForSelector("dialog[open]");
+  assert.match(await page.$eval("#question", el => el.textContent), /1\.1\.0/);
+  await page.click("#cancel");
+  assert.equal(await page.evaluate(() => requests.includes("update_install")), false);
+  console.log("menu, completion, schedule preview, provider switch and update cancellation passed");
+  await page.evaluateOnNewDocument(() => {
+    if (!location.pathname.endsWith("/calendar.html")) return;
+    const day = new Intl.DateTimeFormat("sv-SE", {timeZone:"Asia/Seoul"}).format(new Date());
+    const item = {id:"abc", title:"달력 시험", startAt:day + "T10:00:00+09:00"};
+    window.__TAURI__ = {event:{listen() {}}, core:{async invoke(name, args) {
+      if (name === "calendar_lock") return "ok";
+      if (name === "schedule_complete" && args.id === item.id) item.completed = args.completed;
+      return {state:"unlocked", items:[item]};
+    }}};
+  });
+  await page.setViewport({width:1000,height:680});
+  await page.goto(host + "/calendar.html");
+  await page.waitForSelector(".date .entry", {visible:true});
+  await page.click(".date .entry");
+  await page.waitForSelector("#entries button", {visible:true});
+  await page.click("#entries button");
+  await page.waitForFunction(() => [".date .entry span", "#entries li span"].every(
+    s => document.querySelector(s)?.style.textDecoration === "line-through"));
+  await page.click("#cancel");
+  await page.click("#lock");
+  await page.waitForFunction(() => !document.querySelector(".date .entry"));
+  assert.equal(await page.$eval("body", el => el.textContent.includes("달력 시험")), false);
+  console.log("calendar completion and lock passed");
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
 } catch (e) {

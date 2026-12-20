@@ -57,6 +57,7 @@ dialog :focus-visible { outline-color:#178475; outline-offset:-2px }
 dialog h3 { padding-top:13px; border-top:1px solid #d4e3e3; font-size:13px }
 ul { padding:0; list-style:none }
 li { display:flex; align-items:baseline; gap:6px; padding:4px 0; overflow-wrap:anywhere; white-space:pre-wrap }
+li button { flex:none; margin-left:auto; background:#e4eeef; color:#075e57 }
 li time { color:#0a756b; font-size:13px; flex:none }
 @media(max-width:780px) {
   .week { grid-template-columns:22px repeat(7,minmax(0,1fr)) }

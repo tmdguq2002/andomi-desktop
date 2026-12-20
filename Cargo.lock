@@ -139,6 +139,8 @@ dependencies = [
  "png 0.18.1",
  "reqwest",
  "rfd",
+ "ring",
+ "semver",
  "serde",
  "serde_json",
  "tauri",

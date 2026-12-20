@@ -94,6 +94,7 @@ ul { list-style:none; padding:0 }
 #items li { display:flex; gap:10px; align-items:baseline; padding:6px 0; border-bottom:1px solid #edeaf2 }
 #items li span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0 }
 #items time { flex:none }
+#items button { flex:none; margin-left:auto; padding:3px 7px; min-height:28px; font-size:12px }
 time { font-size:13px; color:#574c9e; font-variant-numeric:tabular-nums }
 dialog { padding:18px; max-width:min(390px,85%); max-height:84%; width:100%; color:inherit; border:1px solid var(--line); border-radius:18px; box-shadow:0 6px 18px #19163820 }
 dialog::backdrop { background:#17163866; inset:var(--edge); border-radius:var(--corner) }

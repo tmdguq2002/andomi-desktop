@@ -1,4 +1,4 @@
-//! Document editor. Only Rust holds paths and issues one-use EXAONE previews.
+//! Document editor. Only Rust holds paths and issues one-use AI previews.
 use base64::{engine::general_purpose::STANDARD, Engine};
 pub mod studio;
 use crate::{
@@ -28,11 +28,42 @@ use tauri::{
     WindowEvent,
 };
 mod file;
+#[cfg(windows)]
+mod skill;
+
+#[tauri::command]
+pub async fn docs_auc_import(win: WebviewWindow) -> Result<String> {
+    blocking(&win, |window| {
+        #[cfg(windows)]
+        {
+            let configured = |name| {
+                std::env::var_os(name)
+                    .map(PathBuf::from)
+                    .ok_or("auc_install")
+            };
+            let root = configured("ANDOMI_AUC_DOCS")?;
+            let python = configured("ANDOMI_PYTHON")?;
+            let input = rfd::FileDialog::new()
+                .set_parent(window)
+                .add_filter("auc-docs JSON", &["json"])
+                .pick_file()
+                .ok_or("cancelled")?;
+            skill::render(&root, &python, &input)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = window;
+            Err("auc_install")
+        }
+    })
+    .await
+}
 mod logo;
 type Result<T> = std::result::Result<T, &'static str>;
 const LABEL: &str = "docpanel";
 #[derive(Default)]
 struct Consent {
+    provider: trial_ai::Provider,
     previews: PreviewStore,
     epoch: u64,
 }
@@ -559,9 +590,14 @@ pub async fn docs_ai_preview(
     }
     let mut consent = lock(&p.consent);
     consent.cancel();
+    consent.provider = win.state::<AiState>().provider();
     consent
         .previews
         .preview(&template_id, &fields, selection.as_deref())
+        .map(|mut preview| {
+            preview.destination = consent.provider.destination();
+            preview
+        })
         .map_err(DocError::code)
 }
 #[tauri::command]
@@ -576,17 +612,18 @@ pub async fn docs_ai_send(
     confirmed: bool,
 ) -> Result<Value> {
     let p = authorize(&win)?;
-    let (epoch, id, message) = {
+    let (epoch, provider, id, message) = {
         let mut consent = lock(&p.consent);
         let (id, message) = consent
             .previews
             .take(&preview_id, confirmed)
             .map_err(DocError::code)?;
-        (consent.epoch, id, message)
+        (consent.epoch, consent.provider, id, message)
     };
     let app = win.app_handle().clone();
     let reply = trial_ai::document(app.clone(), message, move || {
-        lock(&panel(&app).consent).current(epoch).is_ok()
+        app.state::<AiState>().provider() == provider
+            && lock(&panel(&app).consent).current(epoch).is_ok()
     })
     .await;
     lock(&p.consent).current(epoch)?;

@@ -28,6 +28,8 @@ struct Body {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Entry {
+    #[serde(default)]
+    completed: bool,
     id: String,
     title: String,
     start_at: String,
@@ -46,6 +48,7 @@ impl Drop for Entry {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Item {
+    completed: bool,
     id: String,
     title: String,
     start_at: String,
@@ -63,6 +66,7 @@ impl View {
         (self.state == "unlocked").then(|| {
             self.items
                 .iter()
+                .filter(|item| !item.completed)
                 .map(|item| crate::assist::Upcoming {
                     id: item.id.clone(),
                     title: item.title.clone(),
@@ -165,6 +169,7 @@ pub enum Request {
     Create(Password, Password),
     Unlock(Password),
     Add(String, String),
+    Complete(String, bool),
     Export(Password, Password),
     Import(Password),
 }
@@ -378,6 +383,23 @@ impl Store {
                     _writer: writer,
                 });
             }
+            Request::Complete(id, completed) => {
+                let s = slot.as_mut().ok_or(LOCKED)?;
+                let index = s
+                    .body
+                    .schedules
+                    .iter()
+                    .position(|row| row.id == id)
+                    .ok_or(INPUT)?;
+                let mut body = std::mem::take(&mut s.body);
+                let old = std::mem::replace(&mut body.schedules[index].completed, completed);
+                let result = self.commit(s, &body);
+                if result.is_err() {
+                    body.schedules[index].completed = old;
+                }
+                s.body = body;
+                result?;
+            }
             Request::Add(title, start_at) => {
                 let s = slot.as_mut().ok_or(LOCKED)?;
                 if !valid(&title, &start_at) || s.body.schedules.len() >= MAX_ITEMS {
@@ -385,6 +407,7 @@ impl Store {
                 }
                 let mut body = std::mem::take(&mut s.body);
                 body.schedules.push(Entry {
+                    completed: false,
                     id: Uuid::new_v4().to_string(),
                     title,
                     start_at,
@@ -430,6 +453,7 @@ impl Store {
                 .schedules
                 .iter()
                 .map(|row| Item {
+                    completed: row.completed,
                     id: row.id.clone(),
                     title: row.title.clone(),
                     start_at: row.start_at.clone(),
@@ -535,7 +559,25 @@ mod tests {
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(json["state"], "unlocked");
         assert_eq!(json["items"][0]["startAt"], START);
-        assert_eq!(json["items"][0].as_object().unwrap().len(), 3);
+        assert_eq!(json["items"][0]["completed"], false);
+        let id = view.items[0].id.clone();
+        let done = store.execute(Complete(id.clone(), true), never).unwrap();
+        assert_eq!(done.upcoming().unwrap().len(), 1);
+        store.execute(Lock, never).unwrap();
+        assert_eq!(
+            store.execute(Complete(id.clone(), false), never).err(),
+            Some(LOCKED)
+        );
+        assert!(store.execute(Unlock(secret("a")), never).unwrap().items[0].completed);
+        assert_eq!(
+            store
+                .execute(Complete(id, false), never)
+                .unwrap()
+                .upcoming()
+                .unwrap()
+                .len(),
+            2
+        );
         assert_eq!(
             store.execute(Add(" ".into(), START.into()), never).err(),
             Some(INPUT)

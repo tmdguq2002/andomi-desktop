@@ -21,7 +21,7 @@ pub struct Trial {
     /// Copy of the unlocked schedules for reminders. Emptied with the session.
     upcoming: Mutex<Vec<Upcoming>>,
     /// Reminders waiting for the bubble to pick them up.
-    notices: Mutex<Vec<Value>>,
+    notices: Mutex<Vec<(String, i64)>>,
 }
 
 pub(crate) fn page(url: &tauri::Url, path: &str) -> bool {
@@ -264,7 +264,10 @@ async fn run(win: WebviewWindow, request: Request) -> Result<View> {
     if !locking && !win.state::<AiState>().has_key() {
         return Err("invalid_key");
     }
-    let notify = matches!(request, Request::Add(..) | Request::Import(..));
+    let notify = matches!(
+        request,
+        Request::Complete(..) | Request::Add(..) | Request::Import(..)
+    );
     let session = store.clone();
     let view = tauri::async_runtime::spawn_blocking(move || store.execute(request, choose))
         .await
@@ -276,6 +279,15 @@ async fn run(win: WebviewWindow, request: Request) -> Result<View> {
     Ok(view)
 }
 
+#[tauri::command]
+pub async fn schedule_complete(win: WebviewWindow, id: String, completed: bool) -> Result<View> {
+    let request = Request::Complete(id, completed);
+    if win.label() == "calendar" {
+        calendar_run(win, request).await
+    } else {
+        run(win, request).await
+    }
+}
 #[tauri::command]
 pub async fn trial_status(win: WebviewWindow) -> Result<View> {
     run(win, Request::Status).await
@@ -396,7 +408,7 @@ async fn calendar_run(win: WebviewWindow, request: Request) -> Result<View> {
     if !win.state::<AiState>().has_key() {
         return Err("invalid_key");
     }
-    let notify = matches!(request, Request::Add(..));
+    let notify = matches!(request, Request::Complete(..) | Request::Add(..));
     // Status and Add never pick a file.
     let session = store.clone();
     let view = tauri::async_runtime::spawn_blocking(move || {
@@ -438,6 +450,34 @@ pub async fn calendar_lock(win: WebviewWindow) -> Result<&'static str> {
 // and times exist only inside the vault. The settings file keeps the lead time
 // and hashes of reminders already shown, never a title or a time.
 
+#[cfg(windows)]
+fn toast() -> windows::core::Result<()> {
+    use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+    // SAFETY: this is the dedicated reminder thread. Release its apartment
+    // after the notification objects have been dropped on this same thread.
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED)?;
+    }
+    let result = show_toast();
+    unsafe {
+        RoUninitialize();
+    }
+    result
+}
+#[cfg(windows)]
+fn show_toast() -> windows::core::Result<()> {
+    use windows::{
+        core::HSTRING,
+        Data::Xml::Dom::XmlDocument,
+        UI::Notifications::{ToastNotification, ToastNotificationManager},
+    };
+    let xml = XmlDocument::new()?;
+    xml.LoadXml(&HSTRING::from(r#"<toast><visual><binding template="ToastGeneric"><text>안도미 일정 알림</text><text>말풍선에서 일정을 확인하세요.</text></binding></visual><audio src="ms-winsoundevent:Notification.Default"/></toast>"#))?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(
+        "kr.or.auc.andomi.spike-s1s2",
+    ))?
+    .Show(&ToastNotification::CreateToastNotification(&xml)?)
+}
 /// Called by the reminder thread every few seconds.
 pub fn remind(app: &AppHandle) {
     let settings = app.state::<Settings>();
@@ -445,7 +485,8 @@ pub fn remind(app: &AppHandle) {
     let Some(minutes) = prefs.remind_minutes else {
         return;
     };
-    let items = lock(&app.state::<Trial>().upcoming).clone();
+    let trial = app.state::<Trial>();
+    let items = lock(&trial.upcoming);
     let due: Vec<(Upcoming, i64)> =
         assist::due(jiff::Timestamp::now(), &items, minutes, &prefs.fired)
             .into_iter()
@@ -459,9 +500,15 @@ pub fn remind(app: &AppHandle) {
             p.mark_fired(assist::reminder_key(item));
         }
     });
-    lock(&app.state::<Trial>().notices).extend(due.iter().map(
-        |(item, left)| json!({"title":item.title,"startAt":item.start_at,"minutesLeft":left}),
-    ));
+    lock(&trial.notices).extend(due.iter().map(|(item, left)| (item.id.clone(), *left)));
+    drop(items);
+    #[cfg(windows)]
+    if toast().is_err() {
+        // SAFETY: fixed system sound, no pointers.
+        unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40);
+        }
+    }
     log(app, "reminder");
     match app.get_webview_window("trial") {
         // Keep whatever the user is typing; the page shows the reminder on top.
@@ -479,7 +526,18 @@ pub fn remind(app: &AppHandle) {
 #[tauri::command]
 pub async fn reminder_take(win: WebviewWindow) -> Result<Vec<Value>> {
     authorize(&win)?;
-    Ok(std::mem::take(&mut *lock(&win.state::<Trial>().notices)))
+    // Resolve queued IDs only against the current unlocked, incomplete set.
+    let trial = win.state::<Trial>();
+    let items = lock(&trial.upcoming);
+    let queued = std::mem::take(&mut *lock(&trial.notices));
+    let pending: std::collections::HashMap<_, _> = queued.into_iter().collect();
+    Ok(items
+        .iter()
+        .filter_map(|item| {
+            let left = pending.get(&item.id)?;
+            Some(json!({"title":item.title,"startAt":item.start_at,"minutesLeft":left}))
+        })
+        .collect())
 }
 
 #[tauri::command]

@@ -63,7 +63,7 @@ function normalise(item) {
     if (Number.isNaN(at.getTime())) return null;
     ({key: day, time} = seoul(at));
   }
-  return {id: item.id, title: item.title, day, time, startAt: item.startAt};
+  return {completed: !!item.completed, id: item.id, title: item.title, day, time, startAt: item.startAt};
 }
 
 function accept(data) {
@@ -90,6 +90,7 @@ function forget(text) {
   issued++;
   clearTimeout(retryTimer);
   items = [];
+  $("entries").replaceChildren();
   loaded = false;
   $("title").value = "";
   feedback();
@@ -131,6 +132,22 @@ function entry(item, tag = "span", cls = "entry") {
   const title = document.createElement("span");
   title.textContent = item.title;
   el.append(time, title);
+  if (item.completed) title.style.textDecoration = "line-through";
+  if (tag === "li") {
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.textContent = item.completed ? "복원" : "완료";
+    toggle.disabled = saving;
+    toggle.onclick = async () => {
+      toggle.disabled = true;
+      try {
+        await invoke("schedule_complete", {id:item.id, completed:!item.completed});
+        await refresh(true);
+      } catch (error) { fail(error); }
+      finally { toggle.disabled = false; }
+    };
+    el.append(toggle);
+  }
   el.title = item.time + " " + item.title;
   return el;
 }

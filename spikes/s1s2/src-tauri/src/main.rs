@@ -14,6 +14,7 @@ mod prefs;
 mod trial;
 mod trial_ai;
 mod trial_store;
+mod update;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -457,6 +458,7 @@ fn main() {
             docs_helper::docs_rules,
             docs_helper::docs_md_check,
             docs_helper::docs_create,
+            docs_helper::docs_auc_import,
             docs_helper::docs_file_open,
             docs_helper::docs_file_save,
             docs_helper::docs_file_close,
@@ -472,6 +474,9 @@ fn main() {
             trial::trial_lock,
             trial::trial_unlock,
             trial::trial_add,
+            update::update_check,
+            update::update_install,
+            trial::schedule_complete,
             trial::trial_export,
             trial::trial_import,
             trial::calendar_show,
@@ -483,6 +488,7 @@ fn main() {
             trial::reminder_take,
             trial_ai::ai_consent_status,
             trial_ai::ai_consent_save,
+            trial_ai::ai_provider,
             trial_ai::exaone_key_status,
             trial_ai::exaone_key_save,
             trial_ai::exaone_key_delete,
