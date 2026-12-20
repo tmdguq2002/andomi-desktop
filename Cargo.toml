@@ -38,6 +38,11 @@ serde_json = "1"
 tauri = "2.13"
 tauri-build = "2.8"
 
+# Dependencies (rhwp in particular) carry no debug info in dev/test builds:
+# keeps target/ several GB smaller. Workspace crates keep full debug info.
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
