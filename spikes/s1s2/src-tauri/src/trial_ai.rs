@@ -3,7 +3,6 @@
 use crate::assist::{self, Draft};
 use crate::prefs::Settings;
 use crate::trial::authorize;
-use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{io::Read, sync::Mutex, time::Duration};
@@ -462,8 +461,7 @@ const VERIFY: Limits = Limits {
     bytes: MAX_REPLY,
     seconds: 20,
 };
-/// Schedule extraction: the instructions plus a chat-sized message. The
-/// reply may be a plain chat answer, so it gets the chat's token budget.
+/// Schedule extraction includes instructions and the user input.
 const EXTRACT: Limits = Limits {
     chars: 3200,
     tokens: 2048,
@@ -651,48 +649,6 @@ async fn transmit(
     state.finish(generation, result)
 }
 
-/// Chat answer, or a schedule proposal the user confirms in a card.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ChatReply {
-    Reply(String),
-    Schedule(Draft),
-}
-
-/// AI chat needs the one-time consent instead of a confirmation per message.
-/// Messages that look like "18일 13시에 회의 등록해줘" go out as one
-/// extraction request that also answers non-schedule questions, so every
-/// message is exactly one request (two back-to-back requests drew HTTP 429).
-#[tauri::command]
-pub async fn exaone_chat(
-    win: WebviewWindow,
-    state: State<'_, AiState>,
-    settings: State<'_, Settings>,
-    message: String,
-) -> Result<ChatReply, &'static str> {
-    authorize(&win)?;
-    if !settings.get().ai_consent {
-        return Err("consent_required");
-    }
-    let handle = win.app_handle().clone();
-    let plain = !message.trim().is_empty() && message.chars().count() <= CHAT.chars;
-    let now = jiff::Timestamp::now().in_tz(assist::ZONE).ok();
-    if let Some(now) = now.filter(|_| plain && assist::wants_schedule(&message)) {
-        let prompt = assist::extraction_prompt(&message, &now, true);
-        let text = transmit(handle, &state, true, prompt, EXTRACT, || true).await?;
-        return match assist::read_extraction(&text, now.date()) {
-            assist::Extracted::Schedule(draft) => Ok(ChatReply::Schedule(draft)),
-            assist::Extracted::Chat(answer) => Ok(ChatReply::Reply(answer)),
-            assist::Extracted::Unclear => Err("schedule_unclear"),
-        };
-    }
-    transmit(handle, &state, true, message, CHAT, || true)
-        .await
-        .map(ChatReply::Reply)
-}
-
-/// [내 일정] one-line entry ("18일 13시 주간회의"): the same consent, key and
-/// extraction as the chat, but never a chat answer.
 #[tauri::command]
 pub async fn exaone_schedule(
     win: WebviewWindow,
@@ -710,13 +666,10 @@ pub async fn exaone_schedule(
     let now = jiff::Timestamp::now()
         .in_tz(assist::ZONE)
         .map_err(|_| "invalid_input")?;
-    let prompt = assist::extraction_prompt(&message, &now, false);
+    let prompt = assist::extraction_prompt(&message, &now);
     let handle = win.app_handle().clone();
     let text = transmit(handle, &state, true, prompt, EXTRACT, || true).await?;
-    match assist::read_extraction(&text, now.date()) {
-        assist::Extracted::Schedule(draft) => Ok(draft),
-        _ => Err("schedule_unclear"),
-    }
+    assist::parse_draft(&text, now.date()).ok_or("schedule_unclear")
 }
 
 #[tauri::command]
@@ -728,7 +681,7 @@ pub async fn ai_consent_status(
     Ok(settings.get().ai_consent)
 }
 
-/// Stores the one-time AI chat consent. Only `agreed: true` (the checked box)
+/// Stores the one-time schedule consent. Only `agreed: true` (the checked box)
 /// is accepted; there is no IPC to withdraw it from the page.
 #[tauri::command]
 pub async fn ai_consent_save(
@@ -915,19 +868,15 @@ mod tests {
     }
 
     #[test]
-    fn chat_reply_shapes() {
-        assert_eq!(
-            serde_json::to_value(ChatReply::Reply("답".into())).unwrap(),
-            json!({"reply":"답"})
-        );
+    fn schedule_reply_shape_and_retry_delay() {
         let draft = assist::parse_draft(
             r#"{"intent":"schedule","title":"회의","date":"2026-12-22","start":"13:00"}"#,
             jiff::civil::date(2026, 12, 19),
         )
         .unwrap();
         assert_eq!(
-            serde_json::to_value(ChatReply::Schedule(draft)).unwrap(),
-            json!({"schedule":{"title":"회의","date":"2026-12-22","start":"13:00","end":null,"allDay":false}})
+            serde_json::to_value(draft).unwrap(),
+            json!({"title":"회의","date":"2026-12-22","start":"13:00","end":null,"allDay":false})
         );
         let s = Some;
         assert_eq!(short_wait(429, s("2")), Some(Duration::from_secs(2)));

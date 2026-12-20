@@ -69,6 +69,7 @@ try {
     window.editor = await connectStudio(document.body);
   });
   const frame = page.frames().find((f) => f.url().startsWith(studio));
+  assert.equal(await frame.evaluate(() => devicePixelRatio >= 2), true);
   assert.equal(await frame.evaluate(() => typeof indexedDB), "undefined");
   assert.equal(
     await frame.evaluate(() => {
@@ -88,9 +89,37 @@ try {
   console.log("isolated Studio ready, parent IPC blocked");
   const samples = process.env.ANDOMI_HWPDOC_SAMPLES;
   if (samples) {
+    if (process.env.STUDIO_SHOTS) {
+      await page.evaluate(async (data) => {
+        const el = document.querySelector("iframe");
+        el.width = 930;
+        el.height = 560;
+        await editor.loadFile(Uint8Array.from(atob(data), c => c.charCodeAt(0)), "bold.hwpx");
+      }, read(samples + "/bold.hwpx").toString("base64"));
+      await new Promise(resolve => setTimeout(resolve, 900));
+      await shot("bold");
+    }
+    const auc = {};
+    for (const kind of ["yoji", "report", "report_b", "gongmun"]) {
+      auc[kind] = read(samples + "/auc-" + kind + ".hwpx").toString("base64");
+      if (process.env.STUDIO_SHOTS) {
+        await page.evaluate(async data => {
+          const el = document.querySelector("iframe");
+          el.width = 930;
+          el.height = 2820;
+          await editor.loadFile(Uint8Array.from(atob(data), c => c.charCodeAt(0)), "auc.hwpx", {skipUnsavedGuard:true});
+        }, auc[kind]);
+        await new Promise(resolve => setTimeout(resolve, 350));
+        await page.screenshot({path: process.env.STUDIO_SHOTS + "/" + kind + ".png", fullPage: true});
+      }
+    }
+    const forms = ["yoji", "result", "gongmun"].map(id =>
+      JSON.parse(read(ui + "../../../crates/andomi-docfmt/templates/" + id + ".json", "utf8")));
+    await page.evaluateOnNewDocument(data => { window.__docTemplates = data; }, forms);
     await page.evaluateOnNewDocument(read(ui + "../dev/docpanel-stub.js", "utf8"));
     await page.goto(host + "/docpanel.html");
     await page.evaluate((fixture) => Object.assign(window.__docStub, fixture), {
+      auc,
       blank: read(samples + "/blank.hwpx").toString("base64"),
       sample: read(samples + "/editor.hwpx").toString("base64"),
       facts: JSON.parse(read(samples + "/editor.json")),
@@ -111,8 +140,7 @@ try {
     await shot("r7home");
     await click("#home [data-action=open]");
     await visible(".surface:not(.staging) iframe");
-    const child = page.frames().find((f) => f.url().startsWith(studio));
-    await child.evaluate(() => window.focus());
+    await page.mouse.click(360, 356);
     await new Promise((resolve) => setTimeout(resolve, 350));
     await page.keyboard.down("Control");
     await page.keyboard.press("End");
@@ -135,6 +163,9 @@ try {
       ["시설 점검을 실시합니다.", "시설을 점검합니다."],
     );
     assert.equal(await page.evaluate(() => document.querySelector("#undo").disabled), true);
+    await visible("#before del");
+    await visible("#after ins");
+    assert.equal(await page.$eval("#after ins", el => el.textContent), "을");
     await shot("r7compare");
     await click("#apply");
     await menu("undo");
@@ -148,8 +179,7 @@ try {
     await page.waitForFunction(() => __docStub.saved === 2);
     await menu("new");
     await page.waitForFunction(() => document.querySelector("#filename").textContent === "새 문서.hwpx");
-    const blankFrame = page.frames().find((f) => f.url().startsWith(studio));
-    await blankFrame.evaluate(() => window.focus());
+
     await new Promise((resolve) => setTimeout(resolve, 350));
     await shot("r7blank");
     await page.mouse.click(360, 356);
@@ -171,14 +201,56 @@ try {
     await click("#ask-no");
     assert.equal(await page.evaluate(() => __docStub.closed || 0), 0);
     await menu("ai");
-    for (const i of [0, 1, 2]) await page.type("#ai-f-" + i, "test");
+    assert.deepEqual(await page.$$eval("#ai-template option", opts => opts.map(o => o.text)), ["요지", "결과서", "공문서"]);
+    const answer = async (id, value = "") => {
+      await visible('#ai-answer[data-field="' + id + '"]');
+      if (value) await page.type("#ai-answer", value);
+      await click("#ai-next");
+    };
+    await page.select("#ai-template", "gongmun");
+    await click("#ai-next");
+    await answer("subject", "협조 요청");
+    await answer("dept", "기획부");
+    await answer("to", "총무팀");
+    await answer("via");
+    await answer("content", "자료 회신 요청");
+    await answer("tone");
+    await answer("focus");
+    await visible('[data-field="attachments"][aria-required="true"]');
+    await click("#ai-next");
+    await answer("attachments","없음");
+    assert.equal(await page.$eval("#ai-answer", e => e.placeholder), "기획부장");
+    await page.evaluate(() => __docStub.emit("docs://cleared"));
+    await menu("ai");
+    await page.select("#ai-template", "result");
+    await click("#ai-next");
+    await answer("subject", "대외 협의회");
+    await answer("overview", "협의회 개최");
+    await answer("results", "시설 점검");
+    await answer("next");
     await shot("r7form");
+    await answer("style");
+    await answer("intro", "결과 요약");
+    await answer("subtitle");
+    await answer("dept", "운영부");
+    for (const field of ["approval", "cooperation", "disclosure", "table", "focus", "photo"]) await answer(field);
+    await visible(".answer-row");
+    assert.equal(await page.evaluate(() => __docStub.sent), 2);
+    await shot("review");
+    await click(".answer-row");
+    await page.type("#ai-answer", " 결과서");
+    await click("#ai-next");
+    assert.match(await page.$eval(".answer-row", el => el.textContent), /결과서/);
     await click("#ai-preview");
+    await visible("#confirm[open]");
+    assert.equal(await page.evaluate(() => __docStub.sent), 2);
     await click("#confirm-send");
     await visible("#md[open]");
+    assert.equal(await page.$eval("#md-auc", el => el.checked), true);
     await click("#md-save:enabled");
     await click("#ask-yes");
     await page.waitForFunction(() => !document.querySelector("#md").open);
+    assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_create").at(-1).args.form.kind), "report_b");
     await menu("md");
     await page.evaluate(() => __docStub.emit("docs://cleared"));
     assert.equal(await page.evaluate(() => document.querySelector("#md-text").value), "");
@@ -199,6 +271,41 @@ try {
     await page.waitForFunction(() => __docStub.closed === 1);
     console.log("save as, blank, rules, title, cover, dirty guard, template, markdown, lock passed");
   }
+  await page.evaluateOnNewDocument(() => {
+    if (!location.pathname.endsWith("/trial.html")) return;
+    window.requests = [];
+    window.__TAURI__ = {
+      event: { listen() {} },
+      core: { async invoke(name) {
+        requests.push(name);
+        return {
+          exaone_key_status: "saved", trial_bubble: { side: "top", offset: 100 },
+          docs_show: "ok", trial_status: { state: "unlocked", items: [] },
+          ai_consent_status: true, exaone_schedule: { title: "회의", date: "2027-01-01", allDay: true },
+        }[name];
+      } },
+    };
+  });
+  await page.setViewport({ width: 360, height: 620 });
+  await page.goto(host + "/trial.html");
+  await page.waitForSelector("#home > #docs:first-child", { visible: true });
+  assert.equal(await page.$("#chat"), null);
+  await new Promise(resolve => setTimeout(resolve, 400));
+  await shot("menu");
+  await page.click("#docs");
+  await page.waitForFunction(() => requests.includes("docs_show"));
+  await page.click('[aria-controls="agenda"]');
+  await page.waitForSelector("#quick:enabled", { visible: true });
+  await page.type("#quick", "회의");
+  await page.click("#quick-go");
+  await page.waitForSelector("dialog[open]");
+  assert.equal(await page.evaluate(() => requests.includes("exaone_schedule")), false);
+  await page.click("#accept");
+  await page.waitForSelector("#draft-title", { visible: true });
+  await page.click("#draft-cancel");
+  await page.waitForSelector("#quick", { visible: true });
+  assert.equal(await page.evaluate(() => requests.includes("trial_add")), false);
+  console.log("menu, schedule preview and cancel passed");
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
 } catch (e) {

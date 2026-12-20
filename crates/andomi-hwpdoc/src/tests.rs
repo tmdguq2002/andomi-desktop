@@ -474,6 +474,25 @@ fn studio_round_trip_fixtures() {
     let blank = create(&[], &r, None).unwrap();
     assert_eq!(inspect(&blank.bytes, &r).unwrap().format, Format::Hwpx);
     keep("blank.hwpx", &blank.bytes);
+    let budget = "소요예산 : 500,000원";
+    let mixed = create(
+        &ops(
+            &format!("# 예산\n- {budget} (일반)\n- **{budget}** (강조)"),
+            &r,
+        ),
+        &r,
+        None,
+    )
+    .unwrap();
+    let core = reopen(&mixed.bytes);
+    let line = paras(&core)
+        .iter()
+        .find(|p| p.text.ends_with("(강조)"))
+        .unwrap();
+    let start = line.text.split_once(budget).unwrap().0.chars().count();
+    assert!(char_at(&core, line, start as u32).bold);
+    assert!(!char_at(&core, line, (start + budget.chars().count()) as u32).bold);
+    keep("bold.hwpx", &mixed.bytes);
     let sample = create(
         &layout::plain("보고서\n시설 점검을 실시합니다.", &r),
         &r,
@@ -489,4 +508,113 @@ fn studio_round_trip_fixtures() {
     let covered = insert_cover(&plain_doc(&r), &r, &cover_ops(&r, false), None).unwrap();
     assert_eq!(covered.formatted, 0);
     assert_eq!(inspect(&covered.bytes, &r).unwrap().targets, 2);
+}
+
+#[test]
+fn auc_original_layouts_reopen_and_export() {
+    let fields = std::collections::HashMap::from([
+        ("dept".into(), "운영부".into()),
+        ("approval".into(), "담당자/부장".into()),
+        ("intro".into(), "결과 요약".into()),
+        ("to".into(), "총무팀, 시설팀".into()),
+        ("attachments".into(), "점검표 2부".into()),
+        ("sender".into(), "운영부장".into()),
+    ]);
+    for kind in ["yoji", "report", "report_b", "gongmun"] {
+        let md = if kind == "gongmun" {
+            "# 점검 요청\n- 점검을 **요청**합니다.\n- 회신 바랍니다."
+        } else {
+            "# 시설 & 안전 <점검> {{title}}\n## 점검 개요\n- **점검** 결과\n\n| 구분 | 결과 |\n|---|---|\n| 시설 | 정상 |\n| 차량 | 정상 |\n\n## 후속 조치\n- 확인 예정"
+        };
+        let parsed = parse(md, &rules());
+        assert!(parsed.ok());
+        let bytes = auc::create(kind, &fields, &parsed.blocks).unwrap();
+        keep(&format!("auc-{kind}.hwpx"), &bytes);
+        let core = reopen(&bytes);
+        assert_eq!(
+            core.page_count(),
+            if kind.starts_with("report") { 2 } else { 1 }
+        );
+        assert_eq!(
+            core.document().sections.len(),
+            if kind == "report_b" { 2 } else { 1 }
+        );
+        assert_eq!(
+            counts(&core).1,
+            match kind {
+                "yoji" => 3,
+                "gongmun" => 2,
+                _ => 6,
+            }
+        );
+        let saved = core.export_hwpx_native_with_report().unwrap();
+        assert!(
+            saved.content_loss().is_empty(),
+            "{kind}: {:?}",
+            saved.content_loss()
+        );
+        let exported = saved.into_bytes();
+        keep(&format!("saved-{kind}.hwpx"), &exported);
+        let reloaded = reopen(&exported);
+        assert_eq!(counts(&core).1, counts(&reloaded).1);
+        assert_eq!(core.page_count(), reloaded.page_count());
+        let xml = section_xml(&exported, 0);
+        assert!(xml.contains("운영부"));
+        if kind == "gongmun" {
+            assert!(xml.contains("총무팀, 시설팀") && xml.contains("운영부장"));
+            assert!(xml.contains("붙임  점검표 2부.") && xml.contains("  끝."));
+        } else {
+            assert!(xml.contains("시설 &amp; 안전 &lt;점검&gt; {{title}}"));
+            let body = section_xml(&exported, usize::from(kind == "report_b"));
+            assert!(body.contains("차량") && body.contains("확인 예정"));
+            if kind.starts_with("report") {
+                assert!(body.contains("결과 요약") && body.contains("Ⅱ"));
+                assert!(xml.contains("담당자"));
+            }
+        }
+    }
+}
+
+fn section_xml(bytes: &[u8], section: usize) -> String {
+    use std::io::{Cursor, Read};
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name(&format!("Contents/section{section}.xml"))
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml
+}
+
+#[test]
+fn auc_options_and_limits() {
+    let mut fields = std::collections::HashMap::from([("photo".into(), "현장 / 회의".into())]);
+    let parsed = parse("# 제목\n- 회의 개최", &rules());
+    for kind in ["yoji", "report", "report_b"] {
+        let data = auc::create(kind, &fields, &parsed.blocks).unwrap();
+        let core = reopen(&data);
+        let xml = section_xml(&data, usize::from(kind == "report_b"));
+        assert!(!xml.contains("{{"));
+        if kind == "yoji" {
+            assert!(xml.contains("현장") && xml.contains("회의"));
+        }
+        assert!(core
+            .export_hwpx_native_with_report()
+            .unwrap()
+            .content_loss()
+            .is_empty());
+    }
+    fields.clear();
+    let parsed=parse("# 협조\n- 회신 바랍니다.\n\n| 대상 | 기한 |\n|---|---|\n| 각 부서 | 내일 |\n| 본부 | 오늘 |",&rules());
+    let bytes = auc::create("gongmun", &fields, &parsed.blocks).unwrap();
+    let xml = section_xml(&bytes, 0);
+    assert!(!xml.contains("붙임") && !xml.contains("{{") && !xml.contains(">1. <"));
+    assert!(xml.contains("본부") && xml.contains("각 부서") && xml.contains("끝."));
+    assert_eq!(counts(&reopen(&bytes)).1, 3);
+    let long = parse(&format!("# 긴 요지\n{}", "- 내용\n".repeat(60)), &rules());
+    assert_eq!(
+        auc::create("yoji", &fields, &long.blocks),
+        Err(Error::YojiOverflow)
+    );
 }

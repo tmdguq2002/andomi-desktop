@@ -29,6 +29,8 @@ export async function connectStudio(container) {
   const frame = document.createElement("iframe");
   frame.title = "한글 문서 편집기";
   frame.sandbox = "allow-scripts allow-same-origin";
+  // Studio restores the caret after host menu actions and document loads.
+  frame.allow = "focus-without-user-activation http://studio.localhost";
   frame.src = url;
   const port = new StudioPort(frame, url, { handshakeTimeoutMs: 5000 });
   try {

@@ -116,6 +116,7 @@ dependencies = [
  "rhwp",
  "serde_json",
  "sha2",
+ "zip",
 ]
 
 [[package]]

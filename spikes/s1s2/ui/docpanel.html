@@ -58,7 +58,7 @@
           </button>
           <button data-action="ai">
             AI 양식으로 만들기
-            <small>추진계획 · 결과보고</small>
+            <small>요지 · 결과서 · 공문서</small>
           </button>
         </div>
         <p id="rules-note"></p>
@@ -87,6 +87,10 @@
     </dialog>
     <dialog id="md">
       <h2>마크다운으로 새 문서</h2>
+      <div id="md-layout" hidden>
+        <label><input type="checkbox" id="md-auc"><strong id="md-layout-name"></strong></label>
+        <p class="note" id="md-local"></p>
+      </div>
       <div class="labelrow">
         <label for="md-text">마크다운 원문</label>
         <small id="md-count" aria-live="off"></small>
@@ -158,21 +162,28 @@
       <p id="ai-key-note" class="note warn" hidden>
         AI 양식을 쓰려면 말풍선 &gt; 설정에서 개인 키를 등록해 주세요.
       </p>
-      <div class="tpl">
-        <label for="ai-template">양식</label>
-        <select id="ai-template"></select>
-      </div>
       <form id="ai-form" autocomplete="off" novalidate>
+        <p id="ai-step"></p>
+        <h3 id="ai-question" aria-live="polite"></h3>
+        <div id="ai-kind">
+          <label for="ai-template">문서 종류</label>
+          <select id="ai-template"></select>
+        </div>
+        <p id="form-guide" class="note"></p>
         <div id="ai-fields"></div>
-
+        <p class="note">이름·전화·이메일은 입력하지 마세요. 모르는 값은 ○○로 남겨 주세요. 전송 전에 보낼 내용을 확인할 수 있어요.</p>
         <div class="actions">
-          <button type="button" data-cancel>취소</button>
-          <button type="submit" id="ai-preview" class="primary">보낼 내용 미리 보기</button>
+          <button type="button" data-cancel>닫기</button>
+          <button id="ai-reset" type="button">다시 시작</button>
+          <button id="ai-back" type="button">이전</button>
+          <button type="submit" id="ai-next" class="primary">시작</button>
+          <button type="submit" id="ai-preview" class="primary" hidden>보낼 내용 미리 보기</button>
         </div>
       </form>
     </dialog>
     <dialog id="compare">
       <h2>문단 다듬기</h2>
+      <p id="unchanged" hidden>바뀐 내용이 없어요.</p>
       <div class="grid2">
         <div>
           바꾸기 전

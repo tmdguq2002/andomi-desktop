@@ -7,11 +7,13 @@ use std::{
 };
 const LIMIT: usize = 6000;
 const TTL: u64 = 120;
-const FORMAT:&str="머리말·맺음말 없이 마크다운 본문만 작성하세요. 첫 줄은 # 제목, 항목은 ## 부터 ##### 까지 순서대로, 글머리는 - 와 두 칸씩 들여쓰기(최대 4단계), 주석은 * , 참고는 ※ , 표는 머리 행과 구분 행이 있는 파이프 표만 사용하세요. 개인정보나 확인되지 않은 사실은 지어내지 마세요.";
+const FORMAT:&str="머리말·맺음말 없이 마크다운 본문만 작성하세요. 첫 줄은 # 제목, 항목은 ## 부터 ##### 까지 순서대로, 글머리는 - 와 두 칸씩 들여쓰기(최대 4단계), 주석은 * , 참고는 ※ , 표는 머리 행과 구분 행이 있는 파이프 표만 사용하세요. 자료 밖 날짜·기한·금액·근거·결정 사항을 만들지 말고 필수 미상 값은 ○○로 남기세요. 자료에 있어도 이름은 ○○○, 전화는 031-389-○○○○, 이메일은 ○○○@auc.or.kr로 가리세요. 문서번호·시행일자는 직접 채울 수 있게 ○○로 두세요.";
 #[derive(Deserialize, Serialize)]
 pub struct Field {
     pub id: String,
     pub label: String,
+    #[serde(default)]
+    pub question: String,
     pub kind: String,
     pub required: bool,
     pub max: usize,
@@ -26,8 +28,9 @@ pub struct Template {
 }
 pub fn templates() -> Vec<Template> {
     [
-        include_str!("../templates/plan.json"),
+        include_str!("../templates/yoji.json"),
         include_str!("../templates/result.json"),
+        include_str!("../templates/gongmun.json"),
         include_str!("../templates/cover-title.json"),
         include_str!("../templates/polish.json"),
     ]

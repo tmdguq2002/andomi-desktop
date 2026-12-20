@@ -1,4 +1,4 @@
-//! Tauri-free helpers for the chat: schedule requests in plain Korean and
+//! Tauri-free helpers for schedules: schedule requests in plain Korean and
 //! reminder timing. Everything EXAONE returns is checked here before the user
 //! sees it in a confirmation card.
 use jiff::civil::{Date, Time};
@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub const ZONE: &str = "Asia/Seoul";
-/// Title suffix the chat card adds to all-day entries (see trial.js).
+/// Title suffix the schedule card adds to all-day entries (see trial.js).
 pub const ALL_DAY: &str = " (종일)";
 const MAX_TITLE: usize = 100;
 
@@ -24,67 +24,12 @@ pub struct Draft {
     pub all_day: bool,
 }
 
-const ACTIONS: [&str; 8] = [
-    "등록",
-    "추가",
-    "잡아",
-    "넣어",
-    "예약",
-    "기록해",
-    "저장해",
-    "만들어",
-];
-const WHEN: [&str; 12] = [
-    "오늘",
-    "내일",
-    "모레",
-    "글피",
-    "다음 주",
-    "다음주",
-    "이번 주",
-    "이번주",
-    "요일",
-    "오전",
-    "오후",
-    "정오",
-];
-
-/// Local pre-filter: only messages that ask to add something and mention a
-/// day or time go through the extraction prompt. Everything else is a plain
-/// chat request, so ordinary questions cost no extra call.
-pub fn wants_schedule(message: &str) -> bool {
-    let compact: String = message.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !ACTIONS.iter().any(|a| compact.contains(a)) {
-        return false;
-    }
-    if WHEN.iter().any(|w| compact.contains(w)) {
-        return true;
-    }
-    // A number directly followed by 일, 시 or 월 ("18일", "13 시", "3월").
-    let chars: Vec<char> = compact.chars().collect();
-    chars.iter().enumerate().any(|(i, c)| {
-        c.is_ascii_digit()
-            && chars[i + 1..]
-                .iter()
-                .find(|n| **n != ' ')
-                .is_some_and(|n| matches!(n, '일' | '시' | '월'))
-    })
-}
-
 fn weekday(date: Date) -> &'static str {
     ["월", "화", "수", "목", "금", "토", "일"][date.weekday().to_monday_zero_offset() as usize]
 }
 
-/// One request that decides the intent, extracts the fields and, for the
-/// chat (`chat == true`), also answers anything that is not a schedule, so a
-/// message never needs a second request.
-pub fn extraction_prompt(message: &str, now: &Zoned, chat: bool) -> String {
+pub fn extraction_prompt(message: &str, now: &Zoned) -> String {
     let today = now.date();
-    let other = if chat {
-        "일정 등록 요청이 아니면 JSON을 쓰지 말고 사용자 문장에 대한 일반 답변만 한국어로 쓴다."
-    } else {
-        "일정 등록 요청이 아니면 {\"intent\":\"chat\"}만 출력한다."
-    };
     format!(
         "너는 일정 등록 요청을 해석하는 도구다. 오늘은 {today} ({}요일), 현재 시각은 {}, 시간대는 {ZONE}이다.\n\
          아래 [사용자 문장]이 새 일정을 등록해 달라는 요청이면 JSON 객체 하나만 출력한다. 설명, 코드 블록, 다른 글자는 쓰지 않는다.\n\
@@ -95,40 +40,11 @@ pub fn extraction_prompt(message: &str, now: &Zoned, chat: bool) -> String {
          - 시각을 말하지 않았으면 \"allDay\":true, \"start\":null로 쓴다.\n\
          - 끝나는 시각을 말했을 때만 \"end\"에 HH:MM을 쓰고, 아니면 null로 쓴다.\n\
          - 제목은 사용자가 말한 일정 이름만 짧게 쓴다(날짜, 시각, '등록' 같은 말은 빼고).\n\
-         {other}\n\
+         일정 등록 요청이 아니면 {{\"intent\":\"unclear\"}}만 출력한다.\n\
          [사용자 문장]\n{message}",
         weekday(today),
         now.strftime("%H:%M"),
     )
-}
-
-/// What one extraction reply means.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Extracted {
-    Schedule(Draft),
-    /// A plain answer (only asked for in the chat prompt).
-    Chat(String),
-    /// JSON that is not a valid schedule, or an empty reply.
-    Unclear,
-}
-
-/// Some models preface a schedule object with prose. Keep malformed intent
-/// objects out of chat and validate the entire object before showing a card.
-pub fn read_extraction(reply: &str, today: Date) -> Extracted {
-    let text = reply.trim();
-    let json = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .unwrap_or(text)
-        .trim_start();
-    if json.starts_with('{') || (json.contains('{') && json.contains(r#""intent""#)) {
-        return parse_draft(text, today).map_or(Extracted::Unclear, Extracted::Schedule);
-    }
-    if text.is_empty() {
-        Extracted::Unclear
-    } else {
-        Extracted::Chat(text.to_owned())
-    }
 }
 
 fn hhmm(value: &Value) -> Result<Option<Time>, ()> {
@@ -152,8 +68,7 @@ fn hhmm(value: &Value) -> Result<Option<Time>, ()> {
     }
 }
 
-/// Parses the model reply. `None` means "treat the message as normal chat":
-/// not a schedule, malformed JSON, unknown fields or values out of range.
+/// Reject malformed replies, unknown fields and values out of range.
 pub fn parse_draft(reply: &str, today: Date) -> Option<Draft> {
     let text = reply.trim();
     // `get` also rejects a `}` that comes before the first `{`.
@@ -267,32 +182,10 @@ mod tests {
     use jiff::civil::date;
 
     #[test]
-    fn prefilter_needs_an_action_and_a_time() {
-        for yes in [
-            "18일 13시에 주간회의 일정 등록해줘",
-            "내일 오후 3시 회의 잡아줘",
-            "12월 24일 송년회 추가해 줘",
-            "금요일에 보고 일정 넣어줘",
-            "3 시에 면담 예약",
-        ] {
-            assert!(wants_schedule(yes), "{yes}");
-        }
-        for no in [
-            "회의 준비하는 방법 알려줘",
-            "등록 절차가 궁금해",
-            "18일에 뭐 하면 좋을까",
-            "보고서 요약해줘",
-        ] {
-            assert!(!wants_schedule(no), "{no}");
-        }
-    }
-
-    #[test]
     fn prompt_carries_today_weekday_time_and_zone() {
         let now = date(2026, 12, 19).at(1, 5, 0, 0).in_tz(ZONE).unwrap();
-        let p = extraction_prompt("18일 13시에 주간회의 일정 등록해줘", &now, true);
-        assert!(p.contains("일반 답변만"));
-        assert!(extraction_prompt("x", &now, false).contains(r#"{"intent":"chat"}만"#));
+        let p = extraction_prompt("18일 13시에 주간회의 일정 등록해줘", &now);
+        assert!(p.contains("unclear"));
         assert!(p.contains("2026-12-19 (토요일)"));
         assert!(p.contains("01:05"));
         assert!(p.contains("Asia/Seoul"));
@@ -349,38 +242,12 @@ mod tests {
     }
 
     #[test]
-    fn one_reply_is_a_schedule_an_answer_or_unclear() {
+    fn only_schedule_replies_are_accepted() {
         let today = date(2026, 12, 19);
+        assert!(parse_draft("일반 답변", today).is_none());
+        assert!(parse_draft(r#"{"intent":"unclear"}"#, today).is_none());
         let ok = r#"{"intent":"schedule","title":"회의","date":"2026-12-22","start":"13:00"}"#;
-        assert!(matches!(read_extraction(ok, today), Extracted::Schedule(_)));
-        assert!(matches!(
-            read_extraction(&format!("일정을 정리했어요.\n```json\n{ok}\n```"), today),
-            Extracted::Schedule(_)
-        ));
-        assert_eq!(
-            read_extraction(r#"확인하세요. {"intent":"schedule"}"#, today),
-            Extracted::Unclear
-        );
-        assert!(matches!(
-            read_extraction(&format!("```json\n{ok}\n```"), today),
-            Extracted::Schedule(_)
-        ));
-        assert_eq!(
-            read_extraction(" 18일은 금요일이에요. ", today),
-            Extracted::Chat("18일은 금요일이에요.".into())
-        );
-        for unclear in [
-            r#"{"intent":"chat"}"#,
-            r#"{"intent":"schedule","title":""}"#,
-            "  ",
-            "{",
-        ] {
-            assert_eq!(
-                read_extraction(unclear, today),
-                Extracted::Unclear,
-                "{unclear}"
-            );
-        }
+        assert!(parse_draft(&format!("일정을 정리했어요.\n```json\n{ok}\n```"), today).is_some());
     }
 
     #[test]

@@ -248,24 +248,51 @@ fn history_limits() {
 }
 #[test]
 fn ai_fields_and_consent() {
+    let forms = template::templates();
+    assert_eq!(
+        forms
+            .iter()
+            .map(|t| t.title.as_str())
+            .take(3)
+            .collect::<Vec<_>>(),
+        ["요지", "결과서", "공문서"]
+    );
+    for t in &forms[..3] {
+        let mut input: HashMap<_, _> = t
+            .fields
+            .iter()
+            .map(|f| (f.id.clone(), "가".repeat(f.max)))
+            .collect();
+        let rendered = template::render(&t.id, &input, None).unwrap();
+        assert!(rendered.contains("○○○@auc.or.kr"));
+        assert!(!rendered.contains("{{"));
+        assert!(t.fields.iter().all(|f| !f.question.is_empty()));
+        if t.id == "gongmun" {
+            input.insert("attachments".into(), "내부용 붙임 2부".into());
+            input.insert("approval".into(), "내부결재직위".into());
+            let preview = template::render(&t.id, &input, None).unwrap();
+            assert!(!preview.contains("내부용 붙임") && !preview.contains("내부결재직위"));
+            input.remove("attachments");
+            assert!(template::render(&t.id, &input, None).is_err());
+        }
+    }
     let fields = HashMap::from([
         ("subject".into(), " {{budget}} ".into()),
-        ("background".into(), "배경".into()),
         ("content".into(), "내용".into()),
     ]);
-    let msg = template::render("plan", &fields, None).unwrap();
-    assert!(msg.contains("사업명: {{budget}}"));
-    assert!(msg.contains("소요 예산: 없음"));
+    let msg = template::render("yoji", &fields, None).unwrap();
+    assert!(msg.contains("제목: {{budget}}"));
+    assert!(msg.contains("소요 예산: ○○"));
     assert!(!msg.contains("참고 자료:"));
-    assert!(template::render("plan", &HashMap::new(), None).is_err());
-    let n = template::render("plan", &fields, Some("가"))
+    assert!(template::render("yoji", &HashMap::new(), None).is_err());
+    let n = template::render("yoji", &fields, Some("가"))
         .unwrap()
         .chars()
         .count()
         - 1;
     let mut store = PreviewStore::default();
     let p = store
-        .preview("plan", &fields, Some(&"가".repeat(6000 - n)))
+        .preview("yoji", &fields, Some(&"가".repeat(6000 - n)))
         .unwrap();
     assert_eq!(p.chars, 6000);
     assert!(p.includes_selection);
@@ -275,9 +302,9 @@ fn ai_fields_and_consent() {
         Err(DocError::PreviewExpired)
     );
     assert!(store
-        .preview("plan", &fields, Some(&"가".repeat(6001 - n)))
+        .preview("yoji", &fields, Some(&"가".repeat(6001 - n)))
         .is_err());
-    let p = store.preview("plan", &fields, None).unwrap();
+    let p = store.preview("yoji", &fields, None).unwrap();
     assert_eq!(store.take(&p.preview_id, false), Err(DocError::Cancelled));
     assert_eq!(
         store.take(&p.preview_id, true),

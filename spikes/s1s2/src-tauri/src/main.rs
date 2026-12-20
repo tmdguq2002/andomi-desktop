@@ -488,7 +488,6 @@ fn main() {
             trial_ai::exaone_key_delete,
             trial_ai::exaone_test,
             trial_ai::exaone_open_guide,
-            trial_ai::exaone_chat,
             trial_ai::exaone_schedule,
             spike_begin_move,
             trial_show

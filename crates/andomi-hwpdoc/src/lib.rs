@@ -6,6 +6,7 @@ use andomi_docfmt::{restyle::classify, DocOp, Rules};
 use rhwp::model::control::Control;
 use rhwp::DocumentCore;
 
+pub mod auc;
 mod evidence;
 mod units;
 mod write;
@@ -61,6 +62,7 @@ pub struct Summary {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
+    YojiOverflow,
     InvalidFile,
     TooLarge,
     /// Saving would drop this many reported elements; nothing is written.
@@ -73,6 +75,7 @@ pub enum Error {
 impl Error {
     pub fn code(&self) -> &'static str {
         match self {
+            Error::YojiOverflow => "auc_pages",
             Error::InvalidFile => "invalid_file",
             Error::TooLarge => "too_large",
             Error::ContentLoss(_) => "content_loss",

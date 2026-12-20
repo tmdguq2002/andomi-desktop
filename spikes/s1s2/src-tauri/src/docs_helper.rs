@@ -343,8 +343,19 @@ fn decode(data: String) -> Result<Vec<u8>> {
     }
     STANDARD.decode(data).map_err(|_| "invalid_file")
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AucForm {
+    kind: String,
+    fields: HashMap<String, String>,
+}
+
 #[tauri::command]
-pub async fn docs_create(win: WebviewWindow, markdown: Option<String>) -> Result<String> {
+pub async fn docs_create(
+    win: WebviewWindow,
+    markdown: Option<String>,
+    form: Option<AucForm>,
+) -> Result<String> {
     let rules = authorize(&win)?.rules(win.app_handle()).rules.clone();
     blocking(&win, move |_| {
         let ops = if let Some(text) = markdown {
@@ -354,6 +365,23 @@ pub async fn docs_create(win: WebviewWindow, markdown: Option<String>) -> Result
             let parsed = md::parse(&text, &rules);
             if !parsed.ok() {
                 return Err("invalid_markdown");
+            }
+            if let Some(form) = form {
+                let id = match form.kind.as_str() {
+                    "report" | "report_b" => "result",
+                    "yoji" => "yoji",
+                    "gongmun" => "gongmun",
+                    _ => return Err("invalid_input"),
+                };
+                template::render(id, &form.fields, None).map_err(DocError::code)?;
+                let bytes = andomi_hwpdoc::auc::create(&form.kind, &form.fields, &parsed.blocks)
+                    .map_err(|err| match err {
+                        andomi_hwpdoc::Error::Unsupported | andomi_hwpdoc::Error::InvalidFile => {
+                            "auc_content"
+                        }
+                        _ => err.code(),
+                    })?;
+                return Ok(encode(&bytes));
             }
             layout::plan(&parsed.blocks, &rules)
         } else {

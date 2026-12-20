@@ -1,0 +1,88 @@
+{
+  "schema": "andomi.docs-template/1",
+  "id": "yoji",
+  "title": "요지",
+  "fields": [
+    {
+      "id": "subject",
+      "label": "제목",
+      "kind": "line",
+      "required": true,
+      "max": 100,
+      "question": "어떤 제목으로 올릴까요?"
+    },
+    {
+      "id": "content",
+      "label": "핵심 내용·근거",
+      "kind": "text",
+      "required": true,
+      "max": 2500,
+      "question": "반드시 들어갈 사실과 요청 사항은 무엇인가요?"
+    },
+    {
+      "id": "schedule",
+      "label": "일시·장소·대상",
+      "kind": "text",
+      "required": false,
+      "max": 500,
+      "question": "언제, 어디에서 누구를 대상으로 하나요?"
+    },
+    {
+      "id": "budget",
+      "label": "소요 예산",
+      "kind": "line",
+      "required": false,
+      "max": 200,
+      "question": "확정된 예산이 있나요?"
+    },
+    {
+      "id": "focus",
+      "label": "강조할 내용·보고 목적",
+      "kind": "text",
+      "required": false,
+      "max": 500,
+      "question": "무엇을 가장 강조할까요?"
+    },
+    {
+      "id": "table",
+      "label": "표에 넣을 자료",
+      "kind": "text",
+      "required": false,
+      "max": 350,
+      "question": "표로 정리할 자료가 있나요?"
+    },
+    {
+      "id": "date",
+      "label": "보고일",
+      "kind": "line",
+      "required": false,
+      "max": 40,
+      "question": "요지 머리글에 어떤 날짜를 넣을까요?"
+    },
+    {
+      "id": "dept",
+      "label": "기안 부서",
+      "kind": "line",
+      "required": false,
+      "max": 100,
+      "question": "어느 부서에서 작성하나요?"
+    },
+    {
+      "id": "label",
+      "label": "라벨",
+      "kind": "line",
+      "required": false,
+      "max": 20,
+      "question": "제목 아래에 어떤 라벨을 붙일까요?"
+    },
+    {
+      "id": "photo",
+      "label": "사진 칸",
+      "kind": "line",
+      "required": false,
+      "max": 120,
+      "question": "사진을 붙일 빈칸이 필요하면 설명을 적어 주세요."
+    }
+  ],
+  "prompt": "안양도시공사 한 장 요지입니다. 제목 다음에 핵심 결론·개요·조치를 짧은 개조식으로 작성하세요. 법령·사례·현황 등 비교 자료는 표로, 행사·계획은 글 위주로 작성하세요. 머리글과 개요 라벨은 앱에서 넣으므로 생략하세요.\n기호와 항목 번호는 앱에서 붙입니다. 강조는 **문구**로 표시하세요.\n\n제목: {{subject|○○}}\n핵심 내용·근거: {{content|○○}}\n일시·장소·대상: {{schedule|○○}}\n소요 예산: {{budget|○○}}\n강조할 내용·보고 목적: {{focus|○○}}\n표에 넣을 자료: {{table|○○}}\n기안 부서: {{dept|○○}}\n\n{{>format}}"
+}

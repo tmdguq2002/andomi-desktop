@@ -22,7 +22,7 @@ const errors = {
   credential_error: "Windows 자격 증명 관리자를 사용할 수 없어 키를 저장하거나 확인하지 못했습니다. 잠시 후 다시 시도하세요.",
   unverified: "지금 키를 확인할 수 없습니다. 인터넷 연결을 확인하고 다시 시도하세요. 키는 저장하지 않았습니다.",
   key_rejected: "EXAONE이 이 키를 인증하지 않았습니다. 발급받은 키를 다시 확인하세요. 키는 저장하지 않았습니다.",
-  consent_required: "AI 대화 동의가 필요합니다. 다시 보내면 동의 창이 열립니다.",
+  consent_required: "일정 전송 동의가 필요합니다. 다시 보내면 동의 창이 열립니다.",
   draft_input: "제목, 날짜, 시작 시각을 확인하세요. 종료 시각은 시작보다 늦어야 합니다.",
   draft_empty: "먼저 [내 일정]에서 일정 저장소를 만들어 주세요.",
   draft_locked: "일정이 잠겨 있어요. 개인 암호를 입력하고 [등록]을 다시 누르세요."
@@ -38,7 +38,7 @@ let calendarChanged = false;
 let confirmAction;
 let lastCompact;
 let placementVersion = 0;
-// AI chat consent: true once stored, otherwise asked before the first send.
+// Schedule consent: true once stored, otherwise asked before the first send.
 let consent;
 const panel = document.querySelector("main");
 
@@ -63,7 +63,7 @@ function sizePanel(compact) {
 
 function closePanel() {
   if (dialog.open) return dismiss();
-  clearChat();
+  clearProposal();
   clearAgenda();
   invoke("trial_close").catch(() => {
     forget();
@@ -95,20 +95,17 @@ function clearAgenda() {
   state = "unknown";
 }
 
-function clearChat() {
+function clearProposal() {
   closeDraft();
-  $("messages").replaceChildren();
-  $("message").value = "";
-  $("length").textContent = "0 / 2,000";
   $("preview").textContent = "";
   $("safe").checked = false;
 }
 
-// Locking or closing only drops the schedule and chat; the key stays saved
+// Locking or closing only drops the schedule and proposal; the key stays saved
 // in Windows Credential Manager, so keyStatus is left untouched here.
 function forget() {
   clearAgenda();
-  clearChat();
+  clearProposal();
   page = "home";
 }
 
@@ -120,17 +117,17 @@ function render() {
   const schedule = registered && (page === "agenda" || page === "transfer");
   const compact = registered && page === "home";
   sizePanel(compact);
-  const pose = registered ? {chat:"celebrate",agenda:"soccer",transfer:"helmet",ai:"goggles"}[page] : "celebrate";
+  const pose = registered ? {proposal:"soccer",agenda:"soccer",transfer:"helmet",ai:"goggles"}[page] : "celebrate";
   const src = "sprites/app-" + (pose || "celebrate") + "@2x.png";
   if ($("pose").getAttribute("src") !== src) $("pose").src = src;
   $("caution").textContent = registered ? "자리를 비울 땐 잠가 주세요." : "시험용 자료만 사용하세요.";
   $("heading").textContent = registered
-    ? {home:"무엇을 도와드릴까요?",chat:"AI 대화",agenda:"내 일정",transfer:"백업 및 복원",ai:"설정"}[page]
+    ? {home:"무엇을 도와드릴까요?",proposal:"일정 확인",agenda:"내 일정",transfer:"백업 및 복원",ai:"설정"}[page]
     : "안녕하세요, 안도미예요!";
   $("home").hidden = !registered || page !== "home";
   $("menu").hidden = !registered || page === "home";
   $("lock").hidden = !registered;
-  $("chat").hidden = !registered || page !== "chat";
+  $("proposal").hidden = !registered || page !== "proposal";
   $("agenda").hidden = !schedule || !unlocked || page !== "agenda";
   $("transfer").hidden = !schedule || !unlocked || page !== "transfer";
   $("ai").hidden = registered && page !== "ai";
@@ -154,11 +151,10 @@ function render() {
   $("badge").textContent = {none:"미등록", saved:"이 PC에 저장됨", unknown:"확인 필요"}[keyStatus];
   $("key-note").textContent = registered
     ? "키가 이 PC에 저장되어 있어요. 교체하거나 삭제할 수 있고, 삭제하면 일정도 잠깁니다. PC를 넘기기 전에 꼭 삭제하세요."
-    : "AI 대화, 내 일정, 공문서 도우미는 개인 키를 등록한 뒤에 쓸 수 있어요. 등록할 때 EXAONE에 확인 요청을 한 번 보내 키가 맞는지 보고, 맞으면 이 Windows 계정의 자격 증명 관리자에 저장해 다음 실행 때 자동으로 불러옵니다.";
+    : "내 일정, 공문서 도우미는 개인 키를 등록한 뒤에 쓸 수 있어요. 등록할 때 EXAONE에 확인 요청을 한 번 보내 키가 맞는지 보고, 맞으면 이 Windows 계정의 자격 증명 관리자에 저장해 다음 실행 때 자동으로 불러옵니다.";
   $("save").textContent = registered ? "키 교체" : "저장하고 시작하기";
   $("test").hidden = $("delete").hidden = !registered;
   for (const el of document.querySelectorAll("#menu, #lock, #content :is(button,input,textarea,select)")) el.disabled = busy;
-  $("send").disabled = busy || !$("message").value.trim() || [...$("message").value].length > 2000;
   if (!$("draft").hidden) {
     $("draft-start").disabled = $("draft-end").disabled = busy || $("draft-allday").checked;
   }
@@ -326,8 +322,6 @@ function go(next) {
   if (busy || dialog.open || keyStatus !== "saved") return;
   clearAgenda();
   closeDraft();
-  $("message").value = "";
-  $("length").textContent = "0 / 2,000";
   page = next;
   importing = false;
   notice();
@@ -353,7 +347,7 @@ $("lock").onclick = () => run(async () => {
   forget();
   render();
   await invoke("trial_lock");
-  return "일정을 잠그고 대화를 지웠습니다. 저장된 키는 유지됩니다.";
+  return "일정을 잠갔습니다. 저장된 키는 유지됩니다.";
 });
 
 $("calendar").onclick = () => run(async () => {
@@ -399,7 +393,7 @@ $("save").onclick = () => run(async () => {
     if (error === "unverified") $("key").value = key;
     throw error === "invalid_key" ? "key_rejected" : error;
   }
-  clearChat();
+  clearProposal();
   page = "home";
   return "키를 확인하고 이 PC에 저장했어요 · 다음 실행부터 자동으로 불러옵니다.";
 }, "EXAONE에 키를 확인하고 있어요…");
@@ -408,7 +402,7 @@ $("delete").onclick = () => {
   ask("이 PC에 저장된 키를 삭제할까요?", "Windows 자격 증명 관리자에서 키를 지우고 일정을 잠급니다. EXAONE에서 발급받은 키 자체는 폐기되지 않습니다.", "키 삭제", () => run(async () => {
     await keyRequest("delete");
     forget();
-    return "저장된 키와 대화를 지우고 일정을 잠갔습니다.";
+    return "저장된 키를 지우고 일정을 잠갔습니다.";
   }, undefined, deleteFailed));
 };
 $("test").onclick = () => {
@@ -432,36 +426,6 @@ $("guide").onclick = () => run(async () => {
   return "기본 브라우저에서 EXAONE 안내 페이지를 열었어요. 발급받은 키를 아래에 붙여 넣으세요.";
 });
 
-function bubble(text, mine, who = "EXAONE") {
-  const box = document.createElement("div");
-  box.className = mine ? "mine" : "reply";
-  const author = document.createElement("strong");
-  author.textContent = mine ? "나" : who;
-  box.append(author, document.createTextNode(text));
-  $("messages").append(box);
-  fitLog();
-}
-// The bubble never scrolls: older messages (never sent again anyway) make
-// room for the newest. Only a single reply taller than the log scrolls.
-function fitLog() {
-  const messages = $("messages");
-  while (messages.childElementCount > 1 && messages.scrollHeight > messages.clientHeight + 1)
-    messages.firstElementChild.remove();
-  messages.scrollTop = messages.scrollHeight;
-}
-new ResizeObserver(fitLog).observe($("messages"));
-$("message").oninput = () => {
-  $("length").textContent = [...$("message").value].length.toLocaleString("ko-KR") + " / 2,000";
-  render();
-};
-// AI chat: one consent after installation, then every message goes out
-// directly. The 공문서 도우미 keeps its own preview and confirmation.
-async function send() {
-  if (busy || dialog.open || !$("draft").hidden) return;
-  const message = $("message").value.trim();
-  if (!message || [...message].length > 2000) return;
-  withConsent(message, deliver);
-}
 async function withConsent(message, next) {
   if (consent !== true) {
     busy = true;
@@ -473,52 +437,21 @@ async function withConsent(message, next) {
     if (!stored) return askConsent(message, next);
     consent = true;
   }
-  next(message);
+  ask("일정을 EXAONE에 보낼까요?", "아래 문장에서 일정을 추출합니다.", "보내기", () => next(message), message, false);
 }
 
-function askConsent(message, next = deliver) {
-  ask("AI 대화 전에 한 번만 확인해 주세요",
-    "질문은 등록한 키로 LG EXAONE에 전송됩니다. 동의는 이 PC에 저장되어 다음부터는 묻지 않고 바로 보냅니다.",
+function askConsent(message, next) {
+  ask("일정 전송 전에 한 번만 확인해 주세요",
+    "입력한 일정은 등록한 키로 LG EXAONE에 전송됩니다. 동의는 이 PC에 저장되어 다음부터는 전송할 내용만 확인합니다.",
     "동의하고 보내기", async () => {
       await run(async () => {
         if (await invoke("ai_consent_save", {agreed: true}) !== true) throw "storage_error";
         consent = true;
       });
       if (consent === true) next(message);
-    }, null, true);
+    }, message, true);
 }
 
-function deliver(message) {
-  return run(async () => {
-    let reply;
-    try {
-      reply = await invoke("exaone_chat", {message});
-    } catch (error) {
-      if (error === "consent_required") consent = undefined;
-      throw error;
-    }
-    const draft = reply && reply.schedule;
-    if (draft && typeof draft === "object") {
-      bubble(message, true);
-      openDraft(draft);
-    } else if (reply && typeof reply.reply === "string" && reply.reply.trim()) {
-      bubble(message, true);
-      bubble(reply.reply, false);
-    } else throw "invalid_response";
-    $("message").value = "";
-    $("length").textContent = "0 / 2,000";
-  }, "EXAONE 답변을 기다리고 있습니다…");
-}
-$("send").onclick = send;
-$("message").addEventListener("keydown", e => {
-  if (e.key !== "Enter" || e.shiftKey) return;
-  // Enter that confirms a Korean IME composition must not send.
-  if (e.isComposing || e.keyCode === 229) return;
-  e.preventDefault();
-  if (!e.repeat) send();
-});
-
-// [내 일정] one-line entry: the chat's extraction and card, never a chat answer.
 function quickSchedule() {
   if (busy || dialog.open) return;
   const message = $("quick").value.trim();
@@ -534,8 +467,7 @@ function quickSchedule() {
     if (!draft || typeof draft !== "object") throw "invalid_response";
     $("quick").value = "";
     clearAgenda();
-    page = "chat";
-    bubble(text, true);
+    page = "proposal";
     openDraft(draft);
     return "일정 내용을 확인하고 [등록]을 누르세요.";
   }, "EXAONE이 일정을 읽고 있습니다…"));
@@ -547,7 +479,7 @@ $("quick").addEventListener("keydown", e => {
   if (!e.repeat) quickSchedule();
 });
 
-// Schedule proposal from the chat. Nothing is saved until [등록].
+// Schedule proposal from quick entry. Nothing is saved until [등록].
 const str = v => typeof v === "string" ? v : "";
 function openDraft(d) {
   $("draft-title").value = str(d.title).slice(0, 100);
@@ -558,8 +490,6 @@ function openDraft(d) {
   $("draft-password").value = "";
   $("draft-unlock").hidden = state !== "locked";
   $("draft").hidden = false;
-  $("ask-row").hidden = true;
-  $("chat").classList.add("drafting");
   render();
   $("draft-title").focus();
   // Ask for the password up front when the schedule store is locked.
@@ -568,17 +498,13 @@ function openDraft(d) {
   }).catch(() => {});
 }
 function closeDraft() {
+  $("draft").reset();
   $("draft").hidden = true;
-  $("ask-row").hidden = false;
-  $("chat").classList.remove("drafting");
   $("draft-password").value = "";
 }
 $("draft-allday").onchange = render;
 $("draft-cancel").onclick = () => {
-  closeDraft();
-  bubble("일정을 등록하지 않았어요.", false, "안도미");
-  render();
-  $("message").focus();
+  go("agenda");
 };
 $("draft").onsubmit = e => {
   e.preventDefault();
@@ -603,9 +529,9 @@ $("draft").onsubmit = e => {
     }
     // The same command and store as [내 일정] > 추가; the calendar refreshes.
     view = await invoke("trial_add", {title: full, startAt: date + "T" + start + ":00+09:00"});
-    state = view.state;
     closeDraft();
-    bubble(`${full} · ${date.slice(5).replace("-", "월 ")}일 ${allDay ? "종일" : start} 일정을 등록했어요.`, false, "안도미");
+    page = "agenda";
+    applyStatus(view);
     return "일정을 등록했어요. 바탕화면 달력에도 바로 보여요.";
   });
 };

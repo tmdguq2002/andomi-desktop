@@ -18,6 +18,8 @@ const errors = {
   target_unsupported: "서식이 한 가지인 본문 문단 하나에 커서를 놓거나 문단 전체를 선택하세요.",
   studio: "편집기를 열지 못했어요. 오프라인 번들과 문서 형식을 확인하세요.",
   too_large: "한 번에 처리하기에 너무 커요. 나눠서 해 주세요.",
+  auc_content: "첫 줄에 # 제목을 쓰고 본문을 입력해 주세요. 조직도는 원본 서식을 해제한 뒤 열 수 있어요.",
+  auc_pages: "요지가 한 장을 넘어요. 내용을 줄이거나 사진 칸을 빼 주세요.",
   invalid_markdown: "마크다운에 오류가 있어요. 아래 줄 번호와 내용을 확인해 주세요.",
   invalid_file: "열 수 없는 파일이에요. 암호나 배포용 문서인지 확인해 주세요.",
   same_file: "원본과 같은 파일에는 저장할 수 없어요. 다른 이름을 골라 주세요.",
@@ -295,66 +297,198 @@ function renderTemplateOptions() {
       o.value = t.id;
       sel.append(o);
     }
-  renderFields();
+  resetQuestions();
 }
 function currentTemplate() {
   return templates.find((t) => t.id === $("ai-template").value);
 }
-function renderFields() {
-  const box = $("ai-fields");
-  box.replaceChildren();
+// Answers stay local. Only the reviewed snapshot travels with the one-use preview.
+let step = -1;
+let answers = {};
+let revising = false;
+let draftForm = null;
+const layoutNames = { yoji: "요지", report: "결과서 A형", report_b: "결과서 B형", gongmun: "공문서" };
+
+function recommend(t, a) {
+  const facts = [a.subject, a.overview, a.results].join(" ");
+  if (t.id === "result") {
+    if (/대외|협의회|타 기관|외부|공단|시청/.test(facts)) return ["B형", "대외 회의로 보여 요약 상자와 안건별 구성을 권해요."];
+    if (/복수|여러 안건|[2-9두]개?\s*안건|안건\s*2|제2호|(?:^|\n)2[.)]/.test(facts))
+      return ["B형", "안건이 여럿이라 요약 상자와 안건별 구성을 권해요."];
+    return ["A형", "내부 보고에 맞춰 목적 한 문장과 보라색 대제목을 권해요."];
+  }
+  if (t.id === "gongmun") {
+    const internal = a.to?.split(",").every(v => /(팀|부|처|실|본부|센터|부서)장?$/.test(v.trim()));
+    if (internal && !/점검|지시|시행|전사/.test(a.subject + a.content) && a.dept && a.dept !== "○○")
+      return [a.dept.replace(/장$/, "") + "장", "내부 부서 간 협조 요청으로 보여 부서장 명의를 권해요."];
+    return ["안양도시공사사장", "대외 발송·공사 차원 시행은 사장 명의를 사용해요. 내부 협조라면 부서장으로 바꿔 주세요."];
+  }
+  return ["", a.table ? "표가 있는 요지는 160% 줄 간격을 사용해요." : "글 중심 요지는 200% 줄 간격을 사용해요."];
+}
+function resolvedForm() {
+  const t = currentTemplate();
+  const fields = { ...answers };
+  const [suggestion] = recommend(t, fields);
+  if (t.id === "result") fields.style ||= suggestion;
+  if (t.id === "gongmun") fields.sender ||= suggestion;
+  const kind = t.id === "result" ? (fields.style === "B형" ? "report_b" : "report") : t.id;
+  if (kind !== "report_b") delete fields.subtitle;
+  return { kind, fields };
+}
+function questions() {
+  const { kind } = resolvedForm();
+  return currentTemplate().fields.filter(f => f.id !== "subtitle" || kind === "report_b");
+}
+function hintFor(id, form) {
+  const b = form.kind === "report_b";
+  return ({
+    subject: "문서 첫 줄과 표지에 쓰일 제목이에요.",
+    style: recommend(currentTemplate(), answers)[1],
+    sender: recommend(currentTemplate(), answers)[1],
+    intro: b ? "남색 제목 아래 요약 상자에 들어가요." : "제목 아래 목적 칸에 들어가요.",
+    label: "기본은 ‘개  요’예요. 현황이나 추진계획으로 바꿀 수 있어요.",
+    approval: "직위만 / 로 구분해 최대 4칸에 넣어요.",
+    cooperation: "직위만 / 로 구분해 최대 " + (form.kind === "gongmun" ? 3 : 6) + "칸에 넣어요.",
+    photo: b ? "‘필요’를 입력하면 2×2 사진대지를 넣어요." : form.kind === "yoji" ? "두 칸의 설명은 / 로 구분해 주세요." : "사진대지 아래에 설명을 넣어요.",
+    attachments: "문서명과 부수를 한 줄에 하나씩 적어 주세요. 부수를 생략하면 1부로 표시해요.",
+    table: "비교할 항목과 값을 적어 주세요. 생성된 표는 초안에서 수정할 수 있어요.",
+  })[id] || "";
+}
+function showStep(index) {
   const t = currentTemplate();
   if (!t) return updateControls();
-  t.fields.forEach((f, i) => {
-    const id = "ai-f-" + i;
-    const label = make("label", "", f.label + " ");
-    label.htmlFor = id;
-    label.append(make("small", "", (f.required ? "필수" : "선택") + (f.max ? ", " + f.max + "자" : "")));
-    const input = document.createElement(f.kind === "text" ? "textarea" : "input");
-    input.id = id;
+  step = index;
+  const fields = questions();
+  const f = fields[step];
+  const form = resolvedForm();
+  const box = $("ai-fields");
+  box.replaceChildren();
+  $("ai-kind").hidden = step !== -1;
+  $("ai-back").hidden = $("ai-reset").hidden = step < 0;
+  text($("ai-back"), revising ? "수정 취소" : "이전");
+  $("ai-next").hidden = step === fields.length;
+  $("ai-preview").hidden = step !== fields.length;
+  text($("ai-step"), step < 0 ? "문서 선택" : step === fields.length ? "최종 확인" : t.title + " · " + (step+1) + " / " + fields.length);
+  text($("form-guide"), "");
+  if (step < 0) {
+    text($("ai-question"), "어떤 문서로 만들까요?");
+    text($("form-guide"), "요지는 한 장 요약, 결과서는 표지와 본문, 공문서는 시행문으로 만들어요.");
+  } else if (f) {
+    text($("ai-question"), f.question);
+    text($("form-guide"), hintFor(f.id, form));
+    const choices = {style:["자동", "A형", "B형"], disclosure:["미정", "공개", "부분공개", "비공개"]}[f.id];
+    const input = document.createElement(choices ? "select" : f.kind === "text" ? "textarea" : "input");
+    if (choices) {
+      for (const [i, name] of choices.entries()) {
+        const label = !i && f.id === "style" ? "자동 · " + recommend(t, answers)[0] : name;
+        input.add(new Option(label, i ? name : ""));
+      }
+    } else {
+      input.maxLength = f.max;
+      if (f.kind === "text") input.rows = 5;
+      if (f.id === "sender") input.placeholder = form.fields.sender;
+    }
+    input.id = "ai-answer";
     input.dataset.field = f.id;
+    input.value = answers[f.id] || "";
+    input.setAttribute("aria-required", String(f.required));
+    input.setAttribute("aria-describedby","ai-question form-guide");
     input.spellcheck = false;
-    if (f.kind === "text") input.rows = 2;
-    if (Number.isInteger(f.max) && f.max > 0) input.maxLength = f.max;
-    if (f.required) input.setAttribute("aria-required", "true");
+    const label = make("label", "", f.label + (f.required ? " · 필수" : " · 선택"));
+    label.htmlFor = input.id;
     box.append(label, input);
-  });
+    input.focus();
+    text($("ai-next"), revising ? "수정 완료" : step === fields.length - 1 ? "답변 확인" : "다음");
+  } else {
+    text($("ai-question"), "이렇게 쓰겠습니다");
+    const auto = recommend(t, answers);
+    const override = (answers.style || answers.sender) && (answers.style || answers.sender) !== auto[0];
+    text($("form-guide"), layoutNames[form.kind] + " · " + (override ? "직접 지정한 값을 사용해요." : auto[1]));
+    for (const [i, field] of fields.entries()) {
+      const row = make("button", "answer-row");
+      row.type = "button";
+      row.append(make("strong","",field.label),make("span","",form.fields[field.id] || "미입력"),make("small","","수정"));
+      row.onclick = () => {
+        revising = true;
+        showStep(i);
+      };
+      box.append(row);
+    }
+    $("ai-preview").focus({preventScroll:true});
+  }
+  if (step < 0) text($("ai-next"), "시작");
+  $("ai").scrollTop = 0;
   updateControls();
 }
-$("ai-template").addEventListener("change", renderFields);
-$("ai-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const t = currentTemplate();
-  if (!t) return;
-  const fields = {};
-  for (const [i, f] of t.fields.entries()) {
-    const el = $("ai-f-" + i);
-    const v = el.value.trim();
-    if (f.required && !v) {
-      notify(f.label + "을(를) 입력해 주세요.", true);
-      el.focus();
-      return;
-    }
-    if (f.max && [...v].length > f.max) {
-      notify(f.label + "은(는) " + f.max + "자까지예요.", true);
-      el.focus();
-      return;
-    }
-    fields[f.id] = v;
+function resetQuestions() {
+  answers = {};
+  revising = false;
+  showStep(-1);
+}
+$("ai-template").onchange = resetQuestions;
+$("ai-reset").onclick = async () => {
+  if (await ask("다시 시작할까요?", "지금까지 입력한 양식 답변을 비웁니다. 편집 중인 문서와 받은 초안은 유지해요.", "다시 시작"))
+    resetQuestions();
+};
+$("ai-back").onclick = () => {
+  if (revising) {
+    revising = false;
+    return showStep(questions().length);
   }
-  if (
-    $("md-text").value.trim() &&
-    !(await ask(
-      "마크다운 초안을 바꿀까요?",
-      "응답을 받으면 이전 마크다운 입력을 대체해요. 편집 중인 문서는 그대로 유지해요.",
-      "계속",
-    ))
-  )
-    return;
-  await requestPreview({ templateId: t.id, fields }, "template", $("ai-preview"));
-});
+  const input = $("ai-answer");
+  if (input) answers[input.dataset.field] = input.value.trim();
+  showStep(step - 1);
+};
+$("ai-form").onsubmit = async (e) => {
+  e.preventDefault();
+  if (preparing || aiWaiting || preview || !aiReady()) return;
+  if (step < 0) return showStep(0);
+  const f = questions()[step];
+  if (f) {
+    const input = $("ai-answer");
+    const value = input.value.trim();
+    let error = "";
+    if (f.required && !value) error = "필수 답변을 입력해 주세요.";
+    if (f.id === "approval" && value.split(/[,/]/).length > 4) error = "결재선은 최대 4칸이에요.";
+    if (f.id === "cooperation" && value.split(/[,/]/).length > (currentTemplate().id === "gongmun" ? 3 : 6))
+      error = "협조 직위 수를 줄여 주세요.";
+    if (/\b[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:01[016789]|0\d{1,2})[-. ]?\d{3,4}[-. ]?\d{4}/i.test(value))
+      error = "전화번호와 이메일은 지우고 편집기에서 직접 채워 주세요.";
+    if (error) {
+      input.setCustomValidity(error);
+      input.reportValidity();
+      input.oninput = () => input.setCustomValidity("");
+      return;
+    }
+    const previous = resolvedForm().kind;
+    answers[f.id] = value;
+    if (revising) {
+      revising = false;
+      const next = questions();
+      // An edited answer may introduce the B-only subtitle question.
+      const subtitle = next.findIndex(field => field.id === "subtitle");
+      return showStep(previous !== "report_b" && subtitle >= 0 ? subtitle : next.length);
+    }
+    return showStep(step + 1);
+  }
+  const form = resolvedForm();
+  const gen = aiGen;
+  if ($("md-text").value.trim() && !(await ask("마크다운 초안을 바꿀까요?",
+    "응답을 받으면 이전 마크다운 입력을 대체해요. 편집 중인 문서는 그대로 유지해요.", "계속"))) return;
+  if (gen === aiGen) await requestPreview({templateId: currentTemplate().id, fields: form.fields}, "template", $("ai-preview"), form);
+};
+function setDraftForm(form) {
+  draftForm = form;
+  $("md-layout").hidden = !form;
+  $("md-auc").checked = !!form;
+  text($("md-layout-name"), form ? layoutNames[form.kind] + " 원본 서식 적용" : "");
+  const tip = form?.kind === "gongmun"
+    ? "수신·경유·항목 번호·붙임·끝 표시·발신명의는 자동으로 들어가요. 본문에 중복된 부분은 지워 주세요."
+    : "표지와 머리글은 답변으로 채워요. 이름·연락처 등은 편집기에서 직접 적어 주세요.";
+  text($("md-local"), form ? "첫 줄은 # 제목으로 유지해 주세요. " + tip : "");
+}
 
-async function requestPreview(args, purpose, opener) {
+async function requestPreview(args, purpose, opener, form = null) {
   if (!aiReady()) {
     notify(errors.invalid_key, true);
     return;
@@ -369,7 +503,7 @@ async function requestPreview(args, purpose, opener) {
     if (gen !== aiGen) return;
     if (!r || r.includesSelection !== (purpose === "polish") || !isStr(r.previewId) || !isStr(r.message))
       throw "invalid_response";
-    openConfirm(r, purpose, opener);
+    openConfirm(r, purpose, opener, form);
   } catch (e) {
     if (gen !== aiGen) return;
     const code = codeOf(e);
@@ -382,9 +516,9 @@ async function requestPreview(args, purpose, opener) {
   }
 }
 
-function openConfirm(r, purpose, opener) {
+function openConfirm(r, purpose, opener, form) {
   const secs = Number.isFinite(r.expiresInSec) && r.expiresInSec > 0 ? r.expiresInSec : 120;
-  preview = { id: r.previewId, purpose, opener, expiresAt: Date.now() + secs * 1000 };
+  preview = { id: r.previewId, purpose, opener, form, expiresAt: Date.now() + secs * 1000 };
   text($("confirm-dest"), isStr(r.destination) && r.destination ? r.destination : DESTINATION);
   text($("confirm-message"), r.message);
   $("confirm-message").scrollTop = 0;
@@ -447,7 +581,7 @@ $("confirm").addEventListener("cancel", (e) => {
 });
 $("confirm-send").onclick = async () => {
   if (!preview || !preview.id || $("confirm-send").disabled) return;
-  const { id, purpose } = preview;
+  const { id, purpose, form } = preview;
   if (Date.now() >= preview.expiresAt) return cancelConfirm();
   closeConfirm();
   const gen = ++aiGen;
@@ -464,10 +598,9 @@ $("confirm-send").onclick = async () => {
     } else if (purpose === "polish") {
       if (!proposal || !result.replacement) throw "invalid_response";
       proposal.command.replacement = result.replacement;
-      text($("before"), proposal.text);
-      text($("after"), result.replacement);
-      $("compare").showModal();
+      showChanges(proposal.text, result.replacement);
     } else {
+      setDraftForm(form);
       $("md-text").value = result.markdown;
       mdChanged();
       acceptCheck(result.markdown, result.check);
@@ -502,11 +635,12 @@ function updateControls() {
     b.disabled = blocked || (b.hasAttribute("data-doc") && !editor);
   });
   $("undo").disabled = blocked || !receipt;
-  $("ai-preview").disabled = blocked || !aiReady() || !currentTemplate();
+  $("ai-next").disabled = $("ai-preview").disabled = blocked || !aiReady() || !currentTemplate();
   $("cover-ai").disabled = blocked || !aiReady();
   $("ai-key-note").hidden = aiReady();
   $("md-save").disabled = blocked || !checked?.ok || checked.text !== $("md-text").value;
-  $("save-file").disabled = $("apply").disabled = blocked;
+  $("save-file").disabled = blocked;
+  $("apply").disabled = blocked || !proposal || proposal.text === proposal.command.replacement;
   $("filename").textContent = editor ? (modified ? "● " : "") + (file?.name || "새 문서.hwpx") : "";
   $("workspace").inert = busy;
 }
@@ -573,7 +707,12 @@ async function load(data, kind, source = null) {
 }
 async function create(markdown = null) {
   if (!(await discard())) return;
-  await load(await invoke("docs_create", { markdown }), markdown === null ? "new" : "markdown");
+  const form = markdown !== null && $("md-auc").checked ? draftForm : null;
+  const gen = aiGen;
+  const data = await invoke("docs_create", { markdown, form });
+  if (form && gen !== aiGen) return;
+  await load(data, markdown === null ? "new" : "markdown");
+  if (form) resetQuestions();
   $("md").close();
 }
 async function openFile() {
@@ -637,6 +776,53 @@ async function polish() {
     },
   };
   await requestPreview({ templateId: "polish", fields: {}, selection: original }, "polish");
+}
+// Compare graphemes so a changed particle does not obscure the entire noun.
+// Use word alignment for long passages and cap the LCS matrix at 2 MB.
+function showChanges(original, replacement) {
+  const granularity = original.length * replacement.length > 900000 ? "word" : "grapheme";
+  const segmenter = new Intl.Segmenter("ko", { granularity });
+  const segments = (s) => Array.from(segmenter.segment(s), (part) => part.segment);
+  const a = segments(original), b = segments(replacement);
+  const before = $("before"), after = $("after");
+  before.replaceChildren();
+  after.replaceChildren();
+  const cols = b.length + 1;
+  const size = (a.length + 1) * cols;
+  if (size > 1000000) {
+    before.append(make("del", "", original));
+    after.append(make("ins", "", replacement));
+  } else {
+    const lengths = new Uint16Array(size);
+    for (let i = a.length - 1; i >= 0; --i) {
+      for (let j = b.length - 1; j >= 0; --j) {
+        const k = i * cols + j;
+        lengths[k] = a[i] === b[j] ? 1 + lengths[k + cols + 1] : Math.max(lengths[k + cols], lengths[k + 1]);
+      }
+    }
+    let i = 0, j = 0;
+    while (i < a.length || j < b.length) {
+      const start = i, end = j;
+      while ((i < a.length || j < b.length) && a[i] !== b[j]) {
+        const k = i * cols + j;
+        if (j === b.length || (i < a.length && lengths[k + cols] >= lengths[k + 1])) i++;
+        else j++;
+      }
+      if (i > start) before.append(make("del", "", a.slice(start, i).join("")));
+      if (j > end) after.append(make("ins", "", b.slice(end, j).join("")));
+      if (i < a.length) {
+        before.append(a[i++]);
+        after.append(b[j++]);
+      }
+    }
+  }
+  $("unchanged").hidden = original !== replacement;
+  $("compare").showModal();
+  for (const box of [before, after]) {
+    box.scrollTop = 0;
+    const first = box.firstElementChild;
+    if (first) box.scrollTop = first.getBoundingClientRect().top - box.getBoundingClientRect().top - 36;
+  }
 }
 $("apply").onclick = operation(async () => {
   try {
@@ -744,6 +930,8 @@ function clearAll() {
   aiGen++;
   preparing = aiWaiting = false;
   proposal = receipt = null;
+  setDraftForm(null);
+  resetQuestions();
   settleAsk(false);
   closeConfirm();
   for (const d of document.querySelectorAll("dialog[open]")) d.close();

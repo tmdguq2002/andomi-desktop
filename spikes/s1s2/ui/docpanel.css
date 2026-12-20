@@ -203,18 +203,35 @@ textarea {
 #md-text {
   height: 32vh;
 }
-#ai-fields {
+#ai-step {
+  color: var(--blue);
+  font-weight: 700;
+  margin: 18px 0 4px;
+}
+#ai-question { margin: 0 0 12px; }
+#ai-answer, #ai-template { width: 100%; }
+#ai-fields:has(.answer-row) {
+  max-height: 40vh;
+  overflow-y: auto;
+}
+#ai-fields .answer-row {
   display: grid;
-  grid-template-columns: 145px 1fr;
-  gap: 8px;
-  margin-top: 12px;
+  grid-template-columns: 32% 1fr 32px;
+  width: 100%;
+  gap: 10px;
+  padding: 10px;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: none;
+  border-bottom: 1px solid #e1e7f0;
 }
-#ai-fields small {
-  display: block;
+.answer-row small { color: var(--blue); }
+#ai-form .actions {
+  flex-wrap: wrap;
+  padding: 10px 0;
 }
-#ai-fields textarea {
-  height: 58px;
-}
+#md-layout { background: #f0f5ff; padding: 6px 12px; }
 .actions,
 .row {
   justify-content: flex-end;
@@ -238,7 +255,7 @@ pre {
   margin: 6px 0;
 }
 #after {
-  background: #ecf8f2;
+  background: #f5f2ff;
 }
 #candidates,
 #md-issues {
@@ -266,4 +283,62 @@ pre {
 }
 .line {
   margin-right: 7px;
+}
+
+#before del {
+  background: #ffe1df;
+  color: #902e32;
+}
+#after ins {
+  color: #422394;
+  background: #e5dcff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#after, #before {
+  padding-top: 34px;
+  line-height: 1.7;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #after ins {
+    animation: reveal-edit 850ms ease-out;
+  }
+  #after ins:first-of-type {
+    position: relative;
+  }
+  #after ins:first-of-type::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: #aa93fc;
+    pointer-events: none;
+    transform-origin: right;
+    animation: uncover 850ms ease-out forwards;
+  }
+  #after ins:first-of-type::before {
+    content: "↖ 안도미";
+    position: absolute;
+    bottom: 100%;
+    left: 0;
+    padding: 2px 6px;
+    border-radius: 6px 6px 6px 0;
+    color: white;
+    background: #623ad4;
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
+    animation: edit-pointer 1.2s ease-out forwards;
+  }
+}
+@keyframes reveal-edit {
+  0%, 25% { color: transparent; background: #aa93fc; }
+}
+@keyframes uncover {
+  0%, 25% { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+@keyframes edit-pointer {
+  from { left: 0; }
+  70% { opacity: 1; }
+  to { left: min(100%, 240px); opacity: 0; }
 }

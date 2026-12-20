@@ -1,14 +1,120 @@
 {
   "schema": "andomi.docs-template/1",
   "id": "result",
-  "title": "결과보고",
+  "title": "결과서",
   "fields": [
-    { "id": "subject",  "label": "사업명",       "kind": "line", "required": true,  "max": 100 },
-    { "id": "overview", "label": "추진 개요",    "kind": "text", "required": true,  "max": 1000 },
-    { "id": "results",  "label": "추진 결과",    "kind": "text", "required": true,  "max": 2000 },
-    { "id": "issues",   "label": "문제점·개선", "kind": "text", "required": false, "max": 1000 },
-    { "id": "next",     "label": "향후 계획",    "kind": "text", "required": false, "max": 500 }
+    {
+      "id": "subject",
+      "label": "제목",
+      "kind": "line",
+      "required": true,
+      "max": 100,
+      "question": "어떤 제목으로 올릴까요?"
+    },
+    {
+      "id": "overview",
+      "label": "개요 (목적·일시·장소·참석 직위)",
+      "kind": "text",
+      "required": true,
+      "max": 1000,
+      "question": "회의의 목적과 일시·장소·참석 직위는 무엇인가요?"
+    },
+    {
+      "id": "results",
+      "label": "안건·논의 결과·결정 사항",
+      "kind": "text",
+      "required": true,
+      "max": 1800,
+      "question": "어떤 안건을 논의했고 무엇을 결정했나요?"
+    },
+    {
+      "id": "next",
+      "label": "추진 방향·향후 계획",
+      "kind": "text",
+      "required": false,
+      "max": 700,
+      "question": "후속 조치와 일정이 정해졌나요?"
+    },
+    {
+      "id": "style",
+      "label": "결과서 형식",
+      "kind": "line",
+      "required": false,
+      "max": 100,
+      "question": "결과서 구성을 확인해 주세요."
+    },
+    {
+      "id": "intro",
+      "label": "보고 목적·요약",
+      "kind": "line",
+      "required": false,
+      "max": 180,
+      "question": "보고 목적 또는 결과 요약을 한 문장으로 적어 주세요."
+    },
+    {
+      "id": "subtitle",
+      "label": "부제",
+      "kind": "line",
+      "required": false,
+      "max": 100,
+      "question": "제목 위에 넣을 부제가 있나요?"
+    },
+    {
+      "id": "dept",
+      "label": "기안 부서",
+      "kind": "line",
+      "required": false,
+      "max": 100,
+      "question": "어느 부서에서 작성하나요?"
+    },
+    {
+      "id": "approval",
+      "label": "결재선 (직위만)",
+      "kind": "line",
+      "required": false,
+      "max": 150,
+      "question": "결재 순서대로 직위를 알려 주시겠어요?"
+    },
+    {
+      "id": "cooperation",
+      "label": "협조 직위",
+      "kind": "line",
+      "required": false,
+      "max": 120,
+      "question": "협조를 받을 직위가 있나요?"
+    },
+    {
+      "id": "disclosure",
+      "label": "공개 구분",
+      "kind": "line",
+      "required": false,
+      "max": 30,
+      "question": "어떤 공개 구분을 표시할까요?"
+    },
+    {
+      "id": "table",
+      "label": "표에 넣을 자료",
+      "kind": "text",
+      "required": false,
+      "max": 350,
+      "question": "표로 정리할 자료가 있나요?"
+    },
+    {
+      "id": "focus",
+      "label": "강조할 문구",
+      "kind": "line",
+      "required": false,
+      "max": 100,
+      "question": "무엇을 가장 강조할까요?"
+    },
+    {
+      "id": "photo",
+      "label": "사진 칸",
+      "kind": "line",
+      "required": false,
+      "max": 120,
+      "question": "사진을 붙일 빈칸이 필요하면 설명을 적어 주세요."
+    }
   ],
-  "prompt": "다음 내용으로 공공기관 '결과보고' 보고서 초안을 작성하세요.\n\n사업명: {{subject}}\n추진 개요: {{overview}}\n추진 결과: {{results}}\n문제점 및 개선 사항: {{issues|없음}}\n향후 계획: {{next|없음}}\n\n목차: 추진 개요, 추진 결과, 성과 및 문제점, 향후 계획\n\n{{>format}}",
-  "sections": ["추진 개요", "추진 결과", "성과 및 문제점", "향후 계획"]
+  "prompt": "안양도시공사 결과보고서입니다. 제목 다음에 ## 회의 개요, ## 주요 논의 결과, ## 추진 방향, ## 향후 계획 순으로 자료에 있는 항목만 작성하세요. B형은 안건별로 ### [안건명]을 넣으세요. 표지·부제·목적·요약 상자·결재선은 앱에서 넣으므로 생략하세요.\n기호와 항목 번호는 앱에서 붙입니다. 강조는 **문구**로 표시하세요.\n\n제목: {{subject|○○}}\n개요 (목적·일시·장소·참석 직위): {{overview|○○}}\n안건·논의 결과·결정 사항: {{results|○○}}\n추진 방향·향후 계획: {{next|○○}}\n결과서 형식: {{style|○○}}\n보고 목적·요약: {{intro|○○}}\n기안 부서: {{dept|○○}}\n표에 넣을 자료: {{table|○○}}\n강조할 문구: {{focus|○○}}\n\n{{>format}}"
 }

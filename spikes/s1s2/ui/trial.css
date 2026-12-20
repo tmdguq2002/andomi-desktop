@@ -49,17 +49,15 @@ footer { padding:10px 20px 13px; justify-content:space-between; color:#64657c; f
 .compact #content { padding:3px 6px }
 .compact footer { padding:6px 15px 10px }
 .compact #heading { font-size:19px }
-#home { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-rows:1fr 1fr auto; gap:6px; flex:1 0 auto; min-height:150px }
+#home { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-rows:1fr 1fr; gap:6px; flex:1 0 auto; min-height:150px }
 #home button { border:1px solid transparent; border-radius:17px; background:var(--tint); color:var(--tone); padding:7px; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:3px; position:relative; font-size:14px; letter-spacing:-.4px }
 #home img { width:44px; height:38px; object-fit:contain; pointer-events:none }
-#home button[aria-controls] { flex-direction:row; justify-content:flex-start; padding:4px 5px; font-size:13px }
-#home #docs { grid-column:1/-1; flex-direction:row; gap:6px; --tint:#f5eafd; --tone:#654088 }
-#home #docs::after { top:calc(50% - 4px) }
+#home button[aria-controls], #home #docs { flex-direction:row; justify-content:flex-start; padding:4px 5px; font-size:13px }
 .compact #feedback { margin-bottom:5px }
 .compact #feedback:not(:empty)+#home button { padding-block:4px }
 .compact #feedback:not(:empty)+#home img { height:35px }
 #home button::after { content:""; position:absolute; top:13px; right:14px; width:6px; height:6px; border:solid currentColor; border-width:1.5px 1.5px 0 0; transform:rotate(45deg); opacity:.55 }
-#home [aria-controls=chat] { --tint:#ede8ff; --tone:#443399 }
+#home #docs { --tint:#ede8ff; --tone:#443399 }
 #home [aria-controls=agenda] { --tint:#daf4e9; --tone:#145d50 }
 #home [aria-controls=transfer] { --tint:#e4efff; --tone:#264d88 }
 #home [aria-controls=ai] { --tint:#ffeed8; --tone:#874216 }
@@ -106,17 +104,7 @@ ol { padding-left:20px; margin:6px 0 10px; line-height:1.8 }
 #guide:active:enabled { transform:none }
 #guide-help { margin-top:2px; font-size:12px }
 #address { user-select:text; overflow-wrap:anywhere; color:#453a9e }
-#content>#chat:not([hidden]) { flex:1 1 auto; min-height:0; display:flex; flex-direction:column }
-#chat.drafting>p { display:none }
-#messages { margin-top:10px; background:#f1eff8; border-radius:15px; padding:10px; flex:1 1 0; min-height:64px; overflow:auto }
-#messages:empty::before { content:"무엇이 궁금하세요?"; display:grid; place-items:center; height:100%; color:#626985 }
-#messages>div,blockquote { padding:9px 12px; border-radius:13px; background:#fff; white-space:pre-wrap; margin:0 }
-#messages>div { max-width:93%; width:fit-content; border-bottom-left-radius:3px }
-#messages strong { display:block; color:var(--purple); font-size:12px; margin-bottom:4px }
-#messages .mine { background:#e1dbff; margin-left:auto; border-radius:13px 13px 3px 13px }
-#messages>div+div { margin-top:10px }
-textarea { width:100%; resize:none; display:block }
-.chat-buttons { justify-content:space-between; margin-top:9px }
+blockquote { padding:9px 12px; border-radius:13px; background:#fff; white-space:pre-wrap; margin:0 }
 blockquote { background:#f1eff8; margin-top:14px; max-height:30vh; overflow:auto }
 #safe { min-height:unset; width:auto; accent-color:var(--purple) }
 #consent { cursor:pointer }

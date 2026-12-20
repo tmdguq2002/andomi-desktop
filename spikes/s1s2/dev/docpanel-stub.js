@@ -36,18 +36,7 @@
     for (const k of required) if (!(k in (args || {}))) throw "stub_contract_missing:" + k;
   };
   const templates = [
-    {id: "plan", title: "추진계획", fields: [
-      {id: "subject", label: "사업명", kind: "line", required: true, max: 100},
-      {id: "background", label: "추진 배경", kind: "text", required: true, max: 1000},
-      {id: "content", label: "주요 내용", kind: "text", required: true, max: 2000},
-      {id: "schedule", label: "추진 일정", kind: "text", required: false, max: 500},
-      {id: "budget", label: "소요 예산", kind: "line", required: false, max: 200}]},
-    {id: "result", title: "결과보고", fields: [
-      {id: "subject", label: "사업명", kind: "line", required: true, max: 100},
-      {id: "overview", label: "추진 개요", kind: "text", required: true, max: 1000},
-      {id: "results", label: "추진 결과", kind: "text", required: true, max: 2000},
-      {id: "issues", label: "문제점·개선", kind: "text", required: false, max: 1000},
-      {id: "next", label: "향후 계획", kind: "text", required: false, max: 500}]},
+    ...window.__docTemplates,
     {id:"polish",title:"문단",fields:[]},
     {id: "cover-title", title: "표지 제목 다듬기", fields: [{id: "title", label: "제목", kind: "line", required: true, max: 100}]}
   ];
@@ -86,7 +75,7 @@
       levels: [["l1", "□", "휴먼명조", 15], ["l2", "○", "휴먼명조", 15], ["l3", "−", "휴먼명조", 15], ["l4", "·", "휴먼명조", 15], ["note", "*", "중고딕", 13], ["ref", "※", "중고딕", 13]]
         .map(([id, symbol, font, size]) => ({id, symbol, font, size})), ...(stub.rulesWarning ? {warning: stub.rulesWarning} : {})}),
     docs_md_check: a => (keys(a, ["markdown"]), check(a.markdown)),
-    docs_create: a => (keys(a,["markdown"]),a.markdown ? stub.sample : stub.blank),
+    docs_create: a => (keys(a,["markdown","form"]),a.form ? stub.auc[a.form.kind] : a.markdown ? stub.sample : stub.blank),
     docs_transform: a => (keys(a,["data","cover"]),coverGate(a.cover),{data:a.data,formatted:1,logo:logoOf(a.cover)}),
     docs_paragraph: a => (keys(a,["data","section","paragraph"]),stub.facts),
     docs_file_open: a => {
