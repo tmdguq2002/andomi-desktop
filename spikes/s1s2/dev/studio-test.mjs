@@ -139,9 +139,18 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), true);
     await shot("r7home");
     await click("#home [data-action=open]");
-    await visible(".surface:not(.staging) iframe");
-    await page.mouse.click(360, 356);
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    // The first paragraph contains section controls. Send navigation to Studio's
+    // real input, independent of page layout, DPI and the host's menu focus.
+    const focusDocument = async () => {
+      const iframe = await visible(".surface:not(.staging) iframe");
+      const child = await iframe.contentFrame();
+      const input = '[aria-label="문서 편집 입력"]';
+      await child.waitForSelector(".document-page-canvas", { visible: true });
+      await child.focus(input);
+      await child.waitForFunction(selector =>
+        document.hasFocus() && document.activeElement.matches(selector), {}, input);
+    };
+    await focusDocument();
     await page.keyboard.down("Control");
     await page.keyboard.press("End");
     await page.keyboard.up("Control");
@@ -150,7 +159,15 @@ try {
     console.log(heap);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, heap + "\n");
     await menu("polish");
+    await page.waitForSelector("#confirm[open], #feedback.error", { visible: true });
+    assert.equal(await page.$eval("#confirm", el => el.open), true,
+      await page.$eval("#feedback", el => el.textContent));
     await visible("#confirm[open]");
+    assert.deepEqual(await page.evaluate(() => {
+      const { section, paragraph } = __docStub.calls.find(c => c.cmd === "docs_paragraph").args;
+      return [section, paragraph];
+    }), [0, 1]);
+    assert.match(await page.$eval("#confirm-message", el => el.textContent), /시설 점검을 실시합니다\./);
     assert.equal(await page.evaluate(() => __docStub.sent || 0), 0);
     assert.equal(await page.evaluate(() => document.activeElement.id), "confirm-cancel");
     await page.keyboard.press("Escape");
@@ -180,9 +197,8 @@ try {
     await menu("new");
     await page.waitForFunction(() => document.querySelector("#filename").textContent === "새 문서.hwpx");
 
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await focusDocument();
     await shot("r7blank");
-    await page.mouse.click(360, 356);
     await page.keyboard.type("draft");
     await menu("open");
     await click("#ask-no");
