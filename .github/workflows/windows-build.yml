@@ -76,11 +76,40 @@ jobs:
           @{ version = $short } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM build/version.conf.json
           Write-Host "version $short (msix $short.0)"
 
+      - name: Checkout locked rhwp Studio
+        if: matrix.app == 'spike-s1s2'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: edwardkim/rhwp
+          ref: c5208776a4d6c53eb228ad240a5253f79934eb19
+          path: build/rhwp
+          persist-credentials: false
+
+      - name: Build offline Studio and verify WASM
+        if: matrix.app == 'spike-s1s2'
+        run: |
+          node --version
+          node spikes/s1s2/studio/build.mjs build/rhwp
+          if ($LASTEXITCODE) { throw "Studio build failed" }
+          $bytes = (Get-ChildItem spikes/s1s2/ui/studio -Recurse -File | Measure-Object Length -Sum).Sum
+          "Studio bytes $bytes" >> $env:GITHUB_STEP_SUMMARY
+
       - name: Integrated trial unit tests (offline fixtures, no API key)
         if: matrix.app == 'spike-s1s2'
         env:
           ANDOMI_HWPDOC_SAMPLES: ${{ github.workspace }}/build/rhwp-samples
         run: cargo test -p andomi-spike-s1s2 -p andomi-hwpdoc --release --locked
+
+      - name: Studio Chromium isolation and offline editor smoke
+        if: matrix.app == 'spike-s1s2'
+        timeout-minutes: 2
+        env:
+          ANDOMI_HWPDOC_SAMPLES: ${{ github.workspace }}/build/rhwp-samples
+          PUPPETEER: ${{ github.workspace }}/build/rhwp/rhwp-studio/node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js
+        run: |
+          $env:CHROME = "$env:ProgramFiles/Google/Chrome/Application/chrome.exe"
+          node spikes/s1s2/dev/studio-test.mjs
+          if ($LASTEXITCODE) { throw "Studio smoke failed" }
 
       - name: tauri build (exe + NSIS dev installer)
         working-directory: ${{ matrix.dir }}
@@ -174,6 +203,9 @@ jobs:
           Set-Content -Encoding utf8BOM -Path "$a/README.txt" -Value $readme
           $nsis = Get-ChildItem target/release/bundle/nsis -Filter *-setup.exe | Select-Object -First 1
           if (-not $nsis) { throw "NSIS installer not found" }
+          if ("${{ matrix.app }}" -eq "spike-s1s2") {
+            "NSIS bytes $($nsis.Length), MSIX bytes $((Get-Item $env:MSIX_PATH).Length)" >> $env:GITHUB_STEP_SUMMARY
+          }
           New-Item -ItemType Directory -Force build/setup | Out-Null
           Copy-Item $nsis.FullName "build/setup/${{ matrix.setup }}.exe"
           Get-ChildItem $a, build/setup | Format-Table Name, Length

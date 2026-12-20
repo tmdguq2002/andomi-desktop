@@ -448,13 +448,15 @@ fn main() {
         .manage(trial::Trial::default())
         .manage(trial_ai::AiState::default())
         .on_window_event(trial::cleanup)
-        .invoke_handler(tauri::generate_handler![
+        .register_uri_scheme_protocol("studio", docs_helper::studio::serve)
+        .invoke_handler(docs_helper::studio::guard(tauri::generate_handler![
             docs_helper::docs_show,
             docs_helper::docs_status,
-            docs_helper::docs_drag,
+            docs_helper::docs_transform,
+            docs_helper::docs_paragraph,
             docs_helper::docs_rules,
             docs_helper::docs_md_check,
-            docs_helper::docs_md_save,
+            docs_helper::docs_create,
             docs_helper::docs_file_open,
             docs_helper::docs_file_save,
             docs_helper::docs_file_close,
@@ -490,7 +492,7 @@ fn main() {
             trial_ai::exaone_schedule,
             spike_begin_move,
             trial_show
-        ])
+        ]))
         .setup(move |app| {
             let handle = app.handle().clone();
             let log_dir = handle

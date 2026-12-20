@@ -171,14 +171,13 @@ pub fn calendar(screen: &Screen) -> Rect {
     Rect::new(work.right() - margin - w, work.y + margin, w, h)
 }
 
-/// 공문서 도우미: 400×660 logical px centred in the work area, shrunk to
-/// keep a margin on small screens (the panel content then scrolls).
+/// 공문서 도우미: editor centred in the work area.
 pub fn docpanel(screen: &Screen) -> Rect {
     let s = screen.scale;
     let work = screen.work;
     let margin = px(16.0, s).min(work.w / 8).min(work.h / 8).max(0);
-    let w = px(400.0, s).min(work.w - 2 * margin).max(1);
-    let h = px(660.0, s).min(work.h - 2 * margin).max(1);
+    let w = px(1100.0, s).min(work.w - 2 * margin).max(1);
+    let h = px(760.0, s).min(work.h - 2 * margin).max(1);
     Rect::new(work.x + (work.w - w) / 2, work.y + (work.h - h) / 2, w, h)
 }
 
@@ -357,7 +356,7 @@ mod tests {
                 assert!(inside(m.work, docpanel(&m)), "{scale}");
             }
         }
-        // 1366×768 at 125 %: 660 logical (825 px) is taller than the work area.
+        // 1366×768 at 125 %: 760 logical (950 px) is taller than the work area.
         let small = Screen {
             bounds: Rect::new(0, 0, 1366, 768),
             work: Rect::new(0, 0, 1366, 728),
@@ -365,7 +364,10 @@ mod tests {
         };
         let r = docpanel(&small);
         assert!(inside(small.work, r));
-        assert_eq!((r.w, r.h), (px(400.0, 1.25), 728 - 2 * px(16.0, 1.25)));
+        assert_eq!(
+            (r.w, r.h),
+            (1366 - 2 * px(16.0, 1.25), 728 - 2 * px(16.0, 1.25))
+        );
     }
 
     #[test]

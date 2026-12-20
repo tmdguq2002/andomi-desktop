@@ -1,0 +1,1 @@
+default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; img-src 'self' data: blob:; font-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'none'; frame-ancestors http://tauri.localhost; form-action 'none'; object-src 'none'; base-uri 'none'

@@ -52,3 +52,7 @@ Thumbs.db
 
 # Tauri-generated capability schemas
 **/src-tauri/gen/
+
+# rhwp-studio offline bundle: built by spikes/s1s2/studio/build.mjs (CI), never committed
+spikes/s1s2/ui/studio/
+spikes/s1s2/ui/editor/

@@ -112,8 +112,8 @@ pub enum Extracted {
     Unclear,
 }
 
-/// A reply that starts with `{` (optionally in a code fence) is the JSON
-/// answer; anything else is the model's plain answer.
+/// Some models preface a schedule object with prose. Keep malformed intent
+/// objects out of chat and validate the entire object before showing a card.
 pub fn read_extraction(reply: &str, today: Date) -> Extracted {
     let text = reply.trim();
     let json = text
@@ -121,7 +121,7 @@ pub fn read_extraction(reply: &str, today: Date) -> Extracted {
         .or_else(|| text.strip_prefix("```"))
         .unwrap_or(text)
         .trim_start();
-    if json.starts_with('{') {
+    if json.starts_with('{') || (json.contains('{') && json.contains(r#""intent""#)) {
         return parse_draft(text, today).map_or(Extracted::Unclear, Extracted::Schedule);
     }
     if text.is_empty() {
@@ -353,6 +353,14 @@ mod tests {
         let today = date(2026, 12, 19);
         let ok = r#"{"intent":"schedule","title":"회의","date":"2026-12-22","start":"13:00"}"#;
         assert!(matches!(read_extraction(ok, today), Extracted::Schedule(_)));
+        assert!(matches!(
+            read_extraction(&format!("일정을 정리했어요.\n```json\n{ok}\n```"), today),
+            Extracted::Schedule(_)
+        ));
+        assert_eq!(
+            read_extraction(r#"확인하세요. {"intent":"schedule"}"#, today),
+            Extracted::Unclear
+        );
         assert!(matches!(
             read_extraction(&format!("```json\n{ok}\n```"), today),
             Extracted::Schedule(_)

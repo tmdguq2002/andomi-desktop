@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "docpanel",
-  "description": "Document helper panel with local status, layout and session events only.",
+  "description": "Document editor with local status, close and session events only.",
   "windows": ["docpanel"],
   "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

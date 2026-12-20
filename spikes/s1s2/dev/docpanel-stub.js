@@ -4,7 +4,8 @@
 // test harness (Playwright add_init_script) before docpanel.js runs, and does
 // nothing when a real window.__TAURI__ exists. Control it via window.__docStub.
 (() => {
-  if (window.__TAURI__) return;
+  if (self !== top || window.__TAURI__) return;
+  window.__DOC_HOST__="test-host";
   const listeners = {};
   const calls = [];
   const failNext = {};          // cmd -> error code, consumed once
@@ -47,6 +48,7 @@
       {id: "results", label: "추진 결과", kind: "text", required: true, max: 2000},
       {id: "issues", label: "문제점·개선", kind: "text", required: false, max: 1000},
       {id: "next", label: "향후 계획", kind: "text", required: false, max: 500}]},
+    {id:"polish",title:"문단",fields:[]},
     {id: "cover-title", title: "표지 제목 다듬기", fields: [{id: "title", label: "제목", kind: "line", required: true, max: 100}]}
   ];
   // Tiny fake parser: enough to produce each issue type by line number.
@@ -79,41 +81,29 @@
   const logoOf = c => c && c.logo && stub.logoAvailable ? stub.logoResult : "skipped";
   const handlers = {
     docs_status: a => (keys(a, []), {...stub.status}),
-    docs_drag: a => (keys(a, []), "ok"),
+
     docs_rules: a => (keys(a, []), {name: "임시 기본값(공사 서식 확인 전)", source: "default", logoAvailable: stub.logoAvailable,
       levels: [["l1", "□", "휴먼명조", 15], ["l2", "○", "휴먼명조", 15], ["l3", "−", "휴먼명조", 15], ["l4", "·", "휴먼명조", 15], ["note", "*", "중고딕", 13], ["ref", "※", "중고딕", 13]]
         .map(([id, symbol, font, size]) => ({id, symbol, font, size})), ...(stub.rulesWarning ? {warning: stub.rulesWarning} : {})}),
     docs_md_check: a => (keys(a, ["markdown"]), check(a.markdown)),
-    docs_md_save: a => {
-      keys(a, ["markdown", "cover"]);
-      if (!check(a.markdown).ok) throw "invalid_markdown";
-      coverGate(a.cover);
-      const title = /^# (.+)$/m.exec(a.markdown);
-      const name = stub.pickSave === null ? (title ? title[1].trim() : "공문서") + ".hwpx" : stub.pickSave;
-      stub.saved = (stub.saved || 0) + 1;
-      return {name, paragraphs: 12, tables: 1, logo: logoOf(a.cover)};
-    },
+    docs_create: a => (keys(a,["markdown"]),a.markdown ? stub.sample : stub.blank),
+    docs_transform: a => (keys(a,["data","cover"]),coverGate(a.cover),{data:a.data,formatted:1,logo:logoOf(a.cover)}),
+    docs_paragraph: a => (keys(a,["data","section","paragraph"]),stub.facts),
     docs_file_open: a => {
-      keys(a, []);
-      if (stub.pickOpen === null) throw "cancelled";
-      const format = /\.hwp$/i.test(stub.pickOpen) ? "hwp" : "hwpx";
-      stub.status.file = {name: stub.pickOpen, format};
-      stub.emit("docs://status", {...stub.status});
-      return {name: stub.pickOpen, format, paragraphs: 48, targets: 17, tables: 2};
+      keys(a,[]);
+      if (!stub.pickOpen) throw "cancelled";
+      return {name:stub.pickOpen,format:"hwpx",data:stub.sample};
     },
     docs_file_save: a => {
-      keys(a, ["cover", "format"]);
-      if (!stub.status.file) throw "no_file";
-      if (!["hwpx", "hwp"].includes(a.format)) throw "invalid_input";
-      coverGate(a.cover);
-      const stem = stub.status.file.name.replace(/\.[^.]+$/, "");
-      stub.saved = (stub.saved || 0) + 1;
-      return {name: stub.pickSave === null ? stem + "_서식." + a.format : stub.pickSave, formatted: 17, logo: logoOf(a.cover)};
+      keys(a,["data","format","saveAs"]);
+      if (!a.data) throw "invalid_file";
+      stub.saved=(stub.saved||0)+1;
+      return {name:stub.pickSave||"문서."+a.format,format:a.format};
     },
-    docs_file_close: a => (keys(a, []), stub.status.file = null, "ok"),
+    docs_file_close: a => keys(a,["acceptOpen"]),
     docs_templates: a => (keys(a, []), JSON.parse(JSON.stringify(templates))),
     docs_ai_preview: a => {
-      keys(a, ["templateId", "fields"]);
+      keys(a, ["templateId", "fields","selection"],["templateId","fields"]);
       if (stub.status.ai !== "saved") throw "invalid_key";
       const t = templates.find(x => x.id === a.templateId);
       if (!t || typeof a.fields !== "object") throw "invalid_input";
@@ -121,10 +111,11 @@
       let message = t.id === "cover-title"
         ? "다음 보고서 제목을 공문서 표지 제목 3개와 부제 후보로 다듬어 주세요.\n\n제목: " + a.fields.title
         : "다음 내용으로 공공기관 '" + t.title + "' 보고서 초안을 작성하세요.\n\n" + t.fields.map(f => f.label + ": " + (a.fields[f.id] || "없음")).join("\n");
+      if (a.selection) message+=a.selection;
       if ([...message].length > 6000) throw "too_large";
       const previewId = "pv-" + Math.random().toString(16).slice(2);
       previews.set(previewId, {message, templateId: t.id, expiresAt: Date.now() + stub.expiresInSec * 1000});
-      return {previewId, message, chars: [...message].length, limit: 6000, destination: "api.exaone.ai · k-exaone (LG AI연구원)", includesSelection: false, expiresInSec: stub.expiresInSec};
+      return {previewId, message, chars: [...message].length, limit: 6000, destination: "api.exaone.ai · k-exaone (LG AI연구원)", includesSelection: !!a.selection, expiresInSec: stub.expiresInSec};
     },
     docs_ai_send: async a => {
       keys(a, ["previewId", "confirmed"]);
@@ -135,6 +126,7 @@
       stub.sent = (stub.sent || 0) + 1;
       stub.lastSent = p.message;
       await wait(sendDelay);
+      if (p.templateId==="polish") return {replacement:"시설을 점검합니다."};
       if (p.templateId === "cover-title") return {candidates: ["2027년 시설 안전점검 추진계획", {title: "2027년 공공시설 안전점검 계획", subtitle: "노후 시설 중심"}, "<b>굵은</b> 제목"]};
       return {markdown: stub.response, check: check(stub.response)};
     },
@@ -144,7 +136,8 @@
   window.__docStub = stub;
   window.__TAURI__ = {
     core: {
-      async invoke(cmd, args) {
+      async invoke(cmd, args, options) {
+        if(options?.headers?.["x-andomi-host"]!=="test-host") throw "locked";
         calls.push({cmd, args: args === undefined ? undefined : JSON.parse(JSON.stringify(args))});
         await wait(delay);
         if (failNext[cmd]) { const c = failNext[cmd]; delete failNext[cmd]; throw c; }

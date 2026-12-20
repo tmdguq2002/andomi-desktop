@@ -1,6 +1,4 @@
-//! File dialogs and path checks (docs/design/rhwp-migration.md §5). The
-//! original is read once and never written; results go through a temporary
-//! file in the target folder.
+//! Native dialogs, canonical path comparisons and atomic same-directory writes.
 use super::Result;
 use andomi_hwpdoc::{Format, MAX_BYTES};
 use std::{

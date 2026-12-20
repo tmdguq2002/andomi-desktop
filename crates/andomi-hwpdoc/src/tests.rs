@@ -438,3 +438,55 @@ fn four_hundred_blocks() {
     let built = create(&ops(&md, &r), &r, None).unwrap();
     assert!(built.paragraphs >= 400);
 }
+
+#[test]
+fn paragraph_evidence_for_plain_and_table_paragraphs() {
+    let r = rules();
+    let built = create(&ops(EXAMPLE, &r), &r, None).unwrap();
+    let core = reopen(&built.bytes);
+    let (s, p) = core.document().sections[0]
+        .paragraphs
+        .iter()
+        .position(|p| p.text.contains("점검 결과는"))
+        .map(|p| (0, p))
+        .unwrap();
+    let mixed = paragraph(&built.bytes, s, p);
+    // "**12월 말까지**" is bold: mixed character shapes are not a target.
+    assert_eq!(mixed, Err(Error::Unsupported));
+    let plain = (0..paras(&core).len())
+        .find(|&i| paras(&core)[i].text.contains("노후 시설"))
+        .unwrap();
+    let e = paragraph(&built.bytes, 0, plain).unwrap();
+    assert!(e.text.contains("노후 시설 증가"));
+    assert_eq!(e.length, e.text.chars().count());
+    assert_eq!(e.before_sha256, digest(e.text.as_bytes()));
+    assert_eq!(e.format_sha256.len(), 64);
+    let table = (0..paras(&core).len())
+        .find(|&i| !paras(&core)[i].controls.is_empty())
+        .unwrap();
+    assert_eq!(paragraph(&built.bytes, 0, table), Err(Error::Unsupported));
+    assert_eq!(paragraph(&built.bytes, 9, 0), Err(Error::InvalidFile));
+}
+
+#[test]
+fn studio_round_trip_fixtures() {
+    let r = rules();
+    let blank = create(&[], &r, None).unwrap();
+    assert_eq!(inspect(&blank.bytes, &r).unwrap().format, Format::Hwpx);
+    keep("blank.hwpx", &blank.bytes);
+    let sample = create(
+        &layout::plain("보고서\n시설 점검을 실시합니다.", &r),
+        &r,
+        None,
+    )
+    .unwrap();
+    keep("editor.hwpx", &sample.bytes);
+    let facts = paragraph(&sample.bytes, 0, 1).unwrap();
+    assert_eq!(facts.text, "시설 점검을 실시합니다.");
+    let evidence = serde_json::json!({"text":facts.text,"length":facts.length,"expectedBeforeSha256":facts.before_sha256,
+    "expectedFormatSha256":facts.format_sha256,"expectedAdjacentContextSha256":facts.adjacent_sha256});
+    keep("editor.json", evidence.to_string().as_bytes());
+    let covered = insert_cover(&plain_doc(&r), &r, &cover_ops(&r, false), None).unwrap();
+    assert_eq!(covered.formatted, 0);
+    assert_eq!(inspect(&covered.bytes, &r).unwrap().targets, 2);
+}

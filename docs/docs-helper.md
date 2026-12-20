@@ -1,12 +1,13 @@
-# OFC-00 · 공문서 도우미 설계 (1차 배포 범위)
+# 공문서 도우미 · R7 편집 창
 
-- 상태: 설계 v1 (2026-12-18). 구현 작업은 [tasks.md](tasks.md#공문서-도우미-1차)의 OFC-01~05와 OFC-QA다.
+현재 동작은 §3, §7, §8과 [Studio 격리 설계](design/rhwp-editor-options.md#9-r7-구현과-검증)를 따른다. 이전 한글 자동화와 팔레트 관련 내용은 설계 이력이다.
+
 - **엔진 교체(2026-12-19)**: 한글 COM 대신 [rhwp](https://github.com/edwardkim/rhwp) 0.9.2로 HWP/HWPX **파일**을 직접 만들고 고친다. 상세 명세는 [design/rhwp-migration.md](design/rhwp-migration.md)다. 이 문서의 §2(한글 자동화), §3.3(도킹), §5.3의 실행기·§5.4(되돌리기), §6의 `[표지 넣기]` 절차, §9.2(COM 시험)는 더 이상 쓰지 않는다. 파서(§5.1~5.2), 조판 모델, 서식 규칙(§4), AI 양식과 전송 확인(§7)은 그대로다. `hwp_com.rs`와 `docs_helper/tracking.rs`는 컴파일에서만 빠져 있고, Windows 실기 검증 뒤 지운다.
 - 대상: [통합 시험판](integration-trial.md)(`spikes/s1s2`)에 공문서 도우미 창을 하나 더 붙인다. 별도 창을 추가하는 방식은 [바탕화면 달력](calendar.md)과 같다.
 - 확정된 사용자 결정. 이 문서에서 다시 논의하지 않는다.
-  1. ~~지금 열려 있는 한글 문서를 한글 자동화(COM)로 고친다.~~ → 2026-12-19 결정으로 파일 기반이다. (a) 마크다운이나 AI 양식으로 새 HWPX를 만들고, (b) 기존 HWP/HWPX를 열어 서식을 적용한 뒤 **다른 이름으로** 저장한다. 원본은 덮어쓰지 않는다. 한글 설치 여부와 상관없이 동작한다.
+  1. 한글 설치 없이 rhwp로 HWP/HWPX를 편집한다. 저장은 현재 파일을 갱신하고 다른 이름으로 저장은 원본과 다른 경로를 요구한다.
   2. 문서 내용은 **보낼 때마다 확인 대화상자**에서 전송 내용을 보여 주고 직원이 명시적으로 승인한 경우에만 EXAONE에 보낸다. 조용히 보내는 경로는 없다.
-  3. 1차 범위는 팔레트, 글머리, 표지, 마크다운↔공문서(되돌리기 포함), AI 양식이다. 명패·참석명단, 차트, 안양시 지도, 공사 전용 서식 패키지는 2차로 미루고 확장 지점만 둔다.
+  3. 단일 편집 창에서 파일, 공문서, AI 메뉴를 제공한다.
 - 기존 문서와의 관계
   - [architecture.md](architecture.md) D6과 §8.3(한글 COM, 보안 모듈)은 그대로 따른다. 이 문서는 "파일 변환"이 아니라 "열린 문서 편집"에 맞게 구체화한다.
   - §10.4는 "내부 문서는 전송하지 않는다"고 적고 있다. 공문서 도우미의 AI 양식에 한해 사용자 결정 2가 이를 대신한다. 매번 확인을 받고 사용자가 고른 내용만 보낸다. architecture.md §10.4에 이 예외를 반영하는 작업은 Architect의 후속 정리로 남긴다(이번 작업에서는 해당 파일을 수정하지 않는다).
@@ -22,13 +23,14 @@
 flowchart LR
   subgraph Andomi[andomi-spike-s1s2 프로세스]
     TRIAL[trial 창<br/>말풍선 메뉴] -->|docs_show| CORE
-    DOCP[docpanel 창<br/>팔레트·작업 시트] -->|invoke docs_*| CORE[Rust 코어<br/>docs_helper.rs]
+    DOCP[docpanel 창<br/>안도미 메뉴] -->|invoke docs_*| CORE[Rust 코어<br/>docs_helper.rs]
+    DOCP <-->|MessageChannel| STUDIO[studio.localhost · rhwp WASM]
     CORE --> FMT[andomi-docfmt<br/>순수 Rust: 규칙·파서·조판·역변환·양식]
     CORE --> HWPDOC[andomi-hwpdoc<br/>rhwp: DocOp → HWPX/HWP 바이트]
     CORE --> FILE[docs_helper/file.rs<br/>열기·저장 대화상자, 원자적 쓰기]
     CORE --> AI[trial_ai.rs<br/>AiState·EXAONE 전송]
   end
-  FILE -- 원본은 읽기만 --> DISK[(사용자가 고른<br/>.hwp/.hwpx)]
+  FILE -- 열기와 저장 --> DISK[(사용자가 고른<br/>.hwp/.hwpx)]
   AI -- 확인 후 1회 --> EX[(api.exaone.ai)]
 ```
 
@@ -139,31 +141,26 @@ pub trait HwpDriver {
 - 기능 로직은 `DocOp` 계획(§5.3)을 만들고 실행기 하나가 계획을 드라이버 호출로 바꾼다. `MockHwp`는 메모리에 문서 모델(문단, 글자·문단 모양, 표)을 두고 같은 호출을 적용한다.
 - 표 셀 구조를 읽는 `read_range`의 COM 구현 방식(컨트롤 순회 대 `GetTextFile("HTML","saveblock")`)은 OFC-02에서 실기로 고른다. 승인 창이 뜨지 않는 쪽을 쓴다.
 
-## 3. 팔레트 창 `docpanel`
+## 3. 편집 창
 
-### 3.1 열기와 단일 인스턴스
+### 3.1 열기와 잠금
 
-- 진입점은 말풍선 메뉴의 **공문서 도우미** 항목이다(`trial` → `docs_show()`). 개인 키가 없으면 `invalid_key`로 거부하고 창을 열지 않는다.
-- 창 라벨은 `docpanel`, 로컬 페이지는 `/docpanel.html`이다. 이미 열려 있으면 새로 만들지 않고 앞으로 가져온다.
-- `trial::clear`(5분 무입력, 세션 접근 상실, 앱 종료)와 `lock_session`(잠금, 키 삭제)이 실행되면 docpanel의 **AI 미리보기, AI 응답, 마크다운 입력란, 열어 둔 파일 상태**를 지우고 진행 중인 요청을 세대 번호로 무효화한다. 저장 대화상자가 떠 있는 동안 잠기면 그 결과는 쓰지 않는다(`locked`). 키를 지우면 창을 닫는다.
+말풍선에서 공문서 도우미를 누르면 등록된 개인 키를 확인하고 편집 창 하나를 열거나 앞으로 가져온다. 기존 창 라벨 `docpanel`과 페이지 `/docpanel.html`은 유지한다. 잠금, 시간 초과, 키 삭제 시 전송 동의, 미리보기, 응답, 양식과 마크다운 입력을 지운다. 진행 중인 파일 대화상자의 결과와 늦은 AI 응답은 무효화한다. 이미 열어 둔 편집 문서와 저장 대상은 유지한다.
 
-### 3.2 모양과 크기
+### 3.2 화면과 메뉴
 
-- 400 × 660 고정, 한 화면이고 창 스크롤이 없다(문제 목록과 입력란, 전송 확인 본문만 안에서 스크롤). 팔레트(compact)와 도킹은 없다.
-- 위에서부터 헤더(끌기 영역 `docs_drag`, 닫기), 탭 `[새 문서] [파일 서식] [표지] [AI 양식]`, 알림줄 한 줄, 탭 내용이다.
-  - **새 문서**: 마크다운 입력란(260px), [검사], 검사 요약과 문제 목록, `표지 포함`, `[새 HWPX로 저장…]`(검사 오류가 있으면 비활성).
-  - **파일 서식**: `[파일 열기…]`, 파일 카드(이름, 형식, 문단, 서식 대상, 표 수), 저장 형식(HWPX 기본, HWP), `표지 포함`, `[서식 적용 후 다른 이름으로 저장…]`, `[파일 닫기]`.
-  - **표지**: 제목(+AI변환 후보), 부제, 날짜, 기관명, 로고. 넣는 버튼은 없고 위 두 탭의 `표지 포함`으로 맨 앞에 들어간다.
-  - **AI 양식**: 양식 선택과 입력, 전송 확인(§7.2). 응답은 새 문서 탭 입력란으로 들어간다.
-- 창 속성: 테두리 없음, 그림자 있음, 크기 조절 불가, 작업표시줄 숨김, 제목 "안도미 · 공문서 도우미".
+기본 1100×760, 최소 960×600으로 작업 표시줄을 피하고 작은 작업 영역에서는 최대화한다. 첫 화면과 메뉴줄은 고정하고 Studio 문서 영역에서 스크롤한다. 긴 원문과 응답은 각 입력란과 비교 영역 안에서 읽을 수 있다.
+
+- 첫 화면에서 새로 만들기, 불러오기, 마크다운으로 만들기, AI 양식으로 만들기를 고른다.
+- 파일 메뉴에서 새 문서, 불러오기, 저장, 다른 이름으로 저장, 닫기를 제공한다. 저장하지 않은 변경이 있으면 닫거나 문서를 교체하기 전에 묻는다.
+- 공문서 메뉴에서 규칙 서식 적용, 표지 넣기, 마크다운으로 새 문서를 고른다. 서식 적용과 표지 삽입은 되돌리기 기록이 사라진다는 확인을 받은 뒤 HWPX로 다시 연다. 표지 삽입은 본문 서식을 일괄 변경하지 않는다.
+- AI 메뉴에서 양식, 선택 문단 다듬기, 다듬기 되돌리기, 제목 후보를 고른다. 모든 전송에 §7.2를 적용한다.
 
 ### 3.3 저장 흐름
 
-- 대화상자는 Rust가 `rfd`로 docpanel에 모달로 띄운다(docpanel에 파일 권한을 주지 않는다). 취소하면 `cancelled`다.
-- 새 문서 기본 이름은 `{# 제목 또는 '공문서'}.hwpx`, 파일 서식 기본 이름은 원본 폴더의 `{원본 이름}_서식.{hwpx|hwp}`다. 파일 이름에 쓸 수 없는 글자는 `_`로 바꾸고 50자로 자른다.
-- 원본과 같은 경로(대소문자 차이, 아직 없는 경로 포함)면 `same_file`로 막는다. 같은 폴더의 임시 파일에 쓴 뒤 이름을 바꾼다. 원본은 열 때 한 번 읽기만 한다(50MB, `.hwp`/`.hwpx`만).
-- rhwp가 저장 형식에서 표현하지 못하는 요소를 보고하면 저장하지 않고 `content_loss`다.
-- 응답과 오류에 전체 경로를 넣지 않는다. 파일 이름만 돌려준다.
+파일 경로는 Rust에서만 관리한다. 화면에는 파일 이름, 형식과 Base64 문서 바이트만 전달한다. Rust는 `rfd`로 고른 HWP/HWPX 파일의 확장자, 크기(최대 50 MiB), 파일 종류와 실제 형식을 확인한다. 문서 교체는 새 iframe이 정상 로드된 뒤에만 확정한다. 저장할 때는 Studio가 내보낸 바이트를 다시 검사하고 같은 폴더의 임시 파일을 동기화한 뒤 교체한다. 저장 성공 후에만 Studio에 `notifySaved`를 보낸다.
+
+현재 파일이 외부에서 바뀌었거나 읽히지 않으면 `file_changed`를 반환한다. 다른 이름으로 저장할 때는 HWPX/HWP를 고르고 원본 경로와 같으면 `same_file`로 거부한다. 최초 저장은 파일 선택 대화상자를 거친다.
 
 ## 4. 공문서 서식 규칙 (설정 데이터)
 
@@ -313,7 +310,7 @@ enum DocOp {
 
 ### 7.1 양식 형식
 
-양식은 코어에 내장한다(`crates/andomi-docfmt/templates/*.json`, `include_str!`). UI가 프롬프트 본문을 바꿀 수 없다. 1차 양식은 `plan`(추진계획), `result`(결과보고), `cover-title`(표지 제목 다듬기, 표지 전용) 세 가지다.
+코어가 `crates/andomi-docfmt/templates/*.json`에서 추진계획, 결과보고, 표지 제목 후보, 문단 다듬기 양식을 내장한다. 사용자가 프롬프트 자체를 지정할 수 없다.
 
 ```json
 {
@@ -334,12 +331,12 @@ enum DocOp {
 
 - 치환 문법은 `{{필드}}`, `{{필드|빈값 대체}}`, `{{>format}}` 세 가지뿐이다. 조건문과 반복은 없다. `{{>format}}`은 공통 출력 지침으로 바뀐다. 공통 출력 지침은 §5.1 방언만 쓰고 머리말·맺음말 없이 마크다운만 답하며 개인정보를 지어내지 말라는 내용이고, 코어에 내장한다.
 - 필드 값은 앞뒤 공백을 지우고, 제어 문자(줄바꿈과 탭 제외)는 거부한다. `{{`·`}}` 문자열은 그대로 둔다(한 번만 치환하므로 다시 해석되지 않는다).
-- **선택 내용 포함**(체크박스, 기본 끔): 켜면 한글의 현재 블록 텍스트를 `read_range`로 읽어 "참고 자료:" 아래에 붙인다. 블록이 없으면 `no_selection`이다.
+- 문단 다듬기만 선택 내용을 받는다. 본문 한 문단에 커서를 두거나 문단 전체를 선택한다. 빈 문단, 혼합 서식, 컨트롤, 표 셀, 4,000자 초과 문단은 제외한다. 전송 전에 대상 문단 전체를 강조해서 보여 준다.
 - 2차 확장 지점: 같은 형식의 양식 묶음을 공사 서식 패키지로 추가한다(`templates/` 디렉터리 단위, 스키마 버전 유지). 명패·참석명단은 표 출력 양식으로 추가한다.
 
 ### 7.2 전송 확인 대화상자 계약
 
-1. UI가 `docs_ai_preview({templateId, fields, includeSelection})`를 호출한다. 코어는 양식을 렌더링하고, 선택 내용을 읽어 붙이고, 길이(최대 6,000자)를 검사한다. 그리고 **최종 메시지 문자열을 코어 메모리에 보관**한 뒤 `{previewId, message, chars, limit, destination, includesSelection, expiresInSec:120}`을 돌려준다. `previewId`는 무작위 UUID이며 한 번만 쓸 수 있다.
+1. UI가 `docs_ai_preview({templateId, fields, selection?})`를 호출한다. 코어는 양식을 렌더링하고, 문단 다듬기에만 선택 원문을 붙이고, 길이(최대 6,000자)를 검사한다. 그리고 **최종 메시지 문자열을 코어 메모리에 보관**한 뒤 `{previewId, message, chars, limit, destination, includesSelection, expiresInSec:120}`을 돌려준다. `previewId`는 무작위 UUID이며 한 번만 쓸 수 있다.
 2. UI는 모달 대화상자에 다음을 보여 준다.
    - 제목 "EXAONE에 보낼 내용 확인"
    - 받는 곳 `api.exaone.ai · k-exaone (LG AI연구원)`
@@ -349,7 +346,7 @@ enum DocOp {
    - [취소](기본 포커스, Esc)와 [보내기]
 3. [보내기]를 누르면 `docs_ai_send({previewId, confirmed:true})`를 호출한다. 코어는 보관해 둔 문자열만 보낸다. UI가 보낸 내용으로 메시지를 바꿀 수 없다. 미리보기 이후 한글 선택이나 입력이 바뀌어도 미리보기 그대로 보낸다. 바꾸려면 다시 미리 본다. 만료, 재사용, 알 수 없는 ID는 `preview_expired`다. `confirmed`가 `true`가 아니면 `cancelled`다.
 4. 취소하거나 창을 닫으면 `docs_ai_cancel()`이 미리보기를 버린다. 전송 중 취소는 세대 번호로 응답을 버린다(이미 나간 요청을 되돌릴 수는 없다).
-5. 응답은 `{markdown, check}`이다. 바로 문서에 넣지 않고 작업 시트의 마크다운 입력란에 채운다. 직원이 검토하고 고친 뒤 [적용]을 누르면 §5 경로로 들어간다. 응답 앞뒤의 코드 펜스(```` ```markdown ````)는 벗긴다.
+5. 양식 결과는 마크다운 검사 화면에 표시하고 [새 문서로 열기]를 기다린다. 제목 후보는 하나를 고르면 표지 입력란에 채운다. 문단 다듬기는 전후 비교에서 [바꾸기]를 누를 때만 `applyTextCommand`를 호출한다. 문서 버전, 본문, 서식, 인접 문단 증거값이 달라지면 거부한다. 직전 성공 결과의 영수증으로 `revertTextCommand`를 실행한다.
 
 ### 7.3 기존 EXAONE 경로 재사용
 
@@ -360,22 +357,23 @@ enum DocOp {
 
 ## 8. IPC
 
-모든 명령은 호출 창의 **라벨과 로컬 페이지 경로**를 함께 검사한다(달력과 같은 `page()` 검사). `docpanel`은 `/docpanel.html`이다. 실패하면 `locked`다. docpanel에는 파일 선택, 범용 파일 접근, 키 관리, 셸 권한을 주지 않는다. capability는 `capabilities/docpanel.json`에 이벤트 구독(`core:event:allow-listen/unlisten`)만 둔다.
+편집 창에서 호출하는 앱 명령은 창마다 새로 발급한 `x-andomi-host`도 확인한다. 모든 명령은 호출 창의 **라벨과 로컬 페이지 경로**를 함께 검사한다(달력과 같은 `page()` 검사). `docpanel`은 `/docpanel.html`이다. 실패하면 `locked`다. docpanel에는 파일 선택, 범용 파일 접근, 키 관리, 셸 권한을 주지 않는다. capability는 `capabilities/docpanel.json`에 이벤트 구독(`core:event:allow-listen/unlisten`)만 둔다.
 
 | 호출 창 | 명령 | 인자 | 결과 | 주요 오류 |
 |---|---|---|---|---|
 | trial | `docs_show()` | - | 단일 docpanel 창을 열거나 앞으로 가져온 뒤 `ok` | `invalid_key`, `locked` |
 | docpanel | `docs_status()` | - | `Status`(아래) | - |
-| docpanel | `docs_drag()` | - | 헤더를 끌면 창 이동, `ok` | `locked` |
 | docpanel | `docs_rules()` | - | `{name, levels:[{id,symbol,font,size}], source:'default'\|'user', logoAvailable, warning?}` | - |
 | docpanel | `docs_md_check({markdown})` | 문자열 | `{ok, issues, stats}` | `too_large` |
-| docpanel | `docs_md_save({markdown, cover})` | `cover: Cover \| null` | 저장 대화상자 → 새 HWPX → `{name, paragraphs, tables, logo}` | `invalid_markdown`, `too_large`, `invalid_input`, `cancelled`, `same_file`(열어 둔 원본), `content_loss`, `save_failed` |
-| docpanel | `docs_file_open()` | - | 열기 대화상자 → `{name, format:'hwp'\|'hwpx', paragraphs, targets, tables}` | `cancelled`, `invalid_file`, `too_large` |
-| docpanel | `docs_file_save({cover, format})` | `format: 'hwpx'\|'hwp'` | 저장 대화상자 → 서식 적용본 → `{name, formatted, logo}` | `no_file`, `cancelled`, `same_file`, `invalid_input`, `content_loss`, `save_failed` |
-| docpanel | `docs_file_close()` | - | 열어 둔 파일 상태를 비우고 `ok` | - |
+| docpanel | `docs_create` | markdown 또는 null | 새 HWPX Base64 | invalid_markdown, too_large |
+| docpanel | `docs_transform` | data, cover 또는 null | {data, formatted, logo} | invalid_file, content_loss |
+| docpanel | `docs_paragraph` | data, section, paragraph | 본문과 길이, 본문·서식·인접 문단 SHA-256 | target_unsupported |
+| docpanel | `docs_file_open` | 없음 | {name, format, data}와 임시 저장 대상 | cancelled, invalid_file, too_large |
+| docpanel | `docs_file_close` | acceptOpen | true면 열기 확정, false면 새 문서로 전환 | no_file |
+| docpanel | `docs_file_save` | data, format, saveAs | {name, format} | cancelled, same_file, file_changed, save_failed |
 | docpanel | `docs_templates()` | - | `[{id, title, fields:[{id,label,kind,required,max}]}]` | - |
-| docpanel | `docs_ai_preview({templateId, fields})` | | `{previewId, message, chars, limit, destination, expiresInSec}` | `invalid_input`, `too_large`, `invalid_key` |
-| docpanel | `docs_ai_send({previewId, confirmed})` | | `{markdown, check}`(`cover-title`이면 `{candidates:[...]}`) | `cancelled`, `preview_expired`, `busy`, `invalid_key`, `authentication`, `rate_limit`, `connection`, `invalid_response` |
+| docpanel | `docs_ai_preview({templateId, fields, selection?})` | | `{previewId, message, chars, limit, destination, includesSelection, expiresInSec}` | `invalid_input`, `too_large`, `invalid_key` |
+| docpanel | `docs_ai_send({previewId, confirmed})` | | `{markdown, check}`(`cover-title`이면 `{candidates:[...]}`, `polish`이면 `{replacement}`) | `cancelled`, `preview_expired`, `busy`, `invalid_key`, `authentication`, `rate_limit`, `connection`, `invalid_response` |
 | docpanel | `docs_ai_cancel()` | - | `ok` | - |
 | docpanel | `docs_close()` | - | docpanel을 닫고 열어 둔 파일 상태도 비운다 | - |
 
@@ -395,8 +393,9 @@ type Status = {
 
 | 이벤트 | 대상 | 본문 |
 |---|---|---|
-| `docs://status` | docpanel | `Status`. 파일 열기·닫기, 키 상태가 바뀔 때 |
-| `docs://cleared` | docpanel | 없음. §3.1의 지우기가 일어났을 때 입력란·미리보기·응답·열어 둔 파일을 비운다 |
+| `docs://status` | docpanel | `Status`. 창 재활성화와 키 상태 변경 시 |
+| `docs://cleared` | docpanel | 없음. §3.1의 지우기가 일어났을 때 입력란·미리보기·응답을 비운다 |
+| `docs://close` | docpanel | 창 닫기 요청. 저장하지 않은 변경을 확인한다 |
 
 오류 코드(문자열). UI는 모르는 코드를 일반 안내로 처리한다. 오류에 문서 내용과 경로를 넣지 않는다.
 

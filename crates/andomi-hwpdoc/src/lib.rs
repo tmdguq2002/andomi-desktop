@@ -6,8 +6,11 @@ use andomi_docfmt::{restyle::classify, DocOp, Rules};
 use rhwp::model::control::Control;
 use rhwp::DocumentCore;
 
+mod evidence;
 mod units;
 mod write;
+
+pub use evidence::{digest, paragraph, Paragraph, MAX_TARGET_CHARS};
 
 use units::{font_json, restyle_para_json};
 use write::{fail, Writer};
@@ -62,6 +65,8 @@ pub enum Error {
     TooLarge,
     /// Saving would drop this many reported elements; nothing is written.
     ContentLoss(usize),
+    /// The paragraph has controls, fields, mixed character shapes or is too long.
+    Unsupported,
     Failed,
 }
 
@@ -71,6 +76,7 @@ impl Error {
             Error::InvalidFile => "invalid_file",
             Error::TooLarge => "too_large",
             Error::ContentLoss(_) => "content_loss",
+            Error::Unsupported => "target_unsupported",
             Error::Failed => "save_failed",
         }
     }
@@ -181,9 +187,32 @@ pub fn restyle(
     logo: Option<&Logo>,
     format: Format,
 ) -> Result<Built, Error> {
+    transform(bytes, rules, cover, logo, format, true)
+}
+/// Insert a cover without changing the body formatting.
+pub fn insert_cover(
+    bytes: &[u8],
+    rules: &Rules,
+    cover: &[DocOp],
+    logo: Option<&Logo>,
+) -> Result<Built, Error> {
+    transform(bytes, rules, Some(cover), logo, Format::Hwpx, false)
+}
+fn transform(
+    bytes: &[u8],
+    rules: &Rules,
+    cover: Option<&[DocOp]>,
+    logo: Option<&Logo>,
+    format: Format,
+    style: bool,
+) -> Result<Built, Error> {
     let mut core = open(bytes)?;
     core.begin_batch_native().map_err(fail)?;
-    let found = targets(&core, rules);
+    let found = if style {
+        targets(&core, rules)
+    } else {
+        Vec::new()
+    };
     for &(s, i) in &found {
         let text = core.document().sections[s].paragraphs[i].text.clone();
         let (para, char) = classify(&text, rules).ok_or(Error::Failed)?;

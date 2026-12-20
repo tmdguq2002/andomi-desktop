@@ -115,6 +115,7 @@ dependencies = [
  "andomi-docfmt",
  "rhwp",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

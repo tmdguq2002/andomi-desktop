@@ -33,8 +33,16 @@
 | `reminder_get` | 없음 | 일정 알림 몇 분 전(`null`=알리지 않음, 0·5·10·15·30·60) |
 | `reminder_set` | minutes | 위 값만 허용해 설정 파일에 저장한 뒤 같은 값 |
 | `reminder_take` | 없음 | 아직 표시하지 않은 알림 `[{title,startAt,minutesLeft}]`을 꺼낸다 |
-| `docs_show` | 없음 | 키가 없으면 `invalid_key`로 거부하고 공문서 도우미 창(400×660)을 열지 않는다 |
-| `docs_*`(docpanel 창 전용) | - | 한글 COM 대신 rhwp로 파일을 다룬다. `docs_md_save`(마크다운 → 새 HWPX), `docs_file_open`·`docs_file_save`(기존 HWP/HWPX에 서식 적용 후 다른 이름으로 저장, 원본 덮어쓰기는 `same_file`), `docs_file_close`, `docs_drag`. 삭제: `docs_reconnect`·`docs_layout`·`docs_bullet`·`docs_cover`·`docs_md_import`·`docs_md_apply`·`docs_md_revert`. 전체 표는 [docs-helper.md §8](docs-helper.md#8-ipc) |
+| `docs_show` | 없음 | 키가 있으면 단일 편집 창을 열고 없으면 invalid_key |
+| `docs_status`, `docs_rules`, `docs_templates` | 없음 | 상태, 서식 규칙, AI 양식 |
+| `docs_create`, `docs_md_check` | markdown | 빈 문서 또는 마크다운으로 HWPX 생성, 마크다운 검사 |
+| `docs_file_open`, `docs_file_close` | 없음, acceptOpen | 파일 읽기, Studio 로드 후 저장 대상 전환 |
+| `docs_file_save` | data, format, saveAs | 현재 파일 또는 다른 이름으로 원자적 저장 |
+| `docs_transform`, `docs_paragraph` | data와 cover 또는 문단 위치 | 규칙 적용·표지 삽입 또는 문단 증거값 |
+| `docs_ai_preview`, `docs_ai_send`, `docs_ai_cancel` | 양식·필드·선택 원문, previewId·confirmed, 없음 | 매번 전송 미리보기, 확인 후 1회 전송, 취소 |
+| `docs_close` | 없음 | 변경 확인 후 창 종료 |
+
+편집 창의 앱 명령은 최상위 페이지에만 전달된 창별 인증값을 요구한다. [전체 IPC 표](docs-helper.md#8-ipc)를 참고한다.
 
 실패는 문자열 코드로 구분한다. 입력·암호·파일 관련 코드는 `invalid_input`, `invalid_envelope`, `locked`, `busy`, `already_exists`, `cancelled`, `storage_error`다. AI 연결에서는 `invalid_key`, `authentication`, `rate_limit`, `connection`, `invalid_response`, `unverified`(키 확인 불가), `consent_required`(AI 대화 동의 전)를 추가로 사용한다. 자격 증명 관리자 읽기·쓰기·삭제 실패는 `credential_error`다. 일정 저장소 오류 `storage_error`와 구분한다. UI는 예상하지 못한 오류도 일반 안내로 처리한다. 오류에 파일 경로, 인증 헤더, 키, 일정 내용, 외부 응답 원문을 넣지 않는다.
 

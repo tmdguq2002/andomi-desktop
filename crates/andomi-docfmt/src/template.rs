@@ -29,6 +29,7 @@ pub fn templates() -> Vec<Template> {
         include_str!("../templates/plan.json"),
         include_str!("../templates/result.json"),
         include_str!("../templates/cover-title.json"),
+        include_str!("../templates/polish.json"),
     ]
     .iter()
     .map(|s| serde_json::from_str(s).expect("embedded template"))
@@ -47,6 +48,9 @@ pub fn render(
         .into_iter()
         .find(|t| t.id == id)
         .ok_or(DocError::InvalidInput)?;
+    if id == "polish" && selection.is_none_or(|s| s.chars().count() > 4000) {
+        return Err(DocError::InvalidInput);
+    }
     if (id == "cover-title" && selection.is_some())
         || fields.keys().any(|k| !t.fields.iter().any(|f| &f.id == k))
     {
@@ -220,4 +224,18 @@ fn expiry() {
         store.take(&p.preview_id, true),
         Err(DocError::PreviewExpired)
     );
+}
+
+#[test]
+fn polish_requires_a_paragraph_and_explicit_consent() {
+    let mut store = PreviewStore::default();
+    let fields = HashMap::new();
+    assert!(store.preview("polish", &fields, None).is_err());
+    assert!(store
+        .preview("polish", &fields, Some(&"가".repeat(4001)))
+        .is_err());
+    let p = store.preview("polish", &fields, Some("점검 실시")).unwrap();
+    assert!(p.includes_selection && p.message.ends_with("점검 실시"));
+    assert!(store.take(&p.preview_id, false).is_err());
+    assert!(store.take(&p.preview_id, true).is_err());
 }
