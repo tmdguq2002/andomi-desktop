@@ -17,18 +17,18 @@ pub enum Provider {
     Openai,
     Gemini,
     Claude,
-    Codex,
+    Chatgpt,
     Google,
     ClaudeCode,
 }
 impl Provider {
     fn account(self) -> bool {
-        matches!(self, Self::Codex | Self::Google | Self::ClaudeCode)
+        matches!(self, Self::Chatgpt | Self::Google | Self::ClaudeCode)
     }
 
     pub fn destination(self) -> &'static str {
         match self {
-            Self::Codex => "OpenAI · Codex (ChatGPT 계정)",
+            Self::Chatgpt => "api.openai.com · ChatGPT 요금제",
             Self::Google => "Google · Gemini CLI (Google 계정)",
             Self::ClaudeCode => "Anthropic · Claude Code (Claude 계정)",
             Self::Exaone => "api.exaone.ai · k-exaone",
@@ -541,6 +541,9 @@ pub async fn exaone_key_delete(win: WebviewWindow, state: State<'_, AiState>) ->
 #[tauri::command]
 pub async fn exaone_open_guide(win: WebviewWindow) -> Reply {
     authorize(&win)?;
+    open_browser(GUIDE_URL)
+}
+pub(crate) fn open_browser(_destination: &str) -> Reply {
     #[cfg(windows)]
     {
         use std::ptr::null;
@@ -556,8 +559,8 @@ pub async fn exaone_open_guide(win: WebviewWindow) -> Reply {
             ) -> *mut std::ffi::c_void;
         }
         let open: Vec<u16> = "open\0".encode_utf16().collect();
-        let url: Vec<u16> = GUIDE_URL.encode_utf16().chain(Some(0)).collect();
-        // SAFETY: static HTTPS destination, valid NUL-terminated UTF-16 pointers,
+        let url: Vec<u16> = _destination.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: app-built HTTPS destination, valid NUL-terminated UTF-16 pointers,
         // no parameters, no user-supplied paths or shell command line.
         let rc = unsafe {
             ShellExecuteW(
@@ -1184,7 +1187,7 @@ mod tests {
 
     #[test]
     fn account_selection_survives_lock() {
-        for provider in [Provider::Codex, Provider::ClaudeCode, Provider::Google] {
+        for provider in [Provider::Chatgpt, Provider::ClaudeCode, Provider::Google] {
             let state = memory();
             state
                 .register(provider, ACCOUNT.into(), |_| Ok(()))

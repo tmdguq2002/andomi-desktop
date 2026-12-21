@@ -20,11 +20,6 @@ struct Package {
 
 fn package(p: Provider) -> Result<Package> {
     Ok(match p {
-        Provider::Codex => Package {
-            url: "https://registry.npmjs.org/@openai/codex/-/codex-0.179.0-win32-x64.tgz",
-            hash: "+5PWoSzczP4pq5IiBTSSyQme0kbpYBRYqKbpZ8lxkH3InEa93WlHhYEAJ/yWem1zE2/YboHeF4hgoSC8Aj+mdg==",
-            exe: "package/vendor/x86_64-pc-windows-msvc/bin/codex.exe",
-        },
         Provider::ClaudeCode => Package {
             url: "https://registry.npmjs.org/@anthropic-ai/claude-code-win32-x64/-/claude-code-win32-x64-2.1.353.tgz",
             hash: "vEibuwX/lH9VOGT/A4mOSTAlNSKeduY9o0vIQSnFCKbc38Gcrs6hbIuuUKfdAllH8Me6nfO2/s/+dxrBfCM8Sg==",

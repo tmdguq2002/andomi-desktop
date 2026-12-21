@@ -17,10 +17,15 @@ const errors = {
   already_exists: "기존 데이터를 덮어쓸 수 없습니다. 저장 위치와 저장소 상태를 확인하세요.",
   cancelled: "작업을 취소했습니다.",
   storage_error: "저장소나 파일에 접근할 수 없습니다. 위치와 권한을 확인하세요.",
+  gpt_login: "ChatGPT 인증을 확인할 수 없습니다. 같은 계정으로 다시 로그인하세요.",
+  gpt_plan: "이 계정이나 워크스페이스에서 ChatGPT 요금제를 사용할 수 없습니다. 요금제와 사용 권한을 확인하세요.",
+  gpt_limit: "ChatGPT 사용 한도에 도달했습니다. ChatGPT 설정에서 사용량과 앱별 한도를 확인하세요.",
   cli_missing: "로그인 도구를 실행할 수 없습니다. 서비스를 다시 선택해 설치 상태를 확인하세요.",
   install_failed: "설치에 실패했습니다. 인터넷 연결과 디스크 공간을 확인한 뒤 다시 시도하세요.",
   install_integrity: "공식 배포 파일의 해시가 일치하지 않아 설치를 중단했습니다.",
   install_platform: "자동 설치는 Windows x64에서 지원합니다.",
+  gpt_timeout: "로그인 대기 시간이 초과됐습니다. 브라우저 탭을 닫고 다시 시도하세요.",
+  gpt_revoke: "이 PC에서 토큰을 삭제했지만 서버 해제를 확인하지 못했습니다. ChatGPT 설정에서 안도미 권한을 해제하세요.",
   login_cancelled: "로그인을 취소했습니다. 브라우저 탭을 닫아 주세요.",
   cli_login: "계정을 확인하지 못했습니다. 로그인 버튼을 다시 눌러 주세요. API 키 로그인은 지원하지 않습니다.",
   cli_failed: "CLI 요청 실패 · 지원 버전, 계정 이용 한도와 네트워크를 확인하세요.",
@@ -46,7 +51,7 @@ const errors = {
 // Any failure of "키 삭제" may leave the key in Credential Manager.
 const deleteFailed = "연결 정보가 이 PC에 남아 있을 수 있어요. 다시 해제해 주세요.";
 const accounts = {
-  codex: ["ChatGPT", "Codex CLI 0.179.0 (Apache-2.0)"],
+  chatgpt: ["ChatGPT"],
   google: ["Google", "Gemini CLI Core 0.74.1 (Apache-2.0) 및 Node.js 22.23.5 (MIT 등)"],
   claudecode: ["Claude", "Claude Code 2.1.353 (Anthropic 이용약관 적용)"]
 };
@@ -58,11 +63,22 @@ let activeProvider = "exaone";
 const providerName = () => legacy[activeProvider] ? legacy[activeProvider] + " (기존 API 키)" :
   $("provider").querySelector('[value="' + activeProvider + '"]').textContent;
 let installed = true;
+let gptSaved = false;
 $("provider").onchange = async () => {
   $("key").value = "";
   const provider = $("provider").value;
   const api = provider === "exaone";
   for (const el of document.querySelectorAll('.guide, label[for="key"], #key')) el.hidden = !api;
+  if (provider === "chatgpt") {
+    installed = true;
+    checking = false;
+    $("connect-help").textContent = "기본 브라우저에서 안도미를 허용하세요. 요청 내용은 OpenAI로 전송되며 ChatGPT 요금제 사용량에 포함됩니다. 인증 정보는 이 PC에 암호화해 저장합니다.";
+    gptSaved = false;
+    render();
+    gptSaved = await invoke("chatgpt_connected").catch(() => false);
+    render();
+    return;
+  }
   installed = api;
   checking = !api;
   $("connect-help").textContent = api ? "API 키 확인 요청을 한 번 보내고 이 Windows 계정의 자격 증명 관리자에 저장합니다. 이용 요금이 발생할 수 있어요." : "기본 브라우저에서 로그인하세요. 이미 로그인한 계정은 그대로 연결될 수 있습니다.";
@@ -198,10 +214,12 @@ function render() {
     ? "새 연결은 기존 연결을 교체합니다. 연결을 해제하면 일정도 잠깁니다."
     : "AI를 연결하면 내 일정과 공문서 도우미를 사용할 수 있어요.";
   const account = accounts[$("provider").value];
-  $("save").textContent = account ? account[0] + "로 로그인" : "키 확인 및 저장";
+  const gpt = $("provider").value === "chatgpt";
+  $("save").textContent = gpt ? "ChatGPT로 계속" : account ? account[0] + "로 로그인" : "키 확인 및 저장";
   $("install").hidden = checking || installed;
   $("login-cancel").hidden = !loggingIn;
-  $("logout").hidden = !account || !installed || loggingIn;
+  $("logout").textContent = gpt ? "ChatGPT 연결 해제" : "로그아웃";
+  $("logout").hidden = (gpt && (!gptSaved || activeProvider === "chatgpt")) || !account || !installed || loggingIn;
   $("save").hidden = loggingIn || !installed;
   $("test").hidden = $("delete").hidden = !registered;
   for (const el of document.querySelectorAll("#menu, #lock, #content :is(button,input,textarea,select)")) el.disabled = busy;
@@ -467,6 +485,7 @@ $("login-cancel").onclick = () => invoke("account_cancel").catch(() => notice("�
 $("logout").onclick = () => {
   const provider = $("provider").value;
   const linked = keyStatus === "saved" && activeProvider === provider;
+  if (provider === "chatgpt") return disconnectGPT(false);
   ask(accounts[provider][0] + "에서 로그아웃할까요?", "이 PC의 같은 로그인 도구를 사용하는 다른 앱에도 영향을 줍니다." + (linked ? " 먼저 안도미 연결을 해제하고 일정을 잠급니다." : ""), "로그아웃", () => run(async () => {
     if (linked) {
       await keyRequest("delete");
@@ -510,7 +529,22 @@ $("save").onclick = () => run(async () => {
   page = "home";
   return "키를 확인하고 이 PC에 저장했어요 · 다음 실행부터 자동으로 불러옵니다.";
 }, "AI 연결을 확인하고 있어요…");
+function disconnectGPT(linked) {
+  ask("ChatGPT 연결을 해제할까요?", "이 PC의 안도미에서 ChatGPT 인증 정보를 삭제합니다." + (linked ? " 일정도 잠깁니다." : ""), "연결 해제", () => run(async () => {
+    if (linked) {
+      await keyRequest("delete");
+      forget();
+    }
+    try {
+      await invoke("account_action", {provider:"chatgpt", action:"logout"});
+    } finally {
+      await $("provider").onchange();
+    }
+    return "ChatGPT 연결을 해제했습니다.";
+  }, "ChatGPT 연결 해제 중…"));
+}
 $("delete").onclick = () => {
+  if (activeProvider === "chatgpt") return disconnectGPT(true);
   clearInputs();
   ask("AI 연결을 해제할까요?", "이 PC의 안도미 연결 정보를 삭제하고 일정을 잠급니다. 계정 로그아웃은 별도 버튼을 사용하세요.", "연결 해제", () => run(async () => {
     await keyRequest("delete");

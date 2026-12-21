@@ -137,6 +137,7 @@ dependencies = [
  "andomi-vault",
  "base64 0.22.1",
  "dom_query",
+ "form_urlencoded",
  "jiff",
  "png 0.18.1",
  "reqwest",

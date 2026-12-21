@@ -1,0 +1,553 @@
+//! Single local ChatGPT registration. Only fixed error codes cross IPC.
+use super::{Ordering, Result, CANCEL};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use reqwest::{
+    blocking::{Client, Response},
+    Url,
+};
+use ring::{
+    digest,
+    rand::{SecureRandom, SystemRandom},
+    signature,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs::{self, File},
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    path::PathBuf,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use zeroize::Zeroizing;
+
+const AUTH: &str = "https://auth.openai.com";
+const API: &str = "https://api.openai.com/v1";
+const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
+const LOGIN: &str = "gpt_login";
+const PLAN: &str = "gpt_plan";
+const NET: &str = "connection";
+const STORE: &str = "storage_error";
+const BAD: &str = "invalid_response";
+const CANCELLED: &str = "login_cancelled";
+
+#[derive(Serialize, Deserialize, Default)]
+struct Account {
+    host: String,
+    client: String,
+    subject: String,
+    tokens: Option<Tokens>,
+}
+#[derive(Serialize, Deserialize)]
+struct Tokens {
+    access_token: String,
+    #[serde(default)]
+    refresh_token: String,
+    #[serde(default)]
+    scope: String,
+    expires_in: u64,
+    #[serde(default)]
+    expires_at: u64,
+    #[serde(default)]
+    id_token: String,
+}
+
+#[cfg(windows)]
+fn protect(input: &mut [u8], encrypt: bool) -> Result<Zeroizing<Vec<u8>>> {
+    use std::ptr::null;
+    use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
+    let data = CRYPT_INTEGER_BLOB {
+        cbData: input.len().try_into().map_err(|_| STORE)?,
+        pbData: input.as_mut_ptr(),
+    };
+    let mut out = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    // SAFETY: input remains live throughout the synchronous DPAPI call. On success
+    // Windows owns the output allocation until we clear and release it with LocalFree.
+    unsafe {
+        let ok = if encrypt {
+            CryptProtectData(
+                &data,
+                null(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        } else {
+            CryptUnprotectData(
+                &data,
+                std::ptr::null_mut(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        };
+        if ok == 0 || out.pbData.is_null() {
+            return Err(STORE);
+        }
+        let bytes = std::slice::from_raw_parts_mut(out.pbData, out.cbData as usize);
+        let copy = Zeroizing::new(bytes.to_vec());
+        zeroize::Zeroize::zeroize(bytes);
+        LocalFree(out.pbData.cast());
+        Ok(copy)
+    }
+}
+#[cfg(not(windows))]
+fn protect(_: &mut [u8], _: bool) -> Result<Zeroizing<Vec<u8>>> {
+    Err(STORE)
+}
+
+struct Store {
+    path: PathBuf,
+    _lock: File,
+}
+impl Store {
+    fn open() -> Result<(Self, Account)> {
+        let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(STORE)?)
+            .join("kr.or.auc.andomi.spike-s1s2");
+        fs::create_dir_all(&dir).map_err(|_| STORE)?;
+        let lock = File::create(dir.join("chatgpt.lock")).map_err(|_| STORE)?;
+        lock.try_lock().map_err(|_| "busy")?;
+        let store = Self {
+            path: dir.join("chatgpt.dpapi"),
+            _lock: lock,
+        };
+        let account = match fs::read(&store.path) {
+            Ok(mut b) => serde_json::from_slice(&protect(&mut b, false)?).map_err(|_| STORE)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Account {
+                host: uuid::Uuid::new_v4().urn().to_string(),
+                ..Default::default()
+            },
+            Err(_) => return Err(STORE),
+        };
+        Ok((store, account))
+    }
+    fn save(&self, a: &Account) -> Result<()> {
+        let mut bytes = Zeroizing::new(serde_json::to_vec(a).map_err(|_| STORE)?);
+        let encrypted = protect(&mut bytes, true)?;
+        let mut f =
+            tempfile::NamedTempFile::new_in(self.path.parent().ok_or(STORE)?).map_err(|_| STORE)?;
+        f.write_all(&encrypted).map_err(|_| STORE)?;
+        f.persist(&self.path).map_err(|_| STORE)?;
+        Ok(())
+    }
+}
+fn client(seconds: u64) -> Result<Client> {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(seconds))
+        .build()
+        .map_err(|_| NET)
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn failure(code: &str, status: u16) -> &'static str {
+    match code {
+        "subscription_sharing_usage_limit_exceeded" => "gpt_limit",
+        "subscription_sharing_user_not_eligible" | "insufficient_scope" => PLAN,
+        "invalid_grant" | "invalid_client" => LOGIN,
+        _ => match status {
+            401 => LOGIN,
+            403 => PLAN,
+            429 => "gpt_limit",
+            _ => NET,
+        },
+    }
+}
+fn checked(r: reqwest::Result<Response>) -> Result<Response> {
+    let r = r.map_err(|_| NET)?;
+    let status = r.status().as_u16();
+    if status == 200 {
+        return Ok(r);
+    }
+    let v: Value = serde_json::from_reader(r.take(65536)).unwrap_or_default();
+    Err(failure(
+        v["error"]["code"]
+            .as_str()
+            .or(v["error"].as_str())
+            .unwrap_or_default(),
+        status,
+    ))
+}
+fn read_json<T: serde::de::DeserializeOwned>(r: reqwest::Result<Response>) -> Result<T> {
+    serde_json::from_reader(checked(r)?.take(1024 * 1024)).map_err(|_| BAD)
+}
+fn endpoint(http: &Client, key: &str) -> Result<Url> {
+    let config: Value = read_json(
+        http.get(format!("{AUTH}/.well-known/openid-configuration"))
+            .send(),
+    )?;
+    let url = Url::parse(config[key].as_str().ok_or(LOGIN)?).map_err(|_| LOGIN)?;
+    if config["issuer"] != AUTH || url.origin().ascii_serialization() != AUTH {
+        return Err(LOGIN);
+    }
+    Ok(url)
+}
+fn decode(s: &str) -> Result<Vec<u8>> {
+    B64.decode(s).map_err(|_| LOGIN)
+}
+fn identity(http: &Client, id: &str, client: &str, nonce: &str) -> Result<String> {
+    let (signed, sig) = id.rsplit_once('.').ok_or(LOGIN)?;
+    let (header, body) = signed.split_once('.').ok_or(LOGIN)?;
+    let h: Value = serde_json::from_slice(&decode(header)?).map_err(|_| LOGIN)?;
+    let kid = h["kid"].as_str().ok_or(LOGIN)?;
+    if h["alg"] != "RS256" {
+        return Err(LOGIN);
+    }
+    let keys: Value = read_json(http.get(endpoint(http, "jwks_uri")?).send())?;
+    let k = keys["keys"]
+        .as_array()
+        .ok_or(LOGIN)?
+        .iter()
+        .find(|k| k["kid"] == kid && k["kty"] == "RSA")
+        .ok_or(LOGIN)?;
+    signature::RsaPublicKeyComponents {
+        n: decode(k["n"].as_str().ok_or(LOGIN)?)?,
+        e: decode(k["e"].as_str().ok_or(LOGIN)?)?,
+    }
+    .verify(
+        &signature::RSA_PKCS1_2048_8192_SHA256,
+        signed.as_bytes(),
+        &decode(sig)?,
+    )
+    .map_err(|_| LOGIN)?;
+    let v: Value = serde_json::from_slice(&decode(body)?).map_err(|_| LOGIN)?;
+    if v["iss"] != AUTH
+        || !(v["aud"] == client || v["aud"] == json!([client]))
+        || v["nonce"] != nonce
+        || v["exp"].as_u64().unwrap_or_default() <= now()
+    {
+        return Err(LOGIN);
+    }
+    v["sub"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .ok_or(LOGIN)
+}
+fn random() -> Result<String> {
+    let mut b = [0; 32];
+    SystemRandom::new().fill(&mut b).map_err(|_| LOGIN)?;
+    Ok(B64.encode(b))
+}
+fn callback(path: &str, state: &str, client: &str) -> Option<Result<(String, String)>> {
+    let query = path.strip_prefix("/auth/callback?")?;
+    let mut fields = std::collections::HashMap::new();
+    for (k, v) in form_urlencoded::parse(query.as_bytes()) {
+        if fields.insert(k.into_owned(), v.into_owned()).is_some() {
+            return None;
+        }
+    }
+    if fields.get("state")? != state {
+        return None;
+    }
+    if let Some(e) = fields.get("error") {
+        return Some(Err(if e == "access_denied" {
+            CANCELLED
+        } else {
+            failure(e, 403)
+        }));
+    }
+    let id = fields.remove("client_id").unwrap_or_else(|| client.into());
+    let code = fields.remove("code").unwrap_or_default();
+    Some(
+        if code.is_empty()
+            || id.is_empty()
+            || id == "dynamic_agent_client"
+            || (!client.is_empty() && id != client)
+        {
+            Err(LOGIN)
+        } else {
+            Ok((id, code))
+        },
+    )
+}
+fn wait(listener: TcpListener, state: &str, client: &str) -> Result<(String, String)> {
+    listener.set_nonblocking(true).map_err(|_| NET)?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(300) {
+        if CANCEL.load(Ordering::Acquire) {
+            return Err(CANCELLED);
+        }
+        let mut stream = match listener.accept() {
+            Ok((s, _)) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(80));
+                continue;
+            }
+            Err(_) => return Err(NET),
+        };
+        stream.set_nonblocking(false).map_err(|_| NET)?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .map_err(|_| NET)?;
+        let mut line = String::new();
+        if BufReader::new((&stream).take(16384))
+            .read_line(&mut line)
+            .is_err()
+        {
+            continue;
+        }
+        let Some(path) = line
+            .strip_prefix("GET ")
+            .and_then(|l| l.split_once(' '))
+            .map(|p| p.0)
+        else {
+            continue;
+        };
+        if let Some(result) = callback(path, state, client) {
+            let _ = stream.write_all("HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n이 탭을 닫고 안도미에서 연결 결과를 확인하세요.".as_bytes());
+            return result;
+        }
+    }
+    Err("gpt_timeout")
+}
+fn form(r: reqwest::blocking::RequestBuilder, p: &[(&str, &str)]) -> reqwest::Result<Response> {
+    r.header("Content-Type", "application/x-www-form-urlencoded")
+        .body(
+            form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(p.iter().copied())
+                .finish(),
+        )
+        .send()
+}
+fn grant(http: &Client, params: &[(&str, &str)], old: Option<&Tokens>) -> Result<Tokens> {
+    let mut t: Tokens = read_json(form(http.post(TOKEN), params))?;
+    if let Some(prev) = old {
+        if t.refresh_token.is_empty() {
+            t.refresh_token.clone_from(&prev.refresh_token)
+        }
+        if t.scope.is_empty() {
+            t.scope.clone_from(&prev.scope)
+        }
+        if t.id_token.is_empty() {
+            t.id_token.clone_from(&prev.id_token)
+        }
+    }
+    if !t
+        .scope
+        .split_ascii_whitespace()
+        .any(|s| s == "chatgpt.tokens.use.direct")
+    {
+        return Err(PLAN);
+    }
+    if t.access_token.is_empty() || t.refresh_token.is_empty() || t.expires_in == 0 {
+        return Err(LOGIN);
+    }
+    t.expires_at = now().saturating_add(t.expires_in);
+    Ok(t)
+}
+pub(super) fn verify() -> Result<()> {
+    Store::open()?.1.tokens.ok_or(LOGIN).map(|_| ())
+}
+pub(super) fn action(action: &str) -> Result<()> {
+    let (store, mut a) = Store::open()?;
+    if action == "logout" {
+        if let Some(t) = a.tokens.take() {
+            let revoked = client(15).and_then(|http| {
+                let url = endpoint(&http, "revocation_endpoint")?;
+                checked(form(
+                    http.post(url),
+                    &[
+                        ("client_id", &*a.client),
+                        ("token", &*t.refresh_token),
+                        ("token_type_hint", "refresh_token"),
+                    ],
+                ))
+            });
+            store.save(&a)?;
+            revoked.map_err(|_| "gpt_revoke")?;
+        }
+        return Ok(());
+    }
+    if action != "login" {
+        return Err("invalid_input");
+    }
+    let http = client(15)?;
+    store.save(&a)?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| NET)?;
+    let uri = format!(
+        "http://{}/auth/callback",
+        listener.local_addr().map_err(|_| NET)?
+    );
+    let state = random()?;
+    let nonce = random()?;
+    let verifier = random()?;
+    let challenge = B64.encode(digest::digest(&digest::SHA256, verifier.as_bytes()));
+    let mut url =
+        Url::parse("https://auth.openai.com/api/accounts/authorize").map_err(|_| LOGIN)?;
+    {
+        let mut q = url.query_pairs_mut();
+        if a.client.is_empty() {
+            q.append_pair("client_id", "dynamic_agent_client")
+                .append_pair("agent_name_hint", "안도미");
+        } else {
+            q.append_pair("client_id", &a.client);
+        }
+        q.extend_pairs([
+            ("ext_agent_host_id", &*a.host),
+            ("response_type", "code"),
+            ("redirect_uri", &uri),
+            (
+                "scope",
+                "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
+            ),
+            ("resource", API),
+            ("state", &state),
+            ("nonce", &nonce),
+            ("code_challenge_method", "S256"),
+            ("code_challenge", &challenge),
+        ]);
+    }
+    crate::trial_ai::open_browser(url.as_str())?;
+    let (id, code) = wait(listener, &state, &a.client)?;
+    if CANCEL.load(Ordering::Acquire) {
+        return Err(CANCELLED);
+    }
+    let t = grant(
+        &http,
+        &[
+            ("grant_type", "authorization_code"),
+            ("client_id", &id),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("redirect_uri", &uri),
+            ("resource", API),
+        ],
+        None,
+    )?;
+    let sub = identity(&http, &t.id_token, &id, &nonce)?;
+    if !a.subject.is_empty() && a.subject != sub {
+        return Err(LOGIN);
+    }
+    if CANCEL.load(Ordering::Acquire) {
+        return Err(CANCELLED);
+    }
+    a.client = id;
+    a.subject = sub;
+    a.tokens = Some(t);
+    store.save(&a)
+}
+pub(super) fn send(
+    message: &str,
+    seconds: u64,
+    max: usize,
+    active: impl Fn() -> bool,
+) -> Result<String> {
+    let (store, mut a) = Store::open()?;
+    let http = client(seconds)?;
+    let t = a.tokens.as_mut().ok_or(LOGIN)?;
+    if t.expires_at <= now() + 60 {
+        *t = grant(
+            &http,
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", &a.client),
+                ("refresh_token", &t.refresh_token),
+                ("resource", API),
+            ],
+            Some(t),
+        )?;
+        store.save(&a)?;
+    }
+    let token = &a.tokens.as_ref().ok_or(LOGIN)?.access_token;
+    if !active() {
+        return Err("cancelled");
+    }
+    let catalog: Value = read_json(http.get(format!("{API}/models")).bearer_auth(token).send())?;
+    let model = catalog["models"]
+        .as_array()
+        .ok_or(BAD)?
+        .iter()
+        .find(|m| m["visibility"] == "list")
+        .and_then(|m| m["slug"].as_str())
+        .ok_or(BAD)?;
+    if !active() {
+        return Err("cancelled");
+    }
+    let r = checked(
+        http.post(format!("{API}/responses"))
+            .bearer_auth(token)
+            .json(&json!({
+            "model":model,"input":[{"role":"user","content":message}],"stream":true,"store":false
+            }))
+            .send(),
+    )?;
+    stream(r, max)
+}
+fn stream(input: impl Read, max: usize) -> Result<String> {
+    let mut out = String::new();
+    for line in BufReader::new(input.take(16 * 1024 * 1024)).lines() {
+        let line = line.map_err(|_| NET)?;
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let v: Value = serde_json::from_str(data).map_err(|_| BAD)?;
+        match v["type"].as_str() {
+            Some("response.output_text.delta") => {
+                out.push_str(v["delta"].as_str().ok_or(BAD)?);
+                if out.len() > max {
+                    return Err(BAD);
+                }
+            }
+            Some("response.completed") => {
+                return if out.trim().is_empty() {
+                    Err("empty_reply")
+                } else {
+                    Ok(out.trim().to_owned())
+                }
+            }
+            Some("response.incomplete") => return Err("token_limit"),
+            Some("error" | "response.failed") => {
+                return Err(failure(
+                    v["response"]["error"]["code"]
+                        .as_str()
+                        .or(v["error"]["code"].as_str())
+                        .or(v["code"].as_str())
+                        .unwrap_or_default(),
+                    0,
+                ))
+            }
+            _ => (),
+        }
+    }
+    Err(NET)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bind_callback_to_attempt() {
+        let path = "/auth/callback?state=x&client_id=c&code=a%2Bb";
+        assert!(callback(path, "y", "").is_none());
+        assert_eq!(callback(path, "x", "d"), Some(Err(LOGIN)));
+        assert_eq!(
+            callback(path, "x", ""),
+            Some(Ok(("c".into(), "a+b".into())))
+        );
+        assert_eq!(
+            callback("/auth/callback?state=x&error=access_denied", "x", ""),
+            Some(Err(CANCELLED))
+        );
+    }
+    #[test]
+    fn only_complete_streams() {
+        let text = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n";
+        assert_eq!(stream(text.as_bytes(), 5), Err(NET));
+        let failed=text.to_owned()+"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}}\n";
+        assert_eq!(stream(failed.as_bytes(), 5), Err("gpt_limit"));
+        let done = text.to_owned() + "data: {\"type\":\"response.completed\"}\n";
+        assert_eq!(stream(done.as_bytes(), 5), Ok("ok".into()));
+        assert_eq!(stream(done.as_bytes(), 1), Err(BAD));
+    }
+}

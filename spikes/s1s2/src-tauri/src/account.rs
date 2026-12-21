@@ -1,6 +1,7 @@
 // Account CLIs run outside the document directory. No shell, CLI history,
 // inherited API credentials or document names in the command line.
 mod install;
+mod siwc;
 use crate::trial_ai::Provider;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
@@ -23,7 +24,6 @@ fn find(name: &str) -> Option<PathBuf> {
 
 fn program(p: Provider) -> Result<Command> {
     let name = match p {
-        Provider::Codex => "codex",
         Provider::ClaudeCode => "claude",
         Provider::Google => "node",
         _ => return Err("invalid_input"),
@@ -120,13 +120,14 @@ pub async fn account_action(
     CANCEL.store(false, Ordering::Release);
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
+        if provider == Provider::Chatgpt {
+            return siwc::action(&action);
+        }
         if action == "install" {
             return install::install(provider);
         }
         let mut cmd = program(provider)?;
         let args: &[&str] = match (provider, action.as_str()) {
-            (Provider::Codex, "login") => &["login"],
-            (Provider::Codex, "logout") => &["logout"],
             (Provider::ClaudeCode, "login") => &["auth", "login"],
             (Provider::ClaudeCode, "logout") => &["auth", "logout"],
             (Provider::Google, "login") => &["login"],
@@ -177,6 +178,16 @@ fn quiet(cmd: &mut Command, dir: &std::path::Path, seconds: u64, cancellable: bo
             }
             Ok(None) => thread::sleep(Duration::from_millis(100)),
         }
+    }
+}
+
+#[tauri::command]
+pub fn chatgpt_connected(win: tauri::WebviewWindow) -> Result<bool> {
+    crate::trial::authorize(&win)?;
+    match siwc::verify() {
+        Ok(()) => Ok(true),
+        Err("gpt_login") => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -238,7 +249,6 @@ fn run(mut cmd: Command, input: &str, seconds: u64, max: usize) -> Result<String
         .map_err(|_| "cli_failed")?
         .map_err(|_| "cli_failed")?;
     let output = out.join().map_err(|_| "cli_failed")??;
-    // Codex login status writes to stderr.
     if output.trim().is_empty() && check {
         return err.join().map_err(|_| "cli_failed")?;
     }
@@ -246,11 +256,11 @@ fn run(mut cmd: Command, input: &str, seconds: u64, max: usize) -> Result<String
 }
 
 pub fn verify(p: Provider) -> Result<()> {
+    if p == Provider::Chatgpt {
+        return siwc::verify();
+    }
     let mut cmd = program(p)?;
     match p {
-        Provider::Codex => {
-            cmd.args(["login", "status"]);
-        }
         Provider::ClaudeCode => {
             cmd.args(["auth", "status", "--json"]);
         }
@@ -269,12 +279,6 @@ pub fn verify(p: Provider) -> Result<()> {
 
 fn authenticated(p: Provider, status: &str) -> bool {
     match p {
-        Provider::Codex => status.lines().any(|s| {
-            matches!(
-                s.trim(),
-                "Logged in using ChatGPT" | "Logged in with ChatGPT"
-            )
-        }),
         Provider::ClaudeCode => serde_json::from_str::<serde_json::Value>(status).is_ok_and(|s| {
             s["loggedIn"] == true
                 && s["authMethod"] == "claude.ai"
@@ -292,35 +296,12 @@ pub fn send(
     max: usize,
     active: impl Fn() -> bool,
 ) -> Result<String> {
+    if p == Provider::Chatgpt {
+        return siwc::send(message, seconds, max, active);
+    }
     verify(p)?;
     let mut cmd = program(p)?;
     match p {
-        Provider::Codex => {
-            cmd.args([
-                "exec",
-                "--ephemeral",
-                "--ignore-user-config",
-                "--ignore-rules",
-                "--skip-git-repo-check",
-                "--sandbox",
-                "read-only",
-                "--disable",
-                "shell_tool",
-                "--disable",
-                "unified_exec",
-                "--disable",
-                "plugins",
-                "--disable",
-                "multi_agent",
-                "-c",
-                "web_search=\"disabled\"",
-                "-c",
-                "project_doc_max_bytes=0",
-                "-c",
-                "forced_login_method=\"chatgpt\"",
-                "-",
-            ]);
-        }
         Provider::ClaudeCode => {
             cmd.args([
                 "-p",
@@ -350,11 +331,6 @@ pub fn send(
 
 #[test]
 fn require_account_login() {
-    assert!(authenticated(Provider::Codex, "Logged in using ChatGPT"));
-    assert!(!authenticated(
-        Provider::Codex,
-        "Logged in using an API key"
-    ));
     assert!(authenticated(
         Provider::ClaudeCode,
         r#"{"loggedIn":true,"authMethod":"claude.ai"}"#
