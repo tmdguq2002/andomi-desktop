@@ -9,7 +9,7 @@ const dialog = document.querySelector("dialog");
 const errors = {
   invalid_input: "제목(512바이트 이하)과 시각을 확인하세요.",
   locked: "일정이 잠겨 있어요. 말풍선의 내 일정에서 잠금을 해제하세요.",
-  invalid_key: "개인 API 키가 없어 일정을 열 수 없어요. 말풍선에서 키를 등록하세요.",
+  invalid_key: "안도미 설정에서 AI 연결을 확인하세요.",
   busy: "다른 작업을 처리 중이에요. 잠시 후 다시 시도하세요.",
   storage_error: "저장소에 접근할 수 없어요. 잠시 후 다시 시도하세요."
 };

@@ -299,9 +299,10 @@ try {
       core: { async invoke(name, args) {
         requests.push(name);
         const item = {id:"abc", title:"알림 시험", startAt:"2099-01-01T09:00:00+09:00"};
+        if (name === "exaone_key_save" && args.provider === "google" && args.key === "") return "saved";
         if (name === "schedule_complete") return {state:"unlocked", items:[{...item, completed:args.completed}]};
         return {
-          ai_provider:"gemini", exaone_key_status: "saved", trial_bubble: { side: "top", offset: 100 },
+          ai_provider:"google", account_installed:args?.provider !== "claudecode", exaone_key_status: location.search ? "none" : "saved", trial_bubble: { side: "top", offset: 100 },
           docs_show: "ok", trial_status: { state: "unlocked", items: [item] },
           update_check: {current:"1.0.0",latest:"1.1.0",newer:true},
           ai_consent_status: true, exaone_schedule: { title: "회의", date: "2027-01-01", allDay: true },
@@ -336,9 +337,13 @@ try {
   await page.click("#menu");
   await page.click('[aria-controls="ai"]');
   await page.waitForSelector("#update:enabled", {visible:true});
-  assert.equal(await page.$eval("#provider", el => el.value), "gemini");
+  assert.equal(await page.$eval("#provider", el => el.value), "google");
+  assert.equal(await page.$eval("#key", el => el.hidden), true);
+  await page.select("#provider", "exaone");
   await page.type("#key", "mock");
-  await page.select("#provider", "claude");
+  await page.select("#provider", "claudecode");
+  await page.waitForFunction(() => document.querySelector("#connect-help").textContent.includes("설치 필요"));
+  assert.equal(await page.$eval("#save", el => el.disabled), true);
   assert.equal(await page.$eval("#key", el => el.value), "");
   await page.click("#update");
   await page.waitForSelector("dialog[open]");
@@ -346,6 +351,30 @@ try {
   await page.click("#cancel");
   assert.equal(await page.evaluate(() => requests.includes("update_install")), false);
   console.log("menu, completion, schedule preview, provider switch and update cancellation passed");
+  await page.goto(host + "/trial.html?first");
+  await page.waitForSelector("#key:enabled", {visible:true});
+  for (const id of ["codex","claudecode","google"]) {
+    await page.select("#provider", id);
+    assert.equal(await page.$eval("#key", el => el.hidden), true);
+    assert.match(await page.$eval("#connect-help", el => el.textContent), /login|Login/);
+  }
+  await page.waitForSelector("#save:enabled");
+  await page.click("#save");
+  await page.waitForSelector("#home", {visible:true});
+  await page.evaluateOnNewDocument(() => {
+    if (!location.pathname.endsWith("/reminder.html")) return;
+    window.__TAURI__ = {core:{async invoke(name, args) {
+      if (name === "reminder_finish") window.openedPanel = args.open;
+    }}};
+  });
+  await page.setViewport({width:202, height:66});
+  for (const click of [true, false]) {
+    await page.goto(host + "/reminder.html");
+    assert.equal(await page.$("#home"), null);
+    if (click) await page.click("button");
+    await page.waitForFunction(expected => window.openedPanel === expected, {}, click);
+  }
+  console.log("first launch, account setup and reminder click/expiry passed");
   await page.evaluateOnNewDocument(() => {
     if (!location.pathname.endsWith("/calendar.html")) return;
     const day = new Intl.DateTimeFormat("sv-SE", {timeZone:"Asia/Seoul"}).format(new Date());

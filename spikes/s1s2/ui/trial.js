@@ -17,14 +17,22 @@ const errors = {
   already_exists: "기존 데이터를 덮어쓸 수 없습니다. 저장 위치와 저장소 상태를 확인하세요.",
   cancelled: "작업을 취소했습니다.",
   storage_error: "저장소나 파일에 접근할 수 없습니다. 위치와 권한을 확인하세요.",
-  invalid_key: "사용할 수 있는 개인 API 키를 등록하세요.",
+  cli_missing: "설치 필요 · CLI 설치 후 PATH를 확인하고 안도미를 다시 시작하세요.",
+  cli_login: "CLI에서 구독 또는 Google 계정으로 로그인한 뒤 다시 연결하세요. API 키 로그인은 지원하지 않습니다.",
+  cli_failed: "CLI 요청 실패 · 지원 버전, 계정 이용 한도와 네트워크를 확인하세요.",
+  cli_timeout: "CLI 응답 시간이 초과됐습니다. 로그인 상태와 연결을 확인하세요.",
+  invalid_key: "안도미 설정에서 AI 연결을 확인하세요.",
   authentication: "AI 인증에 실패했습니다. 발급받은 키를 확인하세요.",
   rate_limit: "요청이 잠시 많습니다. 몇 초 뒤 다시 시도하세요.",
   schedule_unclear: "일정으로 이해하지 못했어요. 예: 18일 13시 주간회의",
   connection: "AI 서비스에 연결할 수 없습니다. 네트워크를 확인하세요.",
-  invalid_response: "AI 응답을 확인할 수 없습니다.",
-  credential_error: "Windows 자격 증명 관리자를 사용할 수 없어 키를 저장하거나 확인하지 못했습니다. 잠시 후 다시 시도하세요.",
+  token_limit: "답변 전에 토큰 한도에 도달했습니다. 글을 줄여 다시 시도하세요.",
+  empty_reply: "AI가 빈 답변을 보냈습니다. 다시 시도하세요.",
+  invalid_response: "지원하는 모델의 텍스트 답변을 받지 못했습니다. 응답 형식이나 크기를 확인하세요.",
+  credential_error: "Windows 자격 증명 관리자에서 연결 정보를 저장하거나 확인하지 못했습니다. 잠시 후 다시 시도하세요.",
+  verify_json: "키 확인 중 정상 JSON 응답을 받지 못했습니다. 네트워크 필터나 서비스 상태를 확인하세요.",
   unverified: "지금 키를 확인할 수 없습니다. 인터넷 연결을 확인하고 다시 시도하세요. 키는 저장하지 않았습니다.",
+  key_format: "발급받은 EXAONE 키를 입력하세요.",
   key_rejected: "AI 서비스가 이 키를 인증하지 않았습니다. 발급받은 키를 다시 확인하세요. 키는 저장하지 않았습니다.",
   consent_required: "일정 전송 동의가 필요합니다. 다시 보내면 동의 창이 열립니다.",
   draft_input: "제목, 날짜, 시작 시각을 확인하세요. 종료 시각은 시작보다 늦어야 합니다.",
@@ -32,13 +40,32 @@ const errors = {
   draft_locked: "일정이 잠겨 있어요. 개인 암호를 입력하고 [등록]을 다시 누르세요."
 };
 // Any failure of "키 삭제" may leave the key in Credential Manager.
-const deleteFailed = "키를 삭제하지 못했습니다. 키가 이 PC에 남아 있을 수 있으니 잠시 후 다시 시도하세요.";
+const deleteFailed = "연결 정보가 이 PC에 남아 있을 수 있어요. 다시 해제해 주세요.";
+const instructions = {
+  codex:"Codex CLI (codex.exe) 설치 후 터미널에서 codex login → ChatGPT로 로그인하세요. 무료 계정은 Codex 이용 권한과 한도를 확인하세요.",
+  google:"Node.js 22 이상과 Gemini CLI (npm install -g @google/gemini-cli)가 필요합니다. 터미널에서 gemini → Login with Google을 선택하세요. 개인 계정은 무료 한도가 있습니다.",
+  claudecode:"Claude Code (claude.exe) 설치 후 터미널에서 claude auth login으로 로그인하세요. Claude Code 이용 가능한 유료 구독 또는 조직 좌석을 준비하세요."
+};
+const legacy = {openai:"GPT", gemini:"Gemini", claude:"Claude"};
 let state = "unknown";
 let activeProvider = "exaone";
-const providerName = () => $("provider").querySelector('[value="' + activeProvider + '"]').textContent;
-$("provider").onchange = () => {
+const providerName = () => legacy[activeProvider] ? legacy[activeProvider] + " (기존 API 키)" :
+  $("provider").querySelector('[value="' + activeProvider + '"]').textContent;
+let installed = true;
+$("provider").onchange = async () => {
   $("key").value = "";
-  document.querySelector(".guide").hidden = $("provider").value !== "exaone";
+  const provider = $("provider").value;
+  const api = provider === "exaone";
+  for (const el of document.querySelectorAll('.guide, label[for="key"], #key')) el.hidden = !api;
+  installed = api;
+  $("connect-help").textContent = api ? "API 키 확인 요청을 한 번 보내고 이 Windows 계정의 자격 증명 관리자에 저장합니다. 이용 요금이 발생할 수 있어요." : instructions[provider];
+  render();
+  if (api) return;
+  const found = await invoke("account_installed", {provider}).catch(() => false);
+  if (provider !== $("provider").value) return;
+  installed = found;
+  if (!found) $("connect-help").textContent = "설치 필요 · " + instructions[provider] + " 설치 후 안도미를 다시 시작하세요.";
+  render();
 };
 let keyStatus = "unknown";
 let page = "home";
@@ -113,11 +140,7 @@ function clearProposal() {
 
 // Locking or closing only drops the schedule and proposal; the key stays saved
 // in Windows Credential Manager, so keyStatus is left untouched here.
-let reminderEpoch = 0;
 function forget() {
-  reminderEpoch++;
-  $("reminder").hidden = true;
-  $("reminder-text").textContent = "";
   clearAgenda();
   clearProposal();
   page = "home";
@@ -164,11 +187,12 @@ function render() {
   $("transfer-file").textContent = importing ? "복원 안내 보기" : "새 백업 파일 저장";
   $("badge").textContent = {none:"미등록", saved:providerName() + " 저장됨", unknown:"확인 필요"}[keyStatus];
   $("key-note").textContent = registered
-    ? "키가 이 PC에 저장되어 있어요. 교체하거나 삭제할 수 있고, 삭제하면 일정도 잠깁니다. PC를 넘기기 전에 꼭 삭제하세요."
-    : "내 일정, 공문서 도우미는 개인 키를 등록한 뒤에 쓸 수 있어요. 등록할 때 선택한 서비스에 확인 요청을 한 번 보내 키가 맞는지 보고, 맞으면 이 Windows 계정의 자격 증명 관리자에 저장해 다음 실행 때 자동으로 불러옵니다.";
-  $("save").textContent = registered ? "키 교체" : "저장하고 시작하기";
+    ? "새 연결은 기존 연결을 교체합니다. 연결을 해제하면 일정도 잠깁니다."
+    : "AI를 연결하면 내 일정과 공문서 도우미를 사용할 수 있어요.";
+  $("save").textContent = $("provider").value === "exaone" ? "키 확인 및 저장" : "로그인 확인 및 연결";
   $("test").hidden = $("delete").hidden = !registered;
   for (const el of document.querySelectorAll("#menu, #lock, #content :is(button,input,textarea,select)")) el.disabled = busy;
+  $("save").disabled = busy || !installed;
   if (!$("draft").hidden) {
     $("draft-start").disabled = $("draft-end").disabled = busy || $("draft-allday").checked;
   }
@@ -286,7 +310,7 @@ function keyRequest(command, args) {
     if (status !== "none" && status !== "saved") throw "storage_error";
     if (command === "save") consent = undefined;
     activeProvider = status === "saved" ? await invoke("ai_provider") : "exaone";
-    $("provider").value = activeProvider;
+    $("provider").value = legacy[activeProvider] ? "exaone" : activeProvider;
     $("provider").onchange();
     keyStatus = status;
   });
@@ -373,7 +397,7 @@ $("lock").onclick = () => run(async () => {
   render();
   await invoke("trial_lock");
   forget();
-  return "일정을 잠갔습니다. 저장된 키는 유지됩니다.";
+  return "일정을 잠갔습니다. AI 연결은 유지됩니다.";
 });
 
 $("calendar").onclick = () => run(async () => {
@@ -417,31 +441,38 @@ $("update").onclick = () => run(async () => {
   return "";
 }, "GitHub에서 확인 중…");
 $("save").onclick = () => run(async () => {
+  const provider = $("provider").value;
+  if (provider !== "exaone") {
+    await keyRequest("save", {key:"", provider});
+    clearProposal();
+    page = "home";
+    return providerName() + " 계정에 연결했어요.";
+  }
   const key = $("key").value.trim();
   clearInputs();
-  if (!/^[!-~]{1,1024}$/.test(key) || key === "PENDING_USER_INPUT") throw "invalid_key";
+  if (!/^[!-~]{1,1024}$/.test(key) || key === "PENDING_USER_INPUT") throw "key_format";
   try {
     await keyRequest("save", {key, provider:$("provider").value});
   } catch (error) {
     // Could not reach provider: keep the masked key so "다시 시도" is one click.
-    if (error === "unverified") $("key").value = key;
+    if (["unverified","rate_limit","verify_json"].includes(error)) $("key").value = key;
     throw error === "invalid_key" ? "key_rejected" : error;
   }
   clearProposal();
   page = "home";
   return "키를 확인하고 이 PC에 저장했어요 · 다음 실행부터 자동으로 불러옵니다.";
-}, "선택한 서비스에 키를 확인하고 있어요…");
+}, "AI 연결을 확인하고 있어요…");
 $("delete").onclick = () => {
   clearInputs();
-  ask("이 PC에 저장된 키를 삭제할까요?", "Windows 자격 증명 관리자에서 키를 지우고 일정을 잠급니다. 서비스에서 발급받은 키 자체는 폐기되지 않습니다.", "키 삭제", () => run(async () => {
+  ask("AI 연결을 해제할까요?", "이 PC의 안도미 연결 정보를 삭제하고 일정을 잠급니다. CLI 로그아웃과 키 폐기는 각 서비스에서 진행하세요.", "연결 해제", () => run(async () => {
     await keyRequest("delete");
     forget();
-    return "저장된 키를 지우고 일정을 잠갔습니다.";
+    return "연결을 해제하고 일정을 잠갔습니다.";
   }, undefined, deleteFailed));
 };
 $("test").onclick = () => {
   clearInputs();
-  ask(providerName() + "에 한 번 전송할까요?", "등록된 키로 인증하고 다음 문장만 보냅니다. “연결 확인용입니다. 안녕하세요 라고만 답하세요.”", "전송 및 확인", () => run(async () => {
+  ask(providerName() + "에 한 번 전송할까요?", "다음 문장만 보냅니다. “연결 확인용입니다. 안녕하세요 라고만 답하세요.”", "전송 및 확인", () => run(async () => {
     if (await invoke("exaone_test", {confirmed:true}) !== "ok") throw "invalid_response";
     return "AI 연결에 성공했습니다.";
   }, "AI 응답을 기다리는 중…"));
@@ -476,7 +507,7 @@ async function withConsent(message, next) {
 
 function askConsent(message, next) {
   ask("일정 전송 전에 한 번만 확인해 주세요",
-    "입력한 일정은 등록한 키로 " + providerName() + "에 전송됩니다. 동의는 이 PC에 저장되어 다음부터는 전송할 내용만 확인합니다.",
+    "입력한 일정은 " + providerName() + "에 전송됩니다. 동의는 이 PC에 저장되어 다음부터는 전송할 내용만 확인합니다.",
     "동의하고 보내기", async () => {
       await run(async () => {
         if (await invoke("ai_consent_save", {agreed: true}) !== true) throw "storage_error";
@@ -584,24 +615,11 @@ $("remind").onchange = () => {
     return minutes == null ? "일정 알림을 껐어요." : `일정 시작 ${remindLabel(minutes)} 말풍선으로 알려 드릴게요.`;
   }, undefined, "알림 설정을 저장하지 못했습니다.").then(() => loadRemind().catch(() => {}));
 };
-async function takeReminders() {
-  let list;
-  const epoch = reminderEpoch;
-  try { list = await invoke("reminder_take"); } catch { return; }
-  if (epoch !== reminderEpoch || !Array.isArray(list)) return;
-  const lines = list.filter(r => r && typeof r.title === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(str(r.startAt))
-      && Number.isInteger(r.minutesLeft) && r.minutesLeft >= 0)
-    .map(r => `${r.startAt.slice(11, 16)} ${r.title} · ${r.minutesLeft > 0 ? r.minutesLeft + "분 뒤 시작" : "지금 시작"}`);
-  if (!lines.length) return;
-  $("reminder-text").textContent = lines.join("\n");
-  $("reminder").hidden = false;
-}
-$("reminder-ok").onclick = () => { $("reminder").hidden = true; };
 window.addEventListener("pagehide", forget);
 Promise.allSettled([
   window.__TAURI__.event.listen("calendar://changed", refreshCalendarItems,
     {target: {kind: "WebviewWindow", label: "trial"}}),
   window.__TAURI__.event.listen("trial://bubble", e => orient(e.payload)),
   window.__TAURI__.event.listen("trial://home", () => go("home")),
-  window.__TAURI__.event.listen("trial://reminder", takeReminders)
-]).then(() => { load(); takeReminders(); });
+  window.__TAURI__.event.listen("trial://agenda", () => go("agenda"))
+]).then(() => { load(); });

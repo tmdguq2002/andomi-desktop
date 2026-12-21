@@ -5,6 +5,7 @@
 //! input. The pet and the menu are separate windows, so opening the menu never
 //! changes the pet's physical position.
 
+mod account;
 mod assist;
 mod docs_helper;
 mod hitmask;
@@ -485,10 +486,11 @@ fn main() {
             trial::calendar_lock,
             trial::reminder_get,
             trial::reminder_set,
-            trial::reminder_take,
+            trial::reminder_finish,
             trial_ai::ai_consent_status,
             trial_ai::ai_consent_save,
             trial_ai::ai_provider,
+            account::account_installed,
             trial_ai::exaone_key_status,
             trial_ai::exaone_key_save,
             trial_ai::exaone_key_delete,

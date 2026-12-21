@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<title>안도미 일정 알림</title>
+<style>
+body { margin:0; background:transparent; }
+button { width:100%; height:54px; border:2px solid #7862cd; border-radius:20px;
+  background:#fffaf1; color:#392d66; font:700 15px "Malgun Gothic",sans-serif; cursor:pointer }
+button:hover, button:focus-visible { background:#eeeaff }
+button::after { content:""; position:absolute; top:46px; left:calc(50% - 7px); width:12px;
+  height:12px; transform:rotate(45deg); background:inherit; border:solid #7862cd; border-width:0 2px 2px 0 }
+</style>
+<button type="button" aria-label="일정 알림, 내 일정 열기">일정 알림 · 확인하기 ›</button>
+<script src="reminder.js"></script>
+</html>

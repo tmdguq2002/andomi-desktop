@@ -78,6 +78,34 @@ pub struct Tail {
     pub offset: f64,
 }
 
+pub fn reminder(pet: Rect, screen: Screen) -> Rect {
+    let work = screen.work;
+    let w = px(202., screen.scale).min(work.w);
+    let h = px(66., screen.scale).min(work.h);
+    let x = (pet.x + (pet.w - w) / 2).clamp(work.x, work.right() - w);
+    let y = if pet.y - h >= work.y {
+        pet.y - h
+    } else {
+        pet.bottom()
+    };
+    Rect::new(x, y.clamp(work.y, work.bottom() - h), w, h)
+}
+
+#[test]
+fn reminder_stays_near_pet() {
+    let work = Rect::new(-1000, 0, 1000, 800);
+    let screen = Screen {
+        bounds: work,
+        work,
+        scale: 1.5,
+    };
+    assert_eq!(
+        reminder(Rect::new(-100, 300, 100, 100), screen),
+        Rect::new(-303, 201, 303, 99)
+    );
+    assert_eq!(reminder(Rect::new(-1000, 0, 100, 100), screen).y, 100);
+}
+
 /// Physical coordinates throughout, including the taskbar exclusion. The pet
 /// is read-only: always move or shrink the panel, never shift the pet.
 pub fn bubble(pet: Rect, screen: Screen, compact: bool) -> (Rect, Tail) {

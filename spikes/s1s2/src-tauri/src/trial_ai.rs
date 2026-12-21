@@ -1,4 +1,4 @@
-//! Personal key kept in the Windows Credential Manager. Each confirmed request
+//! Windows Credential Manager holds the API key or an account selection. Each confirmed request
 //! carries one message.
 use crate::assist::{self, Draft};
 use crate::prefs::Settings;
@@ -17,10 +17,20 @@ pub enum Provider {
     Openai,
     Gemini,
     Claude,
+    Codex,
+    Google,
+    ClaudeCode,
 }
 impl Provider {
+    fn account(self) -> bool {
+        matches!(self, Self::Codex | Self::Google | Self::ClaudeCode)
+    }
+
     pub fn destination(self) -> &'static str {
         match self {
+            Self::Codex => "OpenAI · Codex (ChatGPT 계정)",
+            Self::Google => "Google · Gemini CLI (Google 계정)",
+            Self::ClaudeCode => "Anthropic · Claude Code (Claude 계정)",
             Self::Exaone => "api.exaone.ai · k-exaone",
             Self::Openai => "api.openai.com · gpt-4.1-mini",
             Self::Gemini => "generativelanguage.googleapis.com · gemini-2.5-flash",
@@ -47,7 +57,7 @@ impl Provider {
                 "gemini-2.5-flash",
             ),
             Self::Claude => ("https://api.anthropic.com/v1/messages", "claude-haiku-4-5"),
-            Self::Exaone => unreachable!(),
+            _ => unreachable!(),
         };
         let request = c.post(url).json(&json!({
             "model": model, "max_tokens": limits.tokens,
@@ -62,6 +72,8 @@ impl Provider {
         }
     }
 }
+// Never copy CLI credentials into our key store.
+const ACCOUNT: &str = "andomi-account-v1";
 const ENDPOINT: &str = "https://api.exaone.ai/v1/chat/completions";
 const PROMPT: &str = "연결 확인용입니다. 안녕하세요 라고만 답하세요.";
 /// The only page `exaone_open_guide` opens. The UI never passes a URL.
@@ -298,7 +310,7 @@ impl AiState {
                             Err(_) => return Ok(false),
                         },
                     };
-                    if valid(key) {
+                    if valid(key) && (!provider.account() || key == ACCOUNT) {
                         session.provider = provider;
                         session.key = Some(Zeroizing::new(key.to_owned()));
                     }
@@ -454,13 +466,13 @@ fn verdict(code: u16) -> Result<(), &'static str> {
     match code {
         200 => Ok(()),
         401 | 403 => Err("invalid_key"),
+        429 => Err("rate_limit"),
         _ => Err("unverified"),
     }
 }
 
 /// One minimal request with the candidate key over the same fixed HTTPS
 /// route as every other request: no redirects, no retries, time limits.
-/// The body is not read; the status alone decides.
 fn verify_online(provider: Provider, key: &str) -> Result<(), &'static str> {
     let response = provider
         .request(
@@ -471,7 +483,14 @@ fn verify_online(provider: Provider, key: &str) -> Result<(), &'static str> {
         )
         .send()
         .map_err(|_| "unverified")?;
-    verdict(response.status().as_u16())
+    verdict(response.status().as_u16())?;
+    read_json(response, VERIFY).map(|_| ()).map_err(|e| {
+        if e == "invalid_response" {
+            "verify_json"
+        } else {
+            e
+        }
+    })
 }
 
 #[tauri::command]
@@ -487,9 +506,16 @@ pub async fn exaone_key_save(win: WebviewWindow, key: String, provider: Provider
     authorize(&win)?;
     let handle = win.app_handle().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        handle
-            .state::<AiState>()
-            .register(provider, key, |key| verify_online(provider, key))
+        let state = handle.state::<AiState>();
+        if provider.account() {
+            state.register(provider, ACCOUNT.into(), |_| {
+                crate::account::verify(provider)
+            })
+        } else if provider == Provider::Exaone {
+            state.register(provider, key, |key| verify_online(provider, key))
+        } else {
+            Err("invalid_input".into())
+        }
     })
     .await
     .map_err(|_| "storage_error")?;
@@ -563,7 +589,7 @@ const CHAT: Limits = Limits {
     bytes: MAX_REPLY,
     seconds: 45,
 };
-/// Key check: the reply is never read, so keep it tiny.
+/// Authentication only. No completed answer required.
 const VERIFY: Limits = Limits {
     chars: 2000,
     tokens: 16,
@@ -599,13 +625,7 @@ fn request_payload(message: &str, limits: Limits) -> Value {
 fn check(code: u16, body: impl Read) -> Chat {
     check_reply(Provider::Exaone, code, body, CHAT)
 }
-fn check_reply(provider: Provider, code: u16, body: impl Read, limits: Limits) -> Chat {
-    match code {
-        200 => (),
-        401 | 403 => return Err("authentication"),
-        429 => return Err("rate_limit"),
-        _ => return Err("connection"),
-    }
+fn read_json(body: impl Read, limits: Limits) -> Result<Value, &'static str> {
     let mut bytes = Vec::new();
     body.take((limits.bytes + 1) as u64)
         .read_to_end(&mut bytes)
@@ -614,6 +634,19 @@ fn check_reply(provider: Provider, code: u16, body: impl Read, limits: Limits) -
         return Err("invalid_response");
     }
     let data: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid_response")?;
+    if !data.is_object() || !data["error"].is_null() {
+        return Err("invalid_response");
+    }
+    Ok(data)
+}
+fn check_reply(provider: Provider, code: u16, body: impl Read, limits: Limits) -> Chat {
+    match code {
+        200 => (),
+        401 | 403 => return Err("authentication"),
+        429 => return Err("rate_limit"),
+        _ => return Err("connection"),
+    }
+    let data = read_json(body, limits)?;
     if provider == Provider::Claude {
         if data["role"] != "assistant"
             || data["stop_reason"] != "end_turn"
@@ -632,22 +665,41 @@ fn check_reply(provider: Provider, code: u16, body: impl Read, limits: Limits) -
     }
     let choice = &data["choices"][0];
     let msg = &choice["message"];
-    if (provider == Provider::Exaone && data["model"] != "k-exaone")
+    if (provider == Provider::Exaone
+        && !data["model"].as_str().is_some_and(|m| {
+            m == "k-exaone"
+                || m.strip_prefix("k-exaone")
+                    .is_some_and(|v| v.len() > 1 && v.starts_with(['-', '.', ':']))
+        }))
         || !data["error"].is_null()
         || data["choices"].as_array().map(Vec::len) != Some(1)
-        || choice["finish_reason"] != "stop"
+        || !(choice["finish_reason"] == "stop"
+            || (provider == Provider::Exaone && choice["finish_reason"] == "length"))
         || msg["role"] != "assistant"
         || !msg["function_call"].is_null()
         || !(msg["tool_calls"].is_null() || msg["tool_calls"].as_array().is_some_and(Vec::is_empty))
     {
         return Err("invalid_response");
     }
-    msg["content"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let fields = if provider == Provider::Exaone {
+        &["content", "reasoning_content"][..]
+    } else {
+        &["content"][..]
+    };
+    fields
+        .iter()
+        .find_map(|field| {
+            msg[*field]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
         .map(str::to_owned)
-        .ok_or("invalid_response")
+        .ok_or(if choice["finish_reason"] == "length" {
+            "token_limit"
+        } else {
+            "empty_reply"
+        })
 }
 
 #[cfg(test)]
@@ -682,7 +734,6 @@ fn probe(
     limits: Limits,
     active: impl Fn() -> bool,
 ) -> Chat {
-    let client = client(limits).map_err(|_| "connection")?;
     let (provider, request) = {
         let session = ai.session.lock().map_err(|_| "storage_error")?;
         if generation != session.generation {
@@ -690,6 +741,14 @@ fn probe(
         }
         let key = session.key.as_ref().ok_or("invalid_key")?;
         validate_input(message, key, limits)?;
+        if session.provider.account() {
+            let provider = session.provider;
+            drop(session);
+            return crate::account::send(provider, message, limits.seconds, limits.bytes, || {
+                active() && ai.session.lock().is_ok_and(|s| s.generation == generation)
+            });
+        }
+        let client = client(limits).map_err(|_| "connection")?;
         (
             session.provider,
             session.provider.request(&client, key, message, limits),
@@ -834,13 +893,9 @@ pub async fn ai_consent_save(
 
 #[tauri::command]
 pub async fn exaone_test(win: WebviewWindow, state: State<'_, AiState>, confirmed: bool) -> Reply {
-    match send(win, state, confirmed, PROMPT.to_owned())
-        .await?
-        .as_str()
-    {
-        "안녕하세요" | "안녕하세요." | "안녕하세요!" => Ok("ok"),
-        _ => Err("invalid_response"),
-    }
+    send(win, state, confirmed, PROMPT.to_owned())
+        .await
+        .map(|_| "ok")
 }
 
 #[cfg(test)]
@@ -992,7 +1047,7 @@ mod tests {
             (200, Ok(())),
             (401, Err("invalid_key")),
             (403, Err("invalid_key")),
-            (429, Err("unverified")),
+            (429, Err("rate_limit")),
             (302, Err("unverified")),
             (500, Err("unverified")),
         ] {
@@ -1128,6 +1183,21 @@ mod tests {
     }
 
     #[test]
+    fn account_selection_survives_lock() {
+        for provider in [Provider::Codex, Provider::ClaudeCode, Provider::Google] {
+            let state = memory();
+            state
+                .register(provider, ACCOUNT.into(), |_| Ok(()))
+                .unwrap();
+            state.clear();
+            assert!(state.provider() == provider);
+            assert!(state.has_key());
+            state.delete().unwrap();
+            assert!(!state.has_key());
+        }
+    }
+
+    #[test]
     fn registered_provider_survives_lock_and_rejects_tool_output() {
         for provider in [Provider::Claude, Provider::Gemini, Provider::Openai] {
             let state = memory();
@@ -1204,6 +1274,20 @@ mod tests {
         store.delete().unwrap();
         assert_eq!(store.read(), Ok(None));
         assert_eq!(store.delete(), Ok(()));
+    }
+
+    #[test]
+    fn reasoning_replies() {
+        let mut data = json!({"model":"k-exaone-2026","choices":[{"finish_reason":"length","message":{"role":"assistant","content":null,"reasoning_content":"추론"}}]});
+        assert!(read_json(data.to_string().as_bytes(), VERIFY).is_ok());
+        for bad in ["null", "<html>", r#"{"error":{}}"#] {
+            assert!(read_json(bad.as_bytes(), VERIFY).is_err());
+        }
+        assert_eq!(check(200, data.to_string().as_bytes()), Ok("추론".into()));
+        data["choices"][0]["message"]["content"] = json!("답");
+        assert_eq!(check(200, data.to_string().as_bytes()), Ok("답".into()));
+        data["choices"][0]["message"] = json!({"role":"assistant"});
+        assert_eq!(check(200, data.to_string().as_bytes()), Err("token_limit"));
     }
 
     #[test]

@@ -36,11 +36,17 @@ const errors = {
   cancelled: "보내지 않았어요.",
   busy: "다른 작업을 처리 중이에요. 잠시 후 다시 시도하세요.",
   locked: "요청이 거부됐어요. 공문서 도우미를 닫고 말풍선에서 다시 열어 주세요.",
-  invalid_key: "개인 API 키가 없어요. 말풍선 > 설정에서 키를 등록해 주세요.",
+  cli_missing: "설치 필요 · CLI 설치 후 PATH를 확인하고 안도미를 다시 시작하세요.",
+  cli_login: "CLI에서 구독 또는 Google 계정으로 로그인한 뒤 다시 연결하세요. API 키 로그인은 지원하지 않습니다.",
+  cli_failed: "CLI 요청 실패 · 지원 버전, 계정 이용 한도와 네트워크를 확인하세요.",
+  cli_timeout: "CLI 응답 시간이 초과됐습니다. 로그인 상태와 연결을 확인하세요.",
+  invalid_key: "안도미 설정에서 AI 연결을 확인하세요.",
   authentication: "AI 서비스 인증에 실패했어요. 발급받은 키를 확인하세요.",
   rate_limit: "요청이 잠시 많습니다. 몇 초 뒤 다시 시도하세요.",
   connection: "AI 서비스에 연결할 수 없어요. 네트워크를 확인하세요.",
-  invalid_response: "AI 서비스 응답을 확인할 수 없어요.",
+  token_limit: "답변 전에 토큰 한도에 도달했습니다. 글을 줄여 다시 시도하세요.",
+  empty_reply: "AI가 빈 답변을 보냈습니다. 다시 시도하세요.",
+  invalid_response: "AI 응답 형식이 예상과 다르거나 크기 한도를 넘었어요.",
 };
 const GENERIC = "요청을 처리할 수 없어요. 잠시 후 다시 시도해 주세요.";
 const issueText = {

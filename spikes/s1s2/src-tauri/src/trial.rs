@@ -3,7 +3,6 @@ use crate::prefs::{Settings, REMIND_CHOICES};
 use crate::trial_ai::AiState;
 use crate::trial_store::{Request, Result, Store, View, Windows};
 use crate::{logic, native, to_screen};
-use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -20,8 +19,6 @@ pub struct Trial {
     compact: AtomicBool,
     /// Copy of the unlocked schedules for reminders. Emptied with the session.
     upcoming: Mutex<Vec<Upcoming>>,
-    /// Reminders waiting for the bubble to pick them up.
-    notices: Mutex<Vec<(String, i64)>>,
 }
 
 pub(crate) fn page(url: &tauri::Url, path: &str) -> bool {
@@ -82,7 +79,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 fn forget_schedules(app: &AppHandle) {
     let trial = app.state::<Trial>();
     lock(&trial.upcoming).clear();
-    lock(&trial.notices).clear();
+    dismiss(app, "reminder");
 }
 
 /// Records the schedules only while `store` is still the live session. The
@@ -147,7 +144,18 @@ fn position(win: &WebviewWindow) -> Result<logic::Tail> {
     Ok(tail)
 }
 
+fn position_reminder(win: &WebviewWindow) -> Option<()> {
+    let pet = win.get_webview_window("pet")?;
+    let rect = native::window_rect(&pet)?;
+    let screen = to_screen(&pet.current_monitor().ok()??);
+    native::place(win, logic::reminder(rect, screen));
+    Some(())
+}
+
 pub fn follow(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("reminder") {
+        position_reminder(&win);
+    }
     if let Some(win) = app.get_webview_window("trial") {
         if let Ok(tail) = position(&win) {
             let _ = win.emit("trial://bubble", tail);
@@ -167,7 +175,14 @@ pub async fn trial_bubble(win: WebviewWindow, compact: bool) -> Result<logic::Ta
 #[tauri::command]
 pub async fn trial_close(win: WebviewWindow) -> Result<()> {
     authorize(&win)?;
-    win.close().map_err(|_| "storage_error")
+    // Keep the unlocked store alive for opt-in reminders until idle/lock.
+    if win.state::<Settings>().get().remind_minutes.is_some()
+        && !lock(&win.state::<Trial>().upcoming).is_empty()
+    {
+        win.hide().map_err(|_| "storage_error")
+    } else {
+        win.close().map_err(|_| "storage_error")
+    }
 }
 
 pub fn show(app: &AppHandle) {
@@ -450,34 +465,31 @@ pub async fn calendar_lock(win: WebviewWindow) -> Result<&'static str> {
 // and times exist only inside the vault. The settings file keeps the lead time
 // and hashes of reminders already shown, never a title or a time.
 
-#[cfg(windows)]
-fn toast() -> windows::core::Result<()> {
-    use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
-    // SAFETY: this is the dedicated reminder thread. Release its apartment
-    // after the notification objects have been dropped on this same thread.
-    unsafe {
-        RoInitialize(RO_INIT_MULTITHREADED)?;
-    }
-    let result = show_toast();
-    unsafe {
-        RoUninitialize();
-    }
-    result
+fn reminder_local(url: &tauri::Url) -> bool {
+    page(url, "/reminder.html")
 }
-#[cfg(windows)]
-fn show_toast() -> windows::core::Result<()> {
-    use windows::{
-        core::HSTRING,
-        Data::Xml::Dom::XmlDocument,
-        UI::Notifications::{ToastNotification, ToastNotificationManager},
-    };
-    let xml = XmlDocument::new()?;
-    xml.LoadXml(&HSTRING::from(r#"<toast><visual><binding template="ToastGeneric"><text>안도미 일정 알림</text><text>말풍선에서 일정을 확인하세요.</text></binding></visual><audio src="ms-winsoundevent:Notification.Default"/></toast>"#))?;
-    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(
-        "kr.or.auc.andomi.spike-s1s2",
-    ))?
-    .Show(&ToastNotification::CreateToastNotification(&xml)?)
+
+#[tauri::command]
+pub async fn reminder_finish(win: WebviewWindow, open: bool) -> Result<()> {
+    if win.label() != "reminder" || !win.url().is_ok_and(|u| reminder_local(&u)) {
+        return Err("locked");
+    }
+    let app = win.app_handle().clone();
+    dismiss(&app, "reminder");
+    if open {
+        if let Some(panel) = app.get_webview_window("trial") {
+            let _ = panel.unminimize();
+            follow(&app);
+            let _ = panel.show();
+            let _ = panel.set_focus();
+            let _ = panel.emit("trial://agenda", ());
+        } else {
+            show(&app);
+        }
+    }
+    Ok(())
 }
+
 /// Called by the reminder thread every few seconds.
 pub fn remind(app: &AppHandle) {
     let settings = app.state::<Settings>();
@@ -487,11 +499,7 @@ pub fn remind(app: &AppHandle) {
     };
     let trial = app.state::<Trial>();
     let items = lock(&trial.upcoming);
-    let due: Vec<(Upcoming, i64)> =
-        assist::due(jiff::Timestamp::now(), &items, minutes, &prefs.fired)
-            .into_iter()
-            .map(|(item, left)| (item.clone(), left))
-            .collect();
+    let due = assist::due(jiff::Timestamp::now(), &items, minutes, &prefs.fired);
     if due.is_empty() {
         return;
     }
@@ -500,44 +508,38 @@ pub fn remind(app: &AppHandle) {
             p.mark_fired(assist::reminder_key(item));
         }
     });
-    lock(&trial.notices).extend(due.iter().map(|(item, left)| (item.id.clone(), *left)));
     drop(items);
     #[cfg(windows)]
-    if toast().is_err() {
-        // SAFETY: fixed system sound, no pointers.
-        unsafe {
-            windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40);
-        }
+    // SAFETY: fixed system sound, no pointers.
+    unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40);
     }
     log(app, "reminder");
-    match app.get_webview_window("trial") {
-        // Keep whatever the user is typing; the page shows the reminder on top.
-        Some(win) => {
-            let _ = win.unminimize();
-            follow(app);
+    // A separate, title-free window leaves any open editor or draft alone.
+    dismiss(app, "reminder");
+    if let Ok(win) =
+        WebviewWindowBuilder::new(app, "reminder", WebviewUrl::App("reminder.html".into()))
+            .title("안도미 일정 알림")
+            .inner_size(202., 66.)
+            .visible(false)
+            .focused(false)
+            .focusable(false)
+            .transparent(true)
+            .decorations(false)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .on_navigation(reminder_local)
+            .disable_drag_drop_handler()
+            .build()
+    {
+        if position_reminder(&win).is_some() && !lock(&trial.upcoming).is_empty() {
             let _ = win.show();
-            let _ = win.emit("trial://reminder", ());
+        } else {
+            let _ = win.destroy();
         }
-        // The new page takes the reminders when it loads.
-        None => show(app),
     }
-}
-
-#[tauri::command]
-pub async fn reminder_take(win: WebviewWindow) -> Result<Vec<Value>> {
-    authorize(&win)?;
-    // Resolve queued IDs only against the current unlocked, incomplete set.
-    let trial = win.state::<Trial>();
-    let items = lock(&trial.upcoming);
-    let queued = std::mem::take(&mut *lock(&trial.notices));
-    let pending: std::collections::HashMap<_, _> = queued.into_iter().collect();
-    Ok(items
-        .iter()
-        .filter_map(|item| {
-            let left = pending.get(&item.id)?;
-            Some(json!({"title":item.title,"startAt":item.start_at,"minutesLeft":left}))
-        })
-        .collect())
 }
 
 #[tauri::command]
