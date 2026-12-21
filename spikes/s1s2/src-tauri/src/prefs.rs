@@ -6,11 +6,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// Minutes before the start; `None` (the default) sends no reminders.
+/// Minutes before the start; `None` sends no reminders.
 pub const REMIND_CHOICES: [u32; 6] = [0, 5, 10, 15, 30, 60];
 const MAX_FIRED: usize = 500;
 
-#[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Prefs {
     pub ai_consent: bool,
@@ -19,8 +19,18 @@ pub struct Prefs {
     pub fired: Vec<String>,
 }
 
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            ai_consent: false,
+            remind_minutes: Some(10),
+            fired: Vec::new(),
+        }
+    }
+}
+
 impl Prefs {
-    /// A missing or unreadable file yields the defaults (no consent, no reminders).
+    /// A missing or unreadable file yields the defaults (no consent, ten minutes).
     pub fn load(path: &Path) -> Self {
         let mut prefs: Prefs = std::fs::read(path)
             .ok()
@@ -124,6 +134,8 @@ mod tests {
     fn broken_or_unknown_values_fall_back_to_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
+        std::fs::write(&path, br#"{"remindMinutes":null}"#).unwrap();
+        assert_eq!(Prefs::load(&path).remind_minutes, None);
         std::fs::write(&path, b"{not json").unwrap();
         assert_eq!(Prefs::load(&path), Prefs::default());
         std::fs::write(&path, br#"{"aiConsent":true,"remindMinutes":7}"#).unwrap();

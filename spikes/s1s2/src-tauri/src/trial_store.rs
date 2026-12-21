@@ -61,16 +61,21 @@ pub struct View {
 }
 
 impl View {
-    /// Schedules for the reminder thread; `None` while locked or empty.
-    pub fn upcoming(&self) -> Option<Vec<crate::assist::Upcoming>> {
+    /// A locked view has no schedule data. Only an unlocked view can cancel
+    /// reminders, including when the last schedule has been completed.
+    pub fn refresh_reminders(&self, queue: &mut Vec<crate::assist::Upcoming>) {
+        if let Some(items) = self.upcoming() {
+            *queue = items;
+        }
+    }
+
+    fn upcoming(&self) -> Option<Vec<crate::assist::Upcoming>> {
         (self.state == "unlocked").then(|| {
             self.items
                 .iter()
                 .filter(|item| !item.completed)
-                .map(|item| crate::assist::Upcoming {
-                    id: item.id.clone(),
-                    title: item.title.clone(),
-                    start_at: item.start_at.clone(),
+                .filter_map(|item| {
+                    crate::assist::Upcoming::new(&item.id, &item.title, &item.start_at)
                 })
                 .collect()
         })
@@ -533,6 +538,36 @@ mod tests {
             assert!(!valid("연습", bad), "{bad}");
         }
         assert!(valid("연습", "2028-02-29T00:00:00+09:00"));
+    }
+
+    #[test]
+    fn first_schedule_survives_lock_for_reminders() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("v.vault"));
+        store
+            .execute(Create(secret("a"), secret("a")), never)
+            .unwrap();
+        let mut queue = Vec::new();
+        store
+            .execute(Add("비공개".into(), START.into()), never)
+            .unwrap()
+            .refresh_reminders(&mut queue);
+        store
+            .execute(Lock, never)
+            .unwrap()
+            .refresh_reminders(&mut queue);
+        assert!(!format!("{queue:?}").contains("비공개"));
+        let mut prefs = crate::prefs::Prefs::default();
+        let now = START
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .checked_sub(jiff::SignedDuration::from_secs(600))
+            .unwrap();
+        let minutes = prefs.remind_minutes.unwrap();
+        let due = crate::assist::due(now, &queue, minutes, &prefs.fired);
+        assert_eq!(due[0].1, 10);
+        prefs.mark_fired(due[0].0.key.clone());
+        assert!(crate::assist::due(now, &queue, minutes, &prefs.fired).is_empty());
     }
 
     #[test]

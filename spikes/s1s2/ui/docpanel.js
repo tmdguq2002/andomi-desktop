@@ -693,6 +693,32 @@ function encode(bytes) {
 function decode(data) {
   return Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
 }
+const writingMotion = $("writing-motion");
+writingMotion.checked = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+try {
+  const saved = localStorage.getItem("writing-motion");
+  if (saved !== null) writingMotion.checked = saved === "true";
+} catch { /* Per-window preference when storage is disabled. */ }
+writingMotion.onchange = () => {
+  try { localStorage.setItem("writing-motion", String(writingMotion.checked)); } catch {}
+};
+
+// Install the mask while the new frame is still hidden. Never block opening
+// a valid document if Studio cannot provide the optional animation.
+function prepareWriting(frame) {
+  return new Promise(resolve => {
+    const {port1, port2} = new MessageChannel();
+    const finish = () => {
+      clearTimeout(timer);
+      port1.close();
+      resolve();
+    };
+    const timer = setTimeout(finish, 500);
+    port1.onmessage = finish;
+    frame.contentWindow.postMessage("andomi-writing", "http://studio.localhost", [port2]);
+  });
+}
+
 // Keep the original editor and its Rust write target until loading succeeds.
 async function load(data, kind, source = null) {
   const next = make("div", "surface staging");
@@ -707,6 +733,9 @@ async function load(data, kind, source = null) {
     candidate?.destroy();
     next.remove();
     throw "studio";
+  }
+  if (kind === "markdown" && writingMotion.checked) {
+    try { await prepareWriting(next.querySelector("iframe")); } catch { /* Optional effect. */ }
   }
   editor?.destroy();
   surface?.remove();

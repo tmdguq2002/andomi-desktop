@@ -131,15 +131,26 @@ pub fn parse_draft(reply: &str, today: Date) -> Option<Draft> {
 /// A schedule as the reminder thread sees it (from an unlocked vault view).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upcoming {
-    pub id: String,
-    pub title: String,
-    pub start_at: String,
+    pub key: String,
+    start: Timestamp,
 }
 
-/// FNV-1a: stable across Rust versions and reveals neither the id nor the time.
-pub fn reminder_key(item: &Upcoming) -> String {
+impl Upcoming {
+    pub fn new(id: &str, title: &str, start_at: &str) -> Option<Self> {
+        if title.ends_with(ALL_DAY) {
+            return None;
+        }
+        Some(Self {
+            key: reminder_key(id, start_at),
+            start: start_at.parse().ok()?,
+        })
+    }
+}
+
+// Keep the existing deduplication keys across upgrades.
+fn reminder_key(id: &str, start_at: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in item.id.bytes().chain(*b"@").chain(item.start_at.bytes()) {
+    for b in id.bytes().chain(*b"@").chain(start_at.bytes()) {
         hash ^= u64::from(b);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
@@ -159,15 +170,12 @@ pub fn due<'a>(
     items
         .iter()
         .filter_map(|item| {
-            if item.title.ends_with(ALL_DAY) {
-                return None;
-            }
-            let start: Timestamp = item.start_at.parse().ok()?;
+            let start = item.start;
             let alert = start
                 .checked_sub((i64::from(minutes) * 60).seconds())
                 .ok()?;
             let late = start.checked_add(60.seconds()).ok()?;
-            if now < alert || now >= late || fired.contains(&reminder_key(item)) {
+            if now < alert || now >= late || fired.contains(&item.key) {
                 return None;
             }
             let left = (start.as_second() - now.as_second()).max(0);
@@ -266,11 +274,8 @@ mod tests {
 
     #[test]
     fn reminders_fire_once_inside_the_window() {
-        let item = Upcoming {
-            id: "6f1c2f9e-3a52-4b8e-9d7e-2f0c6a1b5c3d".into(),
-            title: "주간회의".into(),
-            start_at: "2026-12-19T13:00:00+09:00".into(),
-        };
+        let id = "6f1c2f9e-3a52-4b8e-9d7e-2f0c6a1b5c3d";
+        let item = Upcoming::new(id, "주간회의", "2026-12-19T13:00:00+09:00").unwrap();
         let items = [item.clone()];
         let at = |h: i8, m: i8, s: i8| {
             date(2026, 12, 19)
@@ -287,27 +292,12 @@ mod tests {
         assert_eq!(due(at(13, 0, 59), &items, 0, &[]).len(), 1);
         assert!(due(at(13, 1, 0), &items, 0, &[]).is_empty());
         // Already shown: never again, also after a restart.
-        let fired = vec![reminder_key(&item)];
+        let fired = vec![item.key.clone()];
         assert!(due(at(12, 55, 0), &items, 10, &fired).is_empty());
         // Moving the schedule gives it a new key.
-        let moved = Upcoming {
-            start_at: "2026-12-19T14:00:00+09:00".into(),
-            ..item.clone()
-        };
-        assert_ne!(reminder_key(&moved), reminder_key(&item));
-        assert_eq!(reminder_key(&item).len(), 16);
-        assert!(!reminder_key(&item).contains("2026"));
-        // All-day entries sit at 00:00 and are never reminded.
-        let all_day = [Upcoming {
-            title: "워크숍 (종일)".into(),
-            start_at: "2026-12-20T00:00:00+09:00".into(),
-            ..item.clone()
-        }];
-        let midnight = date(2026, 12, 20)
-            .at(0, 0, 0, 0)
-            .in_tz(ZONE)
-            .unwrap()
-            .timestamp();
-        assert!(due(midnight, &all_day, 0, &[]).is_empty());
+        let moved = Upcoming::new(id, "주간회의", "2026-12-19T14:00:00+09:00").unwrap();
+        assert_ne!(moved.key, item.key);
+        assert_eq!(item.key.len(), 16);
+        assert!(Upcoming::new(id, "워크숍 (종일)", "2026-12-20T00:00:00+09:00").is_none());
     }
 }

@@ -99,6 +99,17 @@ try {
       await new Promise(resolve => setTimeout(resolve, 900));
       await shot("bold");
     }
+    await page.evaluate(async data => {
+      const el = document.querySelector("iframe");
+      el.width = 930;
+      el.height = 980;
+      await editor.loadFile(Uint8Array.from(atob(data), c => c.charCodeAt(0)), "cover.hwpx", {skipUnsavedGuard:true});
+      const {port2} = new MessageChannel();
+      el.contentWindow.postMessage("andomi-writing", "http://studio.localhost", [port2]);
+    }, read(samples + "/cover.hwpx").toString("base64"));
+    await frame.waitForSelector(".andomi-writing", {visible:true, timeout:2500});
+    await frame.evaluate(() => window.dispatchEvent(new Event("wheel")));
+    assert.equal(await frame.$(".andomi-writing"), null);
     const auc = {};
     for (const kind of ["yoji", "report", "report_b", "gongmun"]) {
       auc[kind] = read(samples + "/auc-" + kind + ".hwpx").toString("base64");
@@ -117,7 +128,10 @@ try {
       JSON.parse(read(ui + "../../../crates/andomi-docfmt/templates/" + id + ".json", "utf8")));
     await page.evaluateOnNewDocument(data => { window.__docTemplates = data; }, forms);
     await page.evaluateOnNewDocument(read(ui + "../dev/docpanel-stub.js", "utf8"));
+    await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
     await page.goto(host + "/docpanel.html");
+    assert.equal(await page.$eval("#writing-motion", el => el.checked), false);
+    await page.emulateMediaFeatures([]);
     await page.evaluate((fixture) => Object.assign(window.__docStub, fixture), {
       auc,
       blank: read(samples + "/blank.hwpx").toString("base64"),
@@ -267,10 +281,26 @@ try {
     await click("#confirm-send");
     await visible("#md[open]");
     assert.equal(await page.$eval("#md-auc", el => el.checked), true);
+    await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
+    await click("#writing-motion");
+    assert.equal(await page.$eval("#writing-motion", el => el.checked), true);
     await click("#md-save:enabled");
     await click("#ask-yes");
     await page.waitForFunction(() => !document.querySelector("#md").open);
     assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_create").at(-1).args.form.kind), "report_b");
+    const writing = page.frames().find(f => f.url().startsWith(studio));
+    await writing.waitForSelector(".andomi-writing + span", {visible:true, timeout:2000});
+    assert.equal(await writing.$eval(".andomi-writing + span", el => el.innerText), "↖ 안도미");
+    const position = () => writing.$eval(".andomi-writing + span", el => [el.style.left, el.style.top]);
+    const first = await position();
+    await shot("writing-start");
+    await new Promise(resolve => setTimeout(resolve, 620));
+    assert.notDeepEqual(await position(), first);
+    await shot("writing-middle");
+    await writing.waitForSelector(".andomi-writing", {hidden:true, timeout:4000});
+    await shot("writing-end");
+    await page.emulateMediaFeatures([]);
+    console.log("new report_b writing motion passed");
     await menu("md");
     await page.evaluate(() => __docStub.emit("docs://cleared"));
     assert.equal(await page.evaluate(() => document.querySelector("#md-text").value), "");
@@ -314,10 +344,15 @@ try {
           window.savedProvider = args.provider;
           return "saved";
         }
+        if (name === "reminder_get") return 10;
+        if (name === "trial_add") {
+          window.alertAt = Date.parse(args.startAt) - 600000;
+          return {state:"unlocked",items:[{id:"first",...args}]};
+        }
         if (name === "schedule_complete") return {state:"unlocked", items:[{...item, completed:args.completed}]};
         return {
           ai_provider:window.savedProvider || "google", account_installed:window.installed || args?.provider !== "claudecode", exaone_key_status: location.search ? "none" : "saved", trial_bubble: { side: "top", offset: 100 },
-          docs_show: "ok", trial_status: { state: "unlocked", items: [item] },
+          docs_show: "ok", trial_status: { state: "unlocked", items: location.hash ? [] : [item] },
           update_check: {current:"1.0.0",latest:"1.1.0",newer:true},
           ai_consent_status: true, exaone_schedule: { title: "회의", date: "2027-01-01", allDay: true },
         }[name];
@@ -426,11 +461,29 @@ try {
       if (name === "reminder_finish") window.openedPanel = args.open;
     }}};
   });
+  await page.goto(host + "/trial.html#first");
+  await page.waitForSelector('[aria-controls="agenda"]', {visible:true});
+  await page.click('[aria-controls="agenda"]');
+  await page.waitForSelector("#add:enabled", {visible:true});
+  assert.equal(await page.$eval("#remind", el => el.value), "10");
+  await page.type("#title", "비공개 회의");
+  await page.$eval("#start", el => el.value = "2099-01-01T09:00");
+  await page.click("#add");
+  await page.waitForSelector("#items button", {visible:true});
+  await page.click("#lock");
+  await page.waitForFunction(() => requests.includes("trial_lock"));
+  const reminderAt = await page.evaluate(() => window.alertAt);
+  assert.equal(reminderAt, Date.parse("2099-01-01T08:50:00+09:00"));
+  assert.equal(await page.$eval("body", el => el.innerText.includes("비공개 회의")), false);
   await page.setViewport({width:202, height:66});
   for (const click of [true, false]) {
     await page.goto(host + "/reminder.html");
     assert.equal(await page.$("#home"), null);
-    if (click) await page.click("button");
+    assert.equal(await page.$eval("button", el => el.innerText), "일정 알림 · 확인하기 ›");
+    if (click) {
+      await shot("reminder");
+      await page.click("button");
+    }
     await page.waitForFunction(expected => window.openedPanel === expected, {}, click);
   }
   console.log("first launch, account setup and reminder click/expiry passed");

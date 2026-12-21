@@ -17,7 +17,7 @@ const CHANGED: &str = "calendar://changed";
 pub struct Trial {
     windows: Mutex<Windows>,
     compact: AtomicBool,
-    /// Copy of the unlocked schedules for reminders. Emptied with the session.
+    /// Process-only timestamps and opaque keys. No vault session needed.
     upcoming: Mutex<Vec<Upcoming>>,
 }
 
@@ -65,30 +65,19 @@ fn windows(app: &AppHandle) -> MutexGuard<'_, Windows> {
 }
 
 fn release(app: &AppHandle, label: &str) {
-    let mut windows = windows(app);
-    windows.release(label);
-    if windows.current().is_err() {
-        forget_schedules(app);
-    }
+    windows(app).release(label);
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn forget_schedules(app: &AppHandle) {
-    let trial = app.state::<Trial>();
-    lock(&trial.upcoming).clear();
-    dismiss(app, "reminder");
-}
-
-/// Records the schedules only while `store` is still the live session. The
-/// windows guard is held while writing, and lock/clear forget again after
-/// replacing the store, so a late result can never bring back a wiped copy.
+// Only an unlocked view from the live store may replace the queue.
+// A locked view preserves it, an unlocked empty view clears it.
 fn remember(app: &AppHandle, store: &Arc<Store>, view: &View) {
     let windows = windows(app);
     if windows.check(store).is_ok() {
-        *lock(&app.state::<Trial>().upcoming) = view.upcoming().unwrap_or_default();
+        view.refresh_reminders(&mut lock(&app.state::<Trial>().upcoming));
     }
 }
 
@@ -107,11 +96,9 @@ fn dismiss(app: &AppHandle, label: &str) {
 }
 
 pub fn clear(app: &AppHandle) {
-    forget_schedules(app);
     app.state::<AiState>().clear();
     crate::docs_helper::clear(app);
     windows(app).clear();
-    forget_schedules(app);
     dismiss(app, "calendar");
     dismiss(app, "trial");
 }
@@ -119,11 +106,9 @@ pub fn clear(app: &AppHandle) {
 // Revocation invalidates pending vault operations and gives the still-open
 // window a fresh, locked store. No old completion may republish its session.
 pub fn lock_session(app: &AppHandle) {
-    forget_schedules(app);
     app.state::<AiState>().clear();
     crate::docs_helper::clear(app);
     windows(app).lock_session();
-    forget_schedules(app);
     dismiss(app, "calendar");
 }
 
@@ -175,14 +160,7 @@ pub async fn trial_bubble(win: WebviewWindow, compact: bool) -> Result<logic::Ta
 #[tauri::command]
 pub async fn trial_close(win: WebviewWindow) -> Result<()> {
     authorize(&win)?;
-    // Keep the unlocked store alive for opt-in reminders until idle/lock.
-    if win.state::<Settings>().get().remind_minutes.is_some()
-        && !lock(&win.state::<Trial>().upcoming).is_empty()
-    {
-        win.hide().map_err(|_| "storage_error")
-    } else {
-        win.close().map_err(|_| "storage_error")
-    }
+    win.close().map_err(|_| "storage_error")
 }
 
 pub fn show(app: &AppHandle) {
@@ -461,10 +439,6 @@ pub async fn calendar_lock(win: WebviewWindow) -> Result<&'static str> {
     Ok("ok")
 }
 
-// Reminders. They only run while a session is unlocked, because the titles
-// and times exist only inside the vault. The settings file keeps the lead time
-// and hashes of reminders already shown, never a title or a time.
-
 fn reminder_local(url: &tauri::Url) -> bool {
     page(url, "/reminder.html")
 }
@@ -498,23 +472,16 @@ pub fn remind(app: &AppHandle) {
         return;
     };
     let trial = app.state::<Trial>();
-    let items = lock(&trial.upcoming);
-    let due = assist::due(jiff::Timestamp::now(), &items, minutes, &prefs.fired);
-    if due.is_empty() {
+    if assist::due(
+        jiff::Timestamp::now(),
+        &lock(&trial.upcoming),
+        minutes,
+        &prefs.fired,
+    )
+    .is_empty()
+    {
         return;
     }
-    settings.record(|p| {
-        for (item, _) in &due {
-            p.mark_fired(assist::reminder_key(item));
-        }
-    });
-    drop(items);
-    #[cfg(windows)]
-    // SAFETY: fixed system sound, no pointers.
-    unsafe {
-        windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40);
-    }
-    log(app, "reminder");
     // A separate, title-free window leaves any open editor or draft alone.
     dismiss(app, "reminder");
     if let Ok(win) =
@@ -534,11 +501,44 @@ pub fn remind(app: &AppHandle) {
             .disable_drag_drop_handler()
             .build()
     {
-        if position_reminder(&win).is_some() && !lock(&trial.upcoming).is_empty() {
-            let _ = win.show();
-        } else {
-            let _ = win.destroy();
+        if position_reminder(&win).is_none() {
+            if let Some(monitor) = win.primary_monitor().ok().flatten() {
+                let screen = to_screen(&monitor);
+                let w = screen.work;
+                native::place(
+                    &win,
+                    logic::reminder(logic::Rect::new(w.x + w.w, w.y + w.h, 0, 0), screen),
+                );
+            } else {
+                let _ = win.center();
+            }
         }
+        let current = settings.get();
+        // The schedule may have changed while WebView2 was starting.
+        let keys: Vec<_> = assist::due(
+            jiff::Timestamp::now(),
+            &lock(&trial.upcoming),
+            minutes,
+            &current.fired,
+        )
+        .into_iter()
+        .map(|(item, _)| item.key.clone())
+        .collect();
+        if current.remind_minutes != Some(minutes) || keys.is_empty() || win.show().is_err() {
+            let _ = win.destroy();
+            return;
+        }
+        settings.record(|p| {
+            for key in keys {
+                p.mark_fired(key);
+            }
+        });
+        #[cfg(windows)]
+        // SAFETY: fixed system sound, no pointers.
+        unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40);
+        }
+        log(app, "reminder");
     }
 }
 

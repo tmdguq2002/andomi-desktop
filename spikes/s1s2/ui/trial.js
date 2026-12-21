@@ -683,7 +683,6 @@ $("draft").onsubmit = e => {
   });
 };
 
-// Reminders arrive from the reminder thread while the store is unlocked.
 const remindLabel = m => m === 0 ? "시작 시각에" : m === 60 ? "1시간 전에" : m + "분 전에";
 async function loadRemind() {
   const minutes = await invoke("reminder_get");
