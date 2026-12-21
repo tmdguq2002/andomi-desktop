@@ -298,11 +298,22 @@ try {
       event: { listen() {} },
       core: { async invoke(name, args) {
         requests.push(name);
+        if (name === "account_action") {
+          requests.push(args.action + "-" + args.provider);
+          if (args.action === "login") return new Promise((resolve, reject) => {
+            window.finishLogin = resolve;
+            window.stopLogin = reject;
+          });
+          if (args.action === "install") window.installed = true;
+          return;
+        }
+        if (name === "account_cancel") return window.stopLogin("login_cancelled");
+        if (name === "exaone_key_delete") return "none";
         const item = {id:"abc", title:"알림 시험", startAt:"2099-01-01T09:00:00+09:00"};
         if (name === "exaone_key_save" && args.provider === "google" && args.key === "") return "saved";
         if (name === "schedule_complete") return {state:"unlocked", items:[{...item, completed:args.completed}]};
         return {
-          ai_provider:"google", account_installed:args?.provider !== "claudecode", exaone_key_status: location.search ? "none" : "saved", trial_bubble: { side: "top", offset: 100 },
+          ai_provider:"google", account_installed:window.installed || args?.provider !== "claudecode", exaone_key_status: location.search ? "none" : "saved", trial_bubble: { side: "top", offset: 100 },
           docs_show: "ok", trial_status: { state: "unlocked", items: [item] },
           update_check: {current:"1.0.0",latest:"1.1.0",newer:true},
           ai_consent_status: true, exaone_schedule: { title: "회의", date: "2027-01-01", allDay: true },
@@ -353,14 +364,35 @@ try {
   console.log("menu, completion, schedule preview, provider switch and update cancellation passed");
   await page.goto(host + "/trial.html?first");
   await page.waitForSelector("#key:enabled", {visible:true});
-  for (const id of ["codex","claudecode","google"]) {
+  for (const [id, label] of [["codex","ChatGPT"],["claudecode","Claude"],["google","Google"]]) {
     await page.select("#provider", id);
     assert.equal(await page.$eval("#key", el => el.hidden), true);
-    assert.match(await page.$eval("#connect-help", el => el.textContent), /login|Login/);
+    if (id === "claudecode") {
+      await page.click("#install");
+      await page.click("#cancel");
+      assert.equal(await page.evaluate(() => requests.includes("install-claudecode")), false);
+      await page.click("#install");
+      await page.click("#accept");
+      await page.waitForFunction(() => requests.includes("install-claudecode"));
+    }
+    await page.waitForSelector("#save:enabled", {visible:true});
+    assert.equal(await page.$eval("#save", el => el.textContent), label + "로 로그인");
+    await page.click("#save");
+    await page.waitForSelector("#login-cancel:enabled", {visible:true});
+    assert.equal(await page.evaluate(id => requests.includes("login-" + id), id), true);
+    assert.equal(await page.evaluate(() => requests.includes("exaone_key_save")), false);
+    if (id === "codex") await page.click("#login-cancel");
+    else if (id === "claudecode") await page.evaluate(() => stopLogin("cli_timeout"));
+    else await page.evaluate(() => finishLogin());
+    if (id !== "google") await page.waitForFunction(word => document.querySelector("#feedback").textContent.includes(word), {}, id === "codex" ? "취소" : "초과");
   }
-  await page.waitForSelector("#save:enabled");
-  await page.click("#save");
   await page.waitForSelector("#home", {visible:true});
+  await page.click('[aria-controls="ai"]');
+  await page.click("#logout");
+  await page.click("#accept");
+  await page.waitForFunction(() => requests.includes("logout-google"));
+  assert.equal(await page.evaluate(() => requests.includes("exaone_key_delete")), true);
+  console.log("account installation, browser login, cancellation, timeout and logout passed");
   await page.evaluateOnNewDocument(() => {
     if (!location.pathname.endsWith("/reminder.html")) return;
     window.__TAURI__ = {core:{async invoke(name, args) {

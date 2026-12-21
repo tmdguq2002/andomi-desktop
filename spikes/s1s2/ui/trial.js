@@ -17,8 +17,12 @@ const errors = {
   already_exists: "기존 데이터를 덮어쓸 수 없습니다. 저장 위치와 저장소 상태를 확인하세요.",
   cancelled: "작업을 취소했습니다.",
   storage_error: "저장소나 파일에 접근할 수 없습니다. 위치와 권한을 확인하세요.",
-  cli_missing: "설치 필요 · CLI 설치 후 PATH를 확인하고 안도미를 다시 시작하세요.",
-  cli_login: "CLI에서 구독 또는 Google 계정으로 로그인한 뒤 다시 연결하세요. API 키 로그인은 지원하지 않습니다.",
+  cli_missing: "로그인 도구를 실행할 수 없습니다. 서비스를 다시 선택해 설치 상태를 확인하세요.",
+  install_failed: "설치에 실패했습니다. 인터넷 연결과 디스크 공간을 확인한 뒤 다시 시도하세요.",
+  install_integrity: "공식 배포 파일의 해시가 일치하지 않아 설치를 중단했습니다.",
+  install_platform: "자동 설치는 Windows x64에서 지원합니다.",
+  login_cancelled: "로그인을 취소했습니다. 브라우저 탭을 닫아 주세요.",
+  cli_login: "계정을 확인하지 못했습니다. 로그인 버튼을 다시 눌러 주세요. API 키 로그인은 지원하지 않습니다.",
   cli_failed: "CLI 요청 실패 · 지원 버전, 계정 이용 한도와 네트워크를 확인하세요.",
   cli_timeout: "CLI 응답 시간이 초과됐습니다. 로그인 상태와 연결을 확인하세요.",
   invalid_key: "안도미 설정에서 AI 연결을 확인하세요.",
@@ -41,11 +45,13 @@ const errors = {
 };
 // Any failure of "키 삭제" may leave the key in Credential Manager.
 const deleteFailed = "연결 정보가 이 PC에 남아 있을 수 있어요. 다시 해제해 주세요.";
-const instructions = {
-  codex:"Codex CLI (codex.exe) 설치 후 터미널에서 codex login → ChatGPT로 로그인하세요. 무료 계정은 Codex 이용 권한과 한도를 확인하세요.",
-  google:"Node.js 22 이상과 Gemini CLI (npm install -g @google/gemini-cli)가 필요합니다. 터미널에서 gemini → Login with Google을 선택하세요. 개인 계정은 무료 한도가 있습니다.",
-  claudecode:"Claude Code (claude.exe) 설치 후 터미널에서 claude auth login으로 로그인하세요. Claude Code 이용 가능한 유료 구독 또는 조직 좌석을 준비하세요."
+const accounts = {
+  codex: ["ChatGPT", "Codex CLI 0.179.0 (Apache-2.0)"],
+  google: ["Google", "Gemini CLI Core 0.74.1 (Apache-2.0) 및 Node.js 22.23.5 (MIT 등)"],
+  claudecode: ["Claude", "Claude Code 2.1.353 (Anthropic 이용약관 적용)"]
 };
+let loggingIn = false;
+let checking = false;
 const legacy = {openai:"GPT", gemini:"Gemini", claude:"Claude"};
 let state = "unknown";
 let activeProvider = "exaone";
@@ -58,13 +64,15 @@ $("provider").onchange = async () => {
   const api = provider === "exaone";
   for (const el of document.querySelectorAll('.guide, label[for="key"], #key')) el.hidden = !api;
   installed = api;
-  $("connect-help").textContent = api ? "API 키 확인 요청을 한 번 보내고 이 Windows 계정의 자격 증명 관리자에 저장합니다. 이용 요금이 발생할 수 있어요." : instructions[provider];
+  checking = !api;
+  $("connect-help").textContent = api ? "API 키 확인 요청을 한 번 보내고 이 Windows 계정의 자격 증명 관리자에 저장합니다. 이용 요금이 발생할 수 있어요." : "기본 브라우저에서 로그인하세요. 이미 로그인한 계정은 그대로 연결될 수 있습니다.";
   render();
   if (api) return;
   const found = await invoke("account_installed", {provider}).catch(() => false);
   if (provider !== $("provider").value) return;
+  checking = false;
   installed = found;
-  if (!found) $("connect-help").textContent = "설치 필요 · " + instructions[provider] + " 설치 후 안도미를 다시 시작하세요.";
+  if (!found) $("connect-help").textContent = "설치 필요 · " + accounts[provider][1];
   render();
 };
 let keyStatus = "unknown";
@@ -189,9 +197,15 @@ function render() {
   $("key-note").textContent = registered
     ? "새 연결은 기존 연결을 교체합니다. 연결을 해제하면 일정도 잠깁니다."
     : "AI를 연결하면 내 일정과 공문서 도우미를 사용할 수 있어요.";
-  $("save").textContent = $("provider").value === "exaone" ? "키 확인 및 저장" : "로그인 확인 및 연결";
+  const account = accounts[$("provider").value];
+  $("save").textContent = account ? account[0] + "로 로그인" : "키 확인 및 저장";
+  $("install").hidden = checking || installed;
+  $("login-cancel").hidden = !loggingIn;
+  $("logout").hidden = !account || !installed || loggingIn;
+  $("save").hidden = loggingIn || !installed;
   $("test").hidden = $("delete").hidden = !registered;
   for (const el of document.querySelectorAll("#menu, #lock, #content :is(button,input,textarea,select)")) el.disabled = busy;
+  $("login-cancel").disabled = !loggingIn;
   $("save").disabled = busy || !installed;
   if (!$("draft").hidden) {
     $("draft-start").disabled = $("draft-end").disabled = busy || $("draft-allday").checked;
@@ -440,9 +454,43 @@ $("update").onclick = () => run(async () => {
     () => run(() => invoke("update_install", {version:result.latest}), "다운로드 및 서명 확인 중…"));
   return "";
 }, "GitHub에서 확인 중…");
+$("install").onclick = () => {
+  const provider = $("provider").value;
+  ask("로그인 도구를 설치할까요?", accounts[provider][1] + "을 공식 npm 저장소 또는 nodejs.org에서 받아 무결성을 확인하고 이 Windows 사용자 폴더에 설치합니다. 관리자 권한은 필요하지 않습니다.", "설치", () => run(async () => {
+    await invoke("account_action", {provider, action:"install"});
+    await $("provider").onchange();
+    if (!installed) throw "install_failed";
+    return "설치했습니다. 로그인 버튼을 눌러 주세요.";
+  }, "다운로드 및 설치 중…"));
+};
+$("login-cancel").onclick = () => invoke("account_cancel").catch(() => notice("취소 요청에 실패했습니다.", true));
+$("logout").onclick = () => {
+  const provider = $("provider").value;
+  const linked = keyStatus === "saved" && activeProvider === provider;
+  ask(accounts[provider][0] + "에서 로그아웃할까요?", "이 PC의 같은 로그인 도구를 사용하는 다른 앱에도 영향을 줍니다." + (linked ? " 먼저 안도미 연결을 해제하고 일정을 잠급니다." : ""), "로그아웃", () => run(async () => {
+    if (linked) {
+      await keyRequest("delete");
+      forget();
+      $("provider").value = provider;
+      await $("provider").onchange();
+    }
+    await invoke("account_action", {provider, action:"logout"});
+    return "이 PC의 로그인 도구에서 로그아웃했습니다.";
+  }, "로그아웃 중…", "로그아웃을 완료하지 못했습니다. 연결 상태를 확인하고 다시 시도하세요."));
+};
 $("save").onclick = () => run(async () => {
   const provider = $("provider").value;
   if (provider !== "exaone") {
+    loggingIn = true;
+    render();
+    notice("기본 브라우저에서 로그인을 마쳐 주세요. 최대 5분간 기다립니다.");
+    try {
+      await invoke("account_action", {provider, action:"login"});
+    } finally {
+      loggingIn = false;
+      render();
+    }
+    notice("로그인 상태를 확인하고 있어요…");
     await keyRequest("save", {key:"", provider});
     clearProposal();
     page = "home";
@@ -464,7 +512,7 @@ $("save").onclick = () => run(async () => {
 }, "AI 연결을 확인하고 있어요…");
 $("delete").onclick = () => {
   clearInputs();
-  ask("AI 연결을 해제할까요?", "이 PC의 안도미 연결 정보를 삭제하고 일정을 잠급니다. CLI 로그아웃과 키 폐기는 각 서비스에서 진행하세요.", "연결 해제", () => run(async () => {
+  ask("AI 연결을 해제할까요?", "이 PC의 안도미 연결 정보를 삭제하고 일정을 잠급니다. 계정 로그아웃은 별도 버튼을 사용하세요.", "연결 해제", () => run(async () => {
     await keyRequest("delete");
     forget();
     return "연결을 해제하고 일정을 잠갔습니다.";

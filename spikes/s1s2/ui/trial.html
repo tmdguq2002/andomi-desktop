@@ -114,7 +114,13 @@
     </div>
     <label for="key">본인이 발급받은 키</label>
     <input type="password" id="key" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <div class="row actions"><button id="save" class="primary">저장하고 시작하기</button><button id="delete" hidden>연결 해제</button></div>
+    <button id="install" class="wide primary" hidden>설치</button>
+    <button id="login-cancel" class="wide" hidden>로그인 취소</button>
+    <button id="save" class="wide primary">저장하고 시작하기</button>
+    <div class="row actions">
+      <button id="logout" hidden>로그아웃</button>
+      <button id="delete" hidden>연결 해제</button>
+    </div>
     <button id="test" class="wide" hidden>연결 시험</button>
     <button id="update" class="wide">GitHub에서 업데이트 확인</button>
   </section>

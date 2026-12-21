@@ -491,6 +491,8 @@ fn main() {
             trial_ai::ai_consent_save,
             trial_ai::ai_provider,
             account::account_installed,
+            account::account_action,
+            account::account_cancel,
             trial_ai::exaone_key_status,
             trial_ai::exaone_key_save,
             trial_ai::exaone_key_delete,
