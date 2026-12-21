@@ -87,6 +87,51 @@ try {
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
   console.log("isolated Studio ready, parent IPC blocked");
+  async function checkCarets(pens) {
+    // Read composited Chromium frames, independently of Studio's metrics.
+    // Each purple caret should have freshly darkened ink on its left.
+    const gaps = [];
+    for (let n = 0; n < 6; n++) {
+      if (n) await new Promise(resolve => setTimeout(resolve, 160));
+      const name = n === 0 ? "start" : n === 3 ? "middle" : null;
+      const path = name && process.env.STUDIO_SHOTS
+        ? process.env.STUDIO_SHOTS + (pens === 1 ? "/writing-" : "/parallel-") + name + ".png"
+        : undefined;
+      const png = await page.screenshot({encoding:"base64", path});
+      const frameGaps = await page.evaluate(async png => {
+        const img = new Image();
+        img.src = "data:image/png;base64," + png;
+        await img.decode();
+        const canvas = document.createElement("canvas");
+        const w = canvas.width = img.width, h = canvas.height = img.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img,0,0);
+        const data = ctx.getImageData(0,0,w,h).data;
+        const prev = window.lastWritingFrame;
+        window.lastWritingFrame = data;
+        if (!prev) return [];
+        const purple = i => data[i] === 117 && data[i+1] === 51 && data[i+2] === 235;
+        const gaps = [];
+        for (let i=0; i<data.length; i+=4) {
+          if (!purple(i) || purple(i-4) || purple(i-4*w) || !purple(i+4*w)) continue;
+          let gap = Infinity;
+          for (let row=i; purple(row); row+=4*w) {
+            for (let dx=1; dx<=12; dx++) {
+              const j=row-4*dx;
+              if (data[j]<175 && prev[j]-data[j]>60) gap=Math.min(gap,dx-1);
+            }
+          }
+          gaps.push(gap);
+        }
+        return gaps;
+      }, png);
+      if (n) assert.equal(frameGaps.length, pens, "missing caret");
+      gaps.push(...frameGaps);
+    }
+    console.log("writing caret gaps in CSS pixels", gaps);
+    await page.evaluate(() => delete window.lastWritingFrame);
+    assert.ok(gaps.every(g => g != null && g <= 3));
+  }
   const samples = process.env.ANDOMI_HWPDOC_SAMPLES;
   if (samples) {
     if (process.env.STUDIO_SHOTS) {
@@ -99,16 +144,19 @@ try {
       await new Promise(resolve => setTimeout(resolve, 900));
       await shot("bold");
     }
+    await page.setViewport({width:960,height:1220});
     await page.evaluate(async data => {
       const el = document.querySelector("iframe");
       el.width = 930;
-      el.height = 980;
-      await editor.loadFile(Uint8Array.from(atob(data), c => c.charCodeAt(0)), "cover.hwpx", {skipUnsavedGuard:true});
+      el.height = 1180;
+      await editor.loadFile(Uint8Array.from(atob(data), c => c.charCodeAt(0)), "example.hwpx", {skipUnsavedGuard:true});
       const {port2} = new MessageChannel();
       el.contentWindow.postMessage("andomi-writing", "http://studio.localhost", [port2]);
-    }, read(samples + "/cover.hwpx").toString("base64"));
+    }, read(samples + "/example.hwpx").toString("base64"));
     await frame.waitForSelector(".andomi-writing", {visible:true, timeout:2500});
+    await checkCarets(2);
     await frame.evaluate(() => window.dispatchEvent(new Event("wheel")));
+    await page.setViewport({width:960,height:600});
     assert.equal(await frame.$(".andomi-writing"), null);
     const auc = {};
     for (const kind of ["yoji", "report", "report_b", "gongmun"]) {
@@ -284,21 +332,17 @@ try {
     await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
     await click("#writing-motion");
     assert.equal(await page.$eval("#writing-motion", el => el.checked), true);
+    await page.setViewport({width:1200,height:1180});
     await click("#md-save:enabled");
     await click("#ask-yes");
     await page.waitForFunction(() => !document.querySelector("#md").open);
     assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_create").at(-1).args.form.kind), "report_b");
     const writing = page.frames().find(f => f.url().startsWith(studio));
-    await writing.waitForSelector(".andomi-writing + span", {visible:true, timeout:2000});
-    assert.equal(await writing.$eval(".andomi-writing + span", el => el.innerText), "↖ 안도미");
-    const position = () => writing.$eval(".andomi-writing + span", el => [el.style.left, el.style.top]);
-    const first = await position();
-    await shot("writing-start");
-    await new Promise(resolve => setTimeout(resolve, 620));
-    assert.notDeepEqual(await position(), first);
-    await shot("writing-middle");
-    await writing.waitForSelector(".andomi-writing", {hidden:true, timeout:4000});
+    await writing.waitForSelector(".andomi-writing span", {visible:true, timeout:2000});
+    await checkCarets(1);
+    await writing.waitForSelector(".andomi-writing", {hidden:true, timeout:6000});
     await shot("writing-end");
+    await page.setViewport({width:960,height:600});
     await page.emulateMediaFeatures([]);
     console.log("new report_b writing motion passed");
     await menu("md");
@@ -345,6 +389,8 @@ try {
           return "saved";
         }
         if (name === "reminder_get") return 10;
+        if (name === "reminder_status") return {minutes:10,count:1,next:window.alertAt/1000,checked:1,failure:null};
+        if (name === "reminder_test") return;
         if (name === "trial_add") {
           window.alertAt = Date.parse(args.startAt) - 600000;
           return {state:"unlocked",items:[{id:"first",...args}]};
@@ -458,6 +504,7 @@ try {
   await page.evaluateOnNewDocument(() => {
     if (!location.pathname.endsWith("/reminder.html")) return;
     window.__TAURI__ = {core:{async invoke(name, args) {
+      if (name === "reminder_ready") window.ready = true;
       if (name === "reminder_finish") window.openedPanel = args.open;
     }}};
   });
@@ -475,9 +522,15 @@ try {
   const reminderAt = await page.evaluate(() => window.alertAt);
   assert.equal(reminderAt, Date.parse("2099-01-01T08:50:00+09:00"));
   assert.equal(await page.$eval("body", el => el.innerText.includes("비공개 회의")), false);
+  await page.click('[aria-controls="ai"]');
+  await page.waitForSelector("#reminder-test:enabled", {visible:true});
+  await page.click("#reminder-test");
+  await page.waitForFunction(() => requests.includes("reminder_test"));
+  assert.match(await page.$eval("#reminder-status", el => el.textContent), /10분 전에.*1건.*08:50:00.*마지막 검사.*마지막 실패 없음/);
   await page.setViewport({width:202, height:66});
   for (const click of [true, false]) {
     await page.goto(host + "/reminder.html");
+    await page.waitForFunction(() => window.ready === true);
     assert.equal(await page.$("#home"), null);
     assert.equal(await page.$eval("button", el => el.innerText), "일정 알림 · 확인하기 ›");
     if (click) {

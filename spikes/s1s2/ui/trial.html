@@ -59,10 +59,7 @@
       바탕화면 달력 열기
     </button>
     <p id="calendar-note">말풍선을 닫아도 달력은 열려 있어요.</p>
-    <div class="row remind"><label for="remind">일정 알림</label><select id="remind">
-      <option value="">알리지 않음</option><option value="0">시작 시각에</option><option value="5">5분 전</option><option value="10">10분 전</option><option value="15">15분 전</option><option value="30">30분 전</option><option value="60">1시간 전</option>
-    </select></div>
-    <p id="remind-note">앱을 실행한 뒤 한 번 잠금을 풀면 다시 잠가도 제목 없이 알려 드려요. 앱을 다시 시작하면 잠금을 한 번 풀어 주세요.</p>
+    <div id="agenda-reminder"></div>
     <div class="row remind quick"><label for="quick">말로 등록</label><input id="quick" autocomplete="off" placeholder="예: 18일 13시 주간회의" maxlength="200" spellcheck="false" title="AI가 읽고 확인 카드를 띄워요"><button id="quick-go" type="button">확인</button></div>
     <label for="title">직접 추가 · 제목, 날짜와 시간(한국 시간)</label>
     <input id="title" autocomplete="off" placeholder="예) 자료 정리" maxlength="512" spellcheck="false">
@@ -91,6 +88,16 @@
     </div>
   </section>
   <section id="ai" hidden>
+    <div id="settings-reminder">
+      <div id="reminder-options">
+        <div class="row remind"><label for="remind">일정 알림</label><select id="remind">
+          <option value="">알리지 않음</option><option value="0">시작 시각에</option><option value="5">5분 전</option><option value="10">10분 전</option><option value="15">15분 전</option><option value="30">30분 전</option><option value="60">1시간 전</option>
+        </select></div>
+        <p id="remind-note">잠금 중에도 알리도록 일정 시작 시각만 이 PC에 암호화 없이 저장해요. 기존 일정은 업데이트 후 한 번 잠금을 풀어 주세요.</p>
+      </div>
+      <button type="button" id="reminder-test">알림 시험</button>
+      <p id="reminder-status" role="status"></p>
+    </div>
     <div class="row"><h2>AI 연결</h2><span id="badge"></span></div>
     <label for="provider">등록할 AI 서비스</label>
     <select id="provider">

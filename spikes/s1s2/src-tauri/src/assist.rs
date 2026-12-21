@@ -132,10 +132,21 @@ pub fn parse_draft(reply: &str, today: Date) -> Option<Draft> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upcoming {
     pub key: String,
-    start: Timestamp,
+    pub start: Timestamp,
 }
 
 impl Upcoming {
+    pub fn cached(seconds: i64) -> Option<Self> {
+        Some(Self {
+            start: Timestamp::from_second(seconds).ok()?,
+            key: reminder_key("", &seconds.to_string()),
+        })
+    }
+    pub fn shown(&self, fired: &[String]) -> bool {
+        fired.contains(&self.key)
+            || fired.contains(&reminder_key("", &self.start.as_second().to_string()))
+    }
+
     pub fn new(id: &str, title: &str, start_at: &str) -> Option<Self> {
         if title.ends_with(ALL_DAY) {
             return None;
@@ -175,7 +186,7 @@ pub fn due<'a>(
                 .checked_sub((i64::from(minutes) * 60).seconds())
                 .ok()?;
             let late = start.checked_add(60.seconds()).ok()?;
-            if now < alert || now >= late || fired.contains(&item.key) {
+            if now < alert || now >= late || item.shown(fired) {
                 return None;
             }
             let left = (start.as_second() - now.as_second()).max(0);
@@ -298,6 +309,12 @@ mod tests {
         let moved = Upcoming::new(id, "주간회의", "2026-12-19T14:00:00+09:00").unwrap();
         assert_ne!(moved.key, item.key);
         assert_eq!(item.key.len(), 16);
+        let restored = Upcoming::cached(item.start.as_second()).unwrap();
+        assert_eq!(
+            due(at(12, 50, 0), std::slice::from_ref(&restored), 10, &[]).len(),
+            1
+        );
+        assert!(due(at(12, 50, 1), &items, 10, &[restored.key]).is_empty());
         assert!(Upcoming::new(id, "워크숍 (종일)", "2026-12-20T00:00:00+09:00").is_none());
     }
 }

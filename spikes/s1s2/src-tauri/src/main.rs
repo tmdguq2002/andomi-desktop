@@ -485,7 +485,10 @@ fn main() {
             trial::calendar_add,
             trial::calendar_lock,
             trial::reminder_get,
+            trial::reminder_test,
+            trial::reminder_status,
             trial::reminder_set,
+            trial::reminder_ready,
             trial::reminder_finish,
             trial_ai::ai_consent_status,
             trial_ai::ai_consent_save,
@@ -582,14 +585,15 @@ fn main() {
             win.on_window_event(move |e| on_window_event(&ev_app, &ev_spike, e));
 
             build_tray(&handle, spike.clone())?;
+            trial::restore_reminders(&handle);
             trial::show(&handle);
 
             let reminders = handle.clone();
             std::thread::Builder::new()
                 .name("reminders".into())
                 .spawn(move || loop {
-                    std::thread::sleep(Duration::from_secs(15));
                     trial::remind(&reminders);
+                    std::thread::sleep(Duration::from_secs(15));
                 })?;
 
             std::thread::Builder::new()

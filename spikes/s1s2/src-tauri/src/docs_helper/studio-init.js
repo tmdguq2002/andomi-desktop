@@ -80,91 +80,146 @@ if (self !== top && location.origin === "http://studio.localhost") {
     return true;
   }
 
-  // Scan just the first visible page at CSS resolution. Horizontal ink
-  // bands work for ordinary lines as well as covers and bordered tables.
-  function writingLines(page, r, height) {
-    const canvas = document.createElement("canvas");
-    const w = canvas.width = Math.min(2560, Math.ceil(r.width));
-    const h = canvas.height = Math.min(1600, Math.ceil(height));
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(page, 0, 0, r.width, r.height);
-    const {data} = ctx.getImageData(0, 0, w, h);
-    const lines = [];
-    for (let y = 2; y < h; y++) {
-      let left = w, right = 0, ink = 0;
-      for (let x = 3; x < w - 3; x++) {
-        const i = 4 * (y * w + x);
-        if (data[i+3] > 80 && Math.min(data[i], data[i+1], data[i+2]) < 210) {
-          ink++;
-          left = Math.min(x, left);
-          right = x;
-        }
+  // Studio paints individual glyphs with a translated/scaled Canvas2D
+  // context. Keep only their ink boxes, never text or editor state.
+  const boxes = new WeakMap();
+  const proto = CanvasRenderingContext2D.prototype;
+  const {fillText, clearRect} = proto;
+  function clear(...args) {
+    boxes.delete(this.canvas);
+    return clearRect.apply(this, args);
+  }
+  function paint(text, x, y, ...rest) {
+    const result = fillText.call(this, text, x, y, ...rest);
+    if (!this.canvas.classList.contains("document-page-canvas")) return result;
+    const t = this.getTransform();
+    if (t.b || t.c || t.a <= 0 || t.d <= 0) return result;
+    const m = this.measureText(text);
+    if (m.actualBoundingBoxRight + m.actualBoundingBoxLeft <= 0) return result;
+    if (!boxes.has(this.canvas)) boxes.set(this.canvas, []);
+    boxes.get(this.canvas).push({
+      left: Math.floor(t.e + t.a * (x - m.actualBoundingBoxLeft)) - 1,
+      right: Math.ceil(t.e + t.a * (x + m.actualBoundingBoxRight)) + 1,
+      top: Math.floor(t.f + t.d * (y - m.actualBoundingBoxAscent)) - 1,
+      bottom: Math.ceil(t.f + t.d * (y + m.actualBoundingBoxDescent)) + 1,
+      baseline: t.f + t.d * y
+    });
+    return result;
+  }
+  proto.fillText = paint;
+  proto.clearRect = clear;
+  function release() {
+    if (proto.fillText === paint) proto.fillText = fillText;
+    if (proto.clearRect === clear) proto.clearRect = clearRect;
+  }
+  setTimeout(release, 15000);
+
+  // Split at line breaks and cell gaps. Leave table rules, fills and
+  // pictures in place. Work in backing pixels until positioning the caret.
+  function runsFor(page, r, viewport) {
+    const sx = r.width / page.width, sy = r.height / page.height;
+    const runs = [];
+    for (const box of boxes.get(page) ?? []) {
+      if (r.left + box.left*sx < viewport.left || r.left + box.right*sx > viewport.right ||
+          r.top + box.top*sy < viewport.top || r.top + box.bottom*sy > viewport.bottom) continue;
+      const prev = runs.at(-1)?.at(-1);
+      if (!prev || Math.abs(box.baseline-prev.baseline)*sy > 2 ||
+          box.left < prev.left || box.left-prev.right > Math.max(12/sx,box.bottom-box.top)) {
+        runs.push([]);
       }
-      // Ignore isolated vertical borders between text rows.
-      if (ink < 4 || right - left < 3) continue;
-      const last = lines.at(-1);
-      if (!last || y > last.end + 3 || y - last.y >= 30) {
-        if (lines.length === 10) break;
-        lines.push({left, right, y, end:y});
-      } else {
-        last.left = Math.min(left, last.left);
-        last.right = Math.max(right, last.right);
-        last.end = y;
-      }
+      runs.at(-1).push(box);
     }
-    return lines;
+    return runs;
   }
 
   function writing(port) {
-    let tries = 0;
+    let tries = 0, stopped = false, mask;
+    const events = ["scroll","resize","pointerdown","keydown","wheel","beforeinput","compositionstart"];
+    function stop() {
+      stopped = true;
+      release();
+      mask?.remove();
+      for (const name of events) removeEventListener(name, stop, true);
+    }
     function start() {
+      if (stopped) return;
       try {
         const page = document.querySelector(".document-page-canvas");
         const r = page?.getBoundingClientRect();
         const viewport = document.querySelector("#scroll-container")?.getBoundingClientRect();
-        const height = r ? Math.min(r.bottom, viewport?.bottom ?? innerHeight) - r.top : 0;
-        const lines = r?.width && r.top >= 0 && height > 0
-          ? writingLines(page, r, height) : [];
-        if (!lines.length) {
-          if (++tries < 12) requestAnimationFrame(start);
+        const runs = r?.width && viewport ? runsFor(page,r,viewport) : [];
+        if (!runs.length) {
+          if (++tries < 15) requestAnimationFrame(start);
+          else stop();
           return;
         }
-        const mask = document.createElement("div");
+        release();
+        const sx = r.width / page.width, sy = r.height / page.height;
+        const glyphs = runs.flat();
+        const left = Math.min(...glyphs.map(g => g.left));
+        const top = Math.min(...glyphs.map(g => g.top));
+        const w = Math.max(...glyphs.map(g => g.right)) - left;
+        const h = Math.max(...glyphs.map(g => g.bottom)) - top;
+        const pixels = page.getContext("2d").getImageData(left,top,w,h).data;
+        mask = document.createElement("div");
         mask.className = "andomi-writing";
         mask.style.cssText = `position:fixed;pointer-events:none;z-index:2147483646;
-          left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${height}px;background:white`;
-        const pen = document.createElement("span");
-        pen.textContent = "↖ 안도미";
-        // Fall back to Studio's bundled face on systems without Korean fonts.
-        document.fonts.add(new FontFace("AndomiLabel", "url(/fonts/Pretendard-Bold.woff2)", {weight:"700"}));
-        pen.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;white-space:nowrap;background:#6235b6;color:white;border-radius:8px;padding:4px 8px;font:bold 13px 'Malgun Gothic',AndomiLabel,sans-serif";
-        const events = ["scroll","resize","pointerdown","keydown","wheel"];
-        const stop = () => {
-          mask.remove();
-          pen.remove();
-          for (const name of events) removeEventListener(name, stop, true);
-        };
-        const duration = Math.min(2700, 950 + lines.length * 190);
+          left:${r.left+left*sx}px;top:${r.top+top*sy}px;width:${w*sx}px;height:${h*sy}px`;
+        const cover = document.createElement("canvas");
+        cover.width = w;
+        cover.height = h;
+        cover.style.cssText = "display:block;width:100%;height:100%";
+        mask.append(cover);
+        const ctx = cover.getContext("2d");
+        for (const g of glyphs) {
+          // The most frequent corner colour usually belongs to the cell.
+          const corners = [g.top,g.bottom-1].flatMap(y => [g.left,g.right-1].map(x => {
+            const i = 4*((y-top)*w+x-left);
+            return "rgb("+pixels[i]+","+pixels[i+1]+","+pixels[i+2]+")";
+          }));
+          ctx.fillStyle = corners.find((c,i) => corners.indexOf(c) !== i) ?? corners[0];
+          ctx.fillRect(g.left-left,g.top-top,g.right-g.left,g.bottom-g.top);
+        }
+        // Balance whole runs across simultaneous carets.
+        const lanes = Array.from({length:Math.min(runs.length,Math.ceil(glyphs.length/110))}, () => {
+          const pen = document.createElement("span");
+          pen.style.cssText = "position:absolute;width:2px;background:#7533eb;pointer-events:none";
+          mask.append(pen);
+          return {pen, letters:[], shown:0};
+        });
+        for (const run of runs) {
+          const lane = lanes.reduce((a,b) => a.letters.length <= b.letters.length ? a : b);
+          lane.letters.push(...run);
+        }
+        const longest = Math.max(...lanes.map(l => l.letters.length));
+        const duration = Math.min(5600,Math.max(3000,longest*32));
         let begin;
         function draw(now) {
-          if (!mask.isConnected) return;
+          if (stopped) return;
           begin ??= now;
-          const step = Math.max(0, now - begin - 120) * lines.length / duration;
-          if (step >= lines.length) return stop();
-          const {left,right,y,end} = lines[Math.floor(step)];
-          const x = left + (right-left+2) * (step % 1);
-          mask.style.clipPath = `polygon(${x}px ${y}px,100% ${y}px,100% 100%,0 100%,0 ${end+1}px,${x}px ${end+1}px)`;
-          pen.style.left = Math.min(innerWidth-85, Math.max(0,r.left+x)) + "px";
-          pen.style.top = Math.min(r.top+height-28,r.top+end+2) + "px";
+          const elapsed = now-begin;
+          if (elapsed >= duration+100) return stop();
+          for (const lane of lanes) {
+            const {letters,pen} = lane;
+            const count = Math.min(letters.length,1+Math.floor(elapsed*letters.length/duration));
+            while (lane.shown < count) {
+              const g = letters[lane.shown++];
+              ctx.clearRect(g.left-left,g.top-top,g.right-g.left,g.bottom-g.top);
+            }
+            const g = letters[count-1];
+            pen.style.left = (g.right-left)*sx+"px";
+            pen.style.top = (g.top-top)*sy+"px";
+            pen.style.height = Math.max(3,(g.bottom-g.top)*sy)+"px";
+          }
           requestAnimationFrame(draw);
         }
-        for (const name of events) addEventListener(name, stop, true);
-        document.body.append(mask, pen);
-        setTimeout(stop, duration + 700);
+        document.body.append(mask);
+        setTimeout(stop,duration+700);
         requestAnimationFrame(draw);
         port.postMessage(true);
-      } catch { /* The original canvas stays intact. */ }
+      } catch { stop(); }
     }
+    for (const name of events) addEventListener(name, stop, true);
     requestAnimationFrame(start);
   }
 

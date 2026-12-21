@@ -1,6 +1,4 @@
-//! Plain settings file next to the vault (`settings.json`). It never holds the
-//! key, schedule titles or times: only the AI chat consent, the reminder lead
-//! time and hashes of reminders that were already shown.
+//! Plain settings next to the vault. Only epoch seconds leave the schedule.
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,6 +13,8 @@ const MAX_FIRED: usize = 500;
 pub struct Prefs {
     pub ai_consent: bool,
     pub remind_minutes: Option<u32>,
+    pub reminder_chosen: bool,
+    pub reminder_starts: Vec<i64>,
     /// `reminder_key` of reminders already shown, oldest first.
     pub fired: Vec<String>,
 }
@@ -24,25 +24,32 @@ impl Default for Prefs {
         Self {
             ai_consent: false,
             remind_minutes: Some(10),
+            reminder_chosen: false,
+            reminder_starts: Vec::new(),
             fired: Vec::new(),
         }
     }
 }
 
 impl Prefs {
-    /// A missing or unreadable file yields the defaults (no consent, ten minutes).
-    pub fn load(path: &Path) -> Self {
-        let mut prefs: Prefs = std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+    fn load(path: &Path) -> Result<Self, &'static str> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(_) => return Err("알림 설정 읽기 실패"),
+        };
+        let mut prefs: Prefs = serde_json::from_slice(&bytes).map_err(|_| "알림 설정 형식 오류")?;
+        // Before the choice flag, null was also the automatic default.
+        if prefs.remind_minutes.is_none() && !prefs.reminder_chosen && prefs.fired.is_empty() {
+            prefs.remind_minutes = Some(10);
+        }
         if prefs
             .remind_minutes
             .is_some_and(|m| !REMIND_CHOICES.contains(&m))
         {
             prefs.remind_minutes = None;
         }
-        prefs
+        Ok(prefs)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), &'static str> {
@@ -67,16 +74,21 @@ impl Prefs {
 /// Settings shared by the IPC commands and the reminder thread.
 #[derive(Default)]
 pub struct Settings {
+    pub load_failure: Option<&'static str>,
     path: Option<PathBuf>,
     data: Mutex<Prefs>,
 }
 
 impl Settings {
     pub fn open(path: Option<PathBuf>) -> Self {
-        let data = path.as_deref().map(Prefs::load).unwrap_or_default();
+        let loaded = path
+            .as_deref()
+            .ok_or("알림 저장 위치 없음")
+            .and_then(Prefs::load);
         Self {
             path,
-            data: Mutex::new(data),
+            load_failure: loaded.as_ref().err().copied(),
+            data: Mutex::new(loaded.unwrap_or_default()),
         }
     }
 
@@ -99,11 +111,12 @@ impl Settings {
     /// Like `update`, but memory keeps the change when the write fails, so a
     /// shown reminder is not shown again every few seconds.
     pub fn record(&self, change: impl FnOnce(&mut Prefs)) {
+        let _ = self.record_checked(change);
+    }
+    pub fn record_checked(&self, change: impl FnOnce(&mut Prefs)) -> Result<(), &'static str> {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
         change(&mut data);
-        if let Some(path) = &self.path {
-            let _ = data.save(path);
-        }
+        data.save(self.path.as_deref().ok_or("storage_error")?)
     }
 }
 
@@ -135,11 +148,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         std::fs::write(&path, br#"{"remindMinutes":null}"#).unwrap();
-        assert_eq!(Prefs::load(&path).remind_minutes, None);
+        assert_eq!(Prefs::load(&path).unwrap().remind_minutes, Some(10));
+        std::fs::write(&path, br#"{"remindMinutes":null,"fired":["previous"]}"#).unwrap();
+        assert_eq!(Prefs::load(&path).unwrap().remind_minutes, None);
+        let mut explicit = Prefs {
+            remind_minutes: None,
+            reminder_chosen: true,
+            ..Prefs::default()
+        };
+        explicit.reminder_starts.push(1797652800);
+        explicit.save(&path).unwrap();
+        assert_eq!(Prefs::load(&path).unwrap(), explicit);
         std::fs::write(&path, b"{not json").unwrap();
-        assert_eq!(Prefs::load(&path), Prefs::default());
+        let broken = Settings::open(Some(path.clone()));
+        assert!(broken.load_failure.is_some());
+        assert_eq!(broken.get(), Prefs::default());
         std::fs::write(&path, br#"{"aiConsent":true,"remindMinutes":7}"#).unwrap();
-        let prefs = Prefs::load(&path);
+        let prefs = Prefs::load(&path).unwrap();
         assert!(prefs.ai_consent);
         assert_eq!(prefs.remind_minutes, None);
     }

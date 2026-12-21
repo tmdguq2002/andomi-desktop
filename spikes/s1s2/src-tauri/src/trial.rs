@@ -17,7 +17,10 @@ const CHANGED: &str = "calendar://changed";
 pub struct Trial {
     windows: Mutex<Windows>,
     compact: AtomicBool,
-    /// Process-only timestamps and opaque keys. No vault session needed.
+    checked: Mutex<Option<i64>>,
+    failure: Mutex<Option<&'static str>>,
+    presenting: Mutex<()>,
+    ready: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     upcoming: Mutex<Vec<Upcoming>>,
 }
 
@@ -77,7 +80,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 fn remember(app: &AppHandle, store: &Arc<Store>, view: &View) {
     let windows = windows(app);
     if windows.check(store).is_ok() {
-        view.refresh_reminders(&mut lock(&app.state::<Trial>().upcoming));
+        let trial = app.state::<Trial>();
+        let mut queue = lock(&trial.upcoming);
+        view.refresh_reminders(&mut queue);
+        sync_times(app, &queue);
     }
 }
 
@@ -130,11 +136,29 @@ fn position(win: &WebviewWindow) -> Result<logic::Tail> {
 }
 
 fn position_reminder(win: &WebviewWindow) -> Option<()> {
-    let pet = win.get_webview_window("pet")?;
-    let rect = native::window_rect(&pet)?;
-    let screen = to_screen(&pet.current_monitor().ok()??);
-    native::place(win, logic::reminder(rect, screen));
-    Some(())
+    let anchor = win.get_webview_window("pet").and_then(|pet| {
+        Some((
+            native::window_rect(&pet)?,
+            to_screen(&pet.current_monitor().ok()??),
+        ))
+    });
+    let (rect, screen) = anchor.or_else(|| {
+        log(win.app_handle(), "reminder: primary fallback");
+        let screen = to_screen(&win.primary_monitor().ok()??);
+        Some((
+            logic::Rect::new(screen.work.right(), screen.work.bottom(), 0, 0),
+            screen,
+        ))
+    })?;
+    let target = logic::reminder(rect, screen);
+    // Crossing monitors can trigger a second resize from WM_DPICHANGED.
+    for _ in 0..2 {
+        native::place(win, target);
+        if native::window_rect(win) == Some(target) {
+            return Some(());
+        }
+    }
+    None
 }
 
 pub fn follow(app: &AppHandle) {
@@ -444,6 +468,17 @@ fn reminder_local(url: &tauri::Url) -> bool {
 }
 
 #[tauri::command]
+pub async fn reminder_ready(win: WebviewWindow) -> Result<()> {
+    if win.label() != "reminder" || !win.url().is_ok_and(|u| reminder_local(&u)) {
+        return Err("locked");
+    }
+    if let Some(tx) = lock(&win.state::<Trial>().ready).take() {
+        let _ = tx.send(());
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn reminder_finish(win: WebviewWindow, open: bool) -> Result<()> {
     if win.label() != "reminder" || !win.url().is_ok_and(|u| reminder_local(&u)) {
         return Err("locked");
@@ -464,82 +499,209 @@ pub async fn reminder_finish(win: WebviewWindow, open: bool) -> Result<()> {
     Ok(())
 }
 
-/// Called by the reminder thread every few seconds.
-pub fn remind(app: &AppHandle) {
+fn failure(app: &AppHandle, reason: &'static str) {
+    *lock(&app.state::<Trial>().failure) = Some(reason);
+    log(app, reason);
+}
+
+pub fn restore_reminders(app: &AppHandle) {
+    let settings = app.state::<Settings>();
+    if let Some(reason) = settings.load_failure {
+        failure(app, reason);
+        return;
+    }
+    let prefs = settings.get();
+    let trial = app.state::<Trial>();
+    let mut queue = lock(&trial.upcoming);
+    *queue = prefs
+        .reminder_starts
+        .into_iter()
+        .filter_map(Upcoming::cached)
+        .collect();
+    log(app, "reminder: restored");
+}
+
+// Save pending start seconds only. A successful alert removes its times
+// in the same settings write as its deduplication keys.
+fn pending(queue: &[Upcoming], fired: &[String]) -> Vec<i64> {
+    let cutoff = jiff::Timestamp::now().as_second() - 60;
+    queue
+        .iter()
+        .filter(|i| i.start.as_second() > cutoff && !i.shown(fired))
+        .map(|i| i.start.as_second())
+        .collect()
+}
+
+fn sync_times(app: &AppHandle, queue: &[Upcoming]) {
     let settings = app.state::<Settings>();
     let prefs = settings.get();
+    let starts = pending(queue, &prefs.fired);
+    if starts != prefs.reminder_starts {
+        if settings
+            .record_checked(|p| p.reminder_starts = starts)
+            .is_err()
+        {
+            failure(app, "알림 시각 저장 실패");
+        } else {
+            log(app, "reminder: times saved");
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct ReminderStatus {
+    minutes: Option<u32>,
+    count: usize,
+    next: Option<i64>,
+    checked: Option<i64>,
+    failure: Option<&'static str>,
+}
+
+#[tauri::command]
+pub async fn reminder_status(win: WebviewWindow) -> Result<ReminderStatus> {
+    authorize(&win)?;
+    let trial = win.state::<Trial>();
+    let queue = lock(&trial.upcoming);
+    let prefs = win.state::<Settings>().get();
+    let starts = pending(&queue, &prefs.fired);
+    let minutes = prefs.remind_minutes;
+    let next = minutes.and_then(|m| starts.iter().min().map(|t| t - i64::from(m) * 60));
+    let checked = *lock(&trial.checked);
+    let failure = *lock(&trial.failure);
+    Ok(ReminderStatus {
+        minutes,
+        count: starts.len(),
+        next,
+        checked,
+        failure,
+    })
+}
+
+#[tauri::command]
+pub async fn reminder_test(win: WebviewWindow) -> Result<()> {
+    authorize(&win)?;
+    let app = win.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || present(&app, None))
+        .await
+        .map_err(|_| "storage_error")?
+}
+
+pub fn remind(app: &AppHandle) {
+    let trial = app.state::<Trial>();
+    let now = jiff::Timestamp::now();
+    *lock(&trial.checked) = Some(now.as_second());
+    let queue = lock(&trial.upcoming);
+    sync_times(app, &queue);
+    let prefs = app.state::<Settings>().get();
     let Some(minutes) = prefs.remind_minutes else {
+        log(app, "reminder: disabled");
         return;
     };
-    let trial = app.state::<Trial>();
-    if assist::due(
-        jiff::Timestamp::now(),
-        &lock(&trial.upcoming),
-        minutes,
-        &prefs.fired,
-    )
-    .is_empty()
-    {
+    if assist::due(now, &queue, minutes, &prefs.fired).is_empty() {
+        log(app, "reminder: checked, none due");
         return;
     }
-    // A separate, title-free window leaves any open editor or draft alone.
+    drop(queue);
+    log(app, "reminder: due");
+    let _ = present(app, Some(minutes));
+}
+
+fn present(app: &AppHandle, minutes: Option<u32>) -> Result<()> {
+    let trial = app.state::<Trial>();
+    let _guard = lock(&trial.presenting);
+    log(
+        app,
+        if minutes.is_some() {
+            "reminder: building"
+        } else {
+            "reminder: test"
+        },
+    );
     dismiss(app, "reminder");
-    if let Ok(win) =
-        WebviewWindowBuilder::new(app, "reminder", WebviewUrl::App("reminder.html".into()))
-            .title("안도미 일정 알림")
-            .inner_size(202., 66.)
-            .visible(false)
-            .focused(false)
-            .focusable(false)
-            .transparent(true)
-            .decorations(false)
-            .shadow(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .on_navigation(reminder_local)
-            .disable_drag_drop_handler()
-            .build()
-    {
-        if position_reminder(&win).is_none() {
-            if let Some(monitor) = win.primary_monitor().ok().flatten() {
-                let screen = to_screen(&monitor);
-                let w = screen.work;
-                native::place(
-                    &win,
-                    logic::reminder(logic::Rect::new(w.x + w.w, w.y + w.h, 0, 0), screen),
-                );
-            } else {
-                let _ = win.center();
-            }
+    let (tx, rx) = std::sync::mpsc::channel();
+    *lock(&trial.ready) = Some(tx);
+    let win = WebviewWindowBuilder::new(app, "reminder", WebviewUrl::App("reminder.html".into()))
+        .title("안도미 일정 알림")
+        .inner_size(202., 66.)
+        .visible(false)
+        .focused(false)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .on_navigation(reminder_local)
+        .disable_drag_drop_handler()
+        .build()
+        .map_err(|_| {
+            failure(app, "알림 창 생성 실패");
+            "storage_error"
+        })?;
+    log(app, "reminder: built");
+    let settings = app.state::<Settings>();
+    let keys = minutes.map(|m| {
+        let queue = lock(&trial.upcoming);
+        let prefs = settings.get();
+        if prefs.remind_minutes != Some(m) {
+            return vec![];
         }
-        let current = settings.get();
-        // The schedule may have changed while WebView2 was starting.
-        let keys: Vec<_> = assist::due(
-            jiff::Timestamp::now(),
-            &lock(&trial.upcoming),
-            minutes,
-            &current.fired,
-        )
-        .into_iter()
-        .map(|(item, _)| item.key.clone())
-        .collect();
-        if current.remind_minutes != Some(minutes) || keys.is_empty() || win.show().is_err() {
-            let _ = win.destroy();
-            return;
-        }
-        settings.record(|p| {
-            for key in keys {
-                p.mark_fired(key);
-            }
-        });
-        #[cfg(windows)]
-        // SAFETY: fixed system sound, no pointers.
-        unsafe {
-            windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40);
-        }
-        log(app, "reminder");
+        assist::due(jiff::Timestamp::now(), &queue, m, &prefs.fired)
+            .into_iter()
+            .map(|(i, _)| i.key.clone())
+            .collect::<Vec<_>>()
+    });
+    if keys.as_ref().is_some_and(Vec::is_empty) {
+        log(app, "reminder: cancelled on recheck");
+        let _ = win.destroy();
+        return Ok(());
     }
+    let error = if position_reminder(&win).is_none() {
+        Some("알림 위치 지정 실패")
+    } else if win.show().is_err() || !win.is_visible().unwrap_or(false) {
+        Some("알림 창 표시 실패")
+    } else if win.set_always_on_top(true).is_err() {
+        Some("알림 맨 위 표시 실패")
+    } else if position_reminder(&win).is_none() {
+        Some("알림 화면 영역 확인 실패")
+    } else {
+        None
+    };
+    if let Some(reason) = error {
+        failure(app, reason);
+        let _ = win.destroy();
+        return Err("storage_error");
+    }
+    log(app, "reminder: visible");
+    #[cfg(windows)]
+    // SAFETY: fixed system sound, no pointers.
+    if unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40) } == 0 {
+        failure(app, "알림음 실패");
+    } else {
+        log(app, "reminder: sound requested");
+    }
+    // An HWND can be visible while WebView2 still shows a blank surface.
+    // Wait on the worker only. A failed render remains eligible next tick.
+    if rx.recv_timeout(std::time::Duration::from_secs(4)).is_err() {
+        failure(app, "알림 화면 응답 없음");
+        let _ = win.destroy();
+        return Err("storage_error");
+    }
+    log(app, "reminder: content ready");
+    if let Some(keys) = keys {
+        let queue = lock(&trial.upcoming);
+        if settings
+            .record_checked(|p| {
+                for key in keys {
+                    p.mark_fired(key)
+                }
+                p.reminder_starts = pending(&queue, &p.fired);
+            })
+            .is_err()
+        {
+            failure(app, "알림 이력 저장 실패")
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -556,6 +718,9 @@ pub async fn reminder_set(win: WebviewWindow, minutes: Option<u32>) -> Result<Op
         return Err("invalid_input");
     }
     win.state::<Settings>()
-        .update(|p| p.remind_minutes = minutes)
+        .update(|p| {
+            p.remind_minutes = minutes;
+            p.reminder_chosen = true;
+        })
         .map(|p| p.remind_minutes)
 }

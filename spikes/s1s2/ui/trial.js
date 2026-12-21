@@ -192,6 +192,9 @@ function render() {
   $("agenda").hidden = !schedule || !unlocked || page !== "agenda";
   $("transfer").hidden = !schedule || !unlocked || page !== "transfer";
   $("ai").hidden = registered && page !== "ai";
+  $("settings-reminder").hidden = !registered;
+  const target = $(page === "agenda" ? "agenda-reminder" : "settings-reminder");
+  if ($("reminder-options").parentNode !== target) target.prepend($("reminder-options"));
   $("retry").hidden = keyStatus !== "unknown" && !(schedule && state === "unknown");
   $("access").hidden = !schedule || unlocked || state === "unknown";
   $("access-heading").textContent = create ? "이 PC에 일정 저장소 만들기" : "내 일정이 잠겨 있어요";
@@ -410,6 +413,7 @@ function go(next) {
   $("content").scrollTop = 0;
   $("heading").focus({preventScroll:true});
   if (page === "transfer" || page === "agenda") load();
+  if (page === "ai") refreshReminder(true);
 }
 for (const tab of tabs) tab.onclick = () => go(tab.getAttribute("aria-controls"));
 $("docs").onclick = () => run(async () => {
@@ -684,9 +688,35 @@ $("draft").onsubmit = e => {
 };
 
 const remindLabel = m => m === 0 ? "시작 시각에" : m === 60 ? "1시간 전에" : m + "분 전에";
+const koreaTime = new Intl.DateTimeFormat("ko-KR", {
+  timeZone:"Asia/Seoul", month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit",
+  second:"2-digit", hourCycle:"h23"
+});
+async function refreshReminder(syncChoice = false) {
+  if (page !== "ai" || keyStatus !== "saved") return;
+  try {
+    const {minutes,count,next,checked,failure} = await invoke("reminder_status");
+    if (page !== "ai") return;
+    if (syncChoice) $("remind").value = minutes == null ? "" : String(minutes);
+    const time = t => t == null ? "없음" : koreaTime.format(t*1000);
+    $("reminder-status").textContent = [
+      minutes == null ? "알리지 않음" : remindLabel(minutes), "대기 " + count + "건",
+      "다음 " + time(next), "마지막 검사 " + time(checked), "마지막 실패 " + (failure || "없음")
+    ].join(" · ");
+  } catch {
+    $("reminder-status").textContent = "알림 상태를 읽지 못했어요.";
+  }
+}
+setInterval(refreshReminder, 5000);
+$("reminder-test").onclick = () => run(async () => {
+  await invoke("reminder_test");
+  return "시험 말풍선과 Windows 알림음을 확인해 주세요.";
+}, "알림 시험 중…", "시험 알림을 표시하지 못했어요.").then(() => refreshReminder());
+
 async function loadRemind() {
   const minutes = await invoke("reminder_get");
   $("remind").value = minutes == null ? "" : String(minutes);
+  await refreshReminder();
 }
 $("remind").onchange = () => {
   const value = $("remind").value;
