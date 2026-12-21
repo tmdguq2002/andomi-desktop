@@ -172,9 +172,6 @@ try {
         await page.screenshot({path: process.env.STUDIO_SHOTS + "/" + kind + ".png", fullPage: true});
       }
     }
-    const forms = ["yoji", "result", "gongmun"].map(id =>
-      JSON.parse(read(ui + "../../../crates/andomi-docfmt/templates/" + id + ".json", "utf8")));
-    await page.evaluateOnNewDocument(data => { window.__docTemplates = data; }, forms);
     await page.evaluateOnNewDocument(read(ui + "../dev/docpanel-stub.js", "utf8"));
     await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
     await page.goto(host + "/docpanel.html");
@@ -221,21 +218,18 @@ try {
     console.log(heap);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, heap + "\n");
     await menu("polish");
-    await page.waitForSelector("#confirm[open], #feedback.error", { visible: true });
-    assert.equal(await page.$eval("#confirm", el => el.open), true,
-      await page.$eval("#feedback", el => el.textContent));
-    await visible("#confirm[open]");
+    await visible("#ask[open]");
     assert.deepEqual(await page.evaluate(() => {
       const { section, paragraph } = __docStub.calls.find(c => c.cmd === "docs_paragraph").args;
       return [section, paragraph];
     }), [0, 1]);
-    assert.match(await page.$eval("#confirm-message", el => el.textContent), /시설 점검을 실시합니다\./);
     assert.equal(await page.evaluate(() => __docStub.sent || 0), 0);
-    assert.equal(await page.evaluate(() => document.activeElement.id), "confirm-cancel");
     await page.keyboard.press("Escape");
-    await page.waitForFunction(() => __docStub.previewCount() === 0);
     await menu("polish");
-    await click("#confirm-send");
+    await visible("#ai-safe");
+    assert.equal(await page.$eval("#ask-yes", el => el.disabled), true);
+    await click("#ai-safe");
+    await click("#ask-yes");
     await visible("#compare[open]");
     assert.deepEqual(
       await page.evaluate(() => ["before", "after"].map((id) => document.getElementById(id).textContent)),
@@ -251,6 +245,7 @@ try {
     await applied.waitForSelector(".andomi-applied span", {visible:true, timeout:3000});
     assert.equal(await applied.$eval(".andomi-applied span", el => el.textContent.includes("안도미")), true);
     await shot("applied");
+    await applied.waitForSelector(".andomi-applied", {hidden:true});
     await menu("undo");
     await page.waitForFunction(() => document.querySelector("#feedback").textContent.includes("되돌렸"));
     await menu("save");
@@ -274,7 +269,6 @@ try {
     await menu("cover");
     await page.type("#cover-title", "보고서");
     await click("#cover-ai");
-    await click("#confirm-send");
     await click("#candidates button");
     await click("#insert");
     await click("#ask-yes");
@@ -283,60 +277,21 @@ try {
     await click("#ask-no");
     assert.equal(await page.evaluate(() => __docStub.closed || 0), 0);
     await menu("ai");
-    assert.deepEqual(await page.$$eval("#ai-template option", opts => opts.map(o => o.text)), ["요지", "결과서", "공문서"]);
-    const answer = async (id, value = "") => {
-      await visible('#ai-answer[data-field="' + id + '"]');
-      if (value) await page.type("#ai-answer", value);
-      await click("#ai-next");
+    const chat = async input => {
+      await visible("#chat-input:enabled");
+      await page.type("#chat-input", input);
+      await page.keyboard.press("Enter");
     };
-    await page.select("#ai-template", "gongmun");
-    await click("#ai-next");
-    await answer("subject", "협조 요청");
-    await answer("dept", "기획부");
-    await answer("to", "총무팀");
-    await answer("via");
-    await answer("content", "자료 회신 요청");
-    await answer("tone");
-    await answer("focus");
-    await visible('[data-field="attachments"][aria-required="true"]');
-    await click("#ai-next");
-    await answer("attachments","없음");
-    assert.equal(await page.$eval("#ai-answer", e => e.placeholder), "기획부장");
-    await page.evaluate(() => __docStub.emit("docs://cleared"));
-    await menu("ai");
-    await page.select("#ai-template", "result");
-    await click("#ai-next");
-    await answer("subject", "대외 협의회");
-    await answer("overview", "협의회 개최");
-    await answer("results", "시설 점검");
-    await answer("next");
-    await shot("r7form");
-    await answer("style");
-    await answer("intro", "결과 요약");
-    await answer("subtitle");
-    await answer("dept", "운영부");
-    for (const field of ["approval", "cooperation", "disclosure", "table", "focus", "photo"]) await answer(field);
-    await visible(".answer-row");
-    assert.equal(await page.evaluate(() => __docStub.sent), 2);
-    await shot("review");
-    await click(".answer-row");
-    await page.type("#ai-answer", " 결과서");
-    await click("#ai-next");
-    assert.match(await page.$eval(".answer-row", el => el.textContent), /결과서/);
-    await click("#ai-preview");
-    await visible("#confirm[open]");
-    assert.equal(await page.evaluate(() => __docStub.sent), 2);
-    await click("#confirm-send");
-    await visible("#md[open]");
-    assert.equal(await page.$eval("#md-auc", el => el.checked), true);
+    await chat("회의 결과보고서 써 줘");
+    await visible("#ai-progress");
+    await page.waitForFunction(() => document.querySelector("#chat-log").textContent.includes("결정 사항"));
     await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
-    await click("#writing-motion");
+    await click("#chat-motion");
     assert.equal(await page.$eval("#writing-motion", el => el.checked), true);
     await page.setViewport({width:1200,height:1180});
-    await click("#md-save:enabled");
+    await chat("시범 운영 결정");
     await click("#ask-yes");
-    await page.waitForFunction(() => !document.querySelector("#md").open);
-    assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_create").at(-1).args.form.kind), "report_b");
+    await page.waitForFunction(() => !document.querySelector("#ai").open);
     const writing = page.frames().find(f => f.url().startsWith(studio));
     await writing.waitForSelector(".andomi-writing span", {visible:true, timeout:2000});
     await checkCarets(1);
@@ -345,6 +300,28 @@ try {
     await page.setViewport({width:960,height:600});
     await page.emulateMediaFeatures([]);
     console.log("new report_b writing motion passed");
+    await menu("ai");
+    await chat("제목 변경");
+    await page.waitForFunction(() => !document.querySelector("#ai").open);
+    assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_ai_send").at(-1).args.conversation.previous.title), "시범 운영 결정");
+    assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_chat_render").at(-1).args.document.title), "제목 변경");
+    await menu("ai");
+    const original = await page.$(".surface iframe");
+    await chat("blocked");
+    await visible("#chat-log .error");
+    assert.match(await page.$eval("#chat-log .error", el => el.textContent), /개인정보/);
+    assert.ok(await original.evaluate(el => el.isConnected));
+    assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_ai_consent" && c.args.agreed).length), 1);
+    await page.evaluate(() => __docStub.setDelay(0, 350));
+    await page.$eval("#chat-input", el => { el.value = ""; });
+    await chat("취소 시험");
+    await page.waitForFunction(() => __docStub.sent === 7);
+    await click("#ai-abort");
+    await new Promise(resolve => setTimeout(resolve, 450));
+    assert.ok(await original.evaluate(el => el.isConnected));
+    assert.equal(await page.$eval("#chat-input", el => el.value), "취소 시험");
+    await page.keyboard.press("Escape");
+    console.log("chat question, generation, follow-up, privacy block and cancellation passed");
     await menu("md");
     await page.evaluate(() => __docStub.emit("docs://cleared"));
     assert.equal(await page.evaluate(() => document.querySelector("#md-text").value), "");
@@ -354,8 +331,7 @@ try {
     await page.type("#cover-title", "가상 제목");
     await page.evaluate(() => __docStub.setDelay(0, 400));
     await click("#cover-ai");
-    await click("#confirm-send");
-    await page.waitForFunction(() => __docStub.sent === 4);
+    await page.waitForFunction(() => __docStub.sent === 8);
     await page.evaluate(() => __docStub.emit("docs://cleared"));
     await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal(await page.evaluate(() => document.querySelector("dialog[open]") === null), true);
@@ -363,7 +339,7 @@ try {
     await page.evaluate(() => __docStub.emit("docs://close"));
     await click("#ask-yes");
     await page.waitForFunction(() => __docStub.closed === 1);
-    console.log("save as, blank, rules, title, cover, dirty guard, template, markdown, lock passed");
+    console.log("save as, blank, rules, title, cover, dirty guard, chat, markdown, lock passed");
   }
   await page.evaluateOnNewDocument(() => {
     if (!location.pathname.endsWith("/trial.html")) return;
@@ -398,7 +374,7 @@ try {
         if (name === "schedule_complete") return {state:"unlocked", items:[{...item, completed:args.completed}]};
         return {
           ai_provider:window.savedProvider || "google", account_installed:window.installed || args?.provider !== "claudecode", exaone_key_status: location.search ? "none" : "saved", trial_bubble: { side: "top", offset: 100 },
-          docs_show: "ok", trial_status: { state: "unlocked", items: location.hash ? [] : [item] },
+          docs_show: "ok", trial_unlock: {state:"unlocked",items:[]}, trial_status: { state: location.hash === "#locked" ? "locked" : "unlocked", items: location.hash ? [] : [item] },
           update_check: {current:"1.0.0",latest:"1.1.0",newer:true},
           ai_consent_status: true, exaone_schedule: { title: "회의", date: "2027-01-01", allDay: true },
         }[name];
@@ -406,6 +382,20 @@ try {
     };
   });
   await page.setViewport({ width: 360, height: 620 });
+  await page.goto(host + "/trial.html#locked");
+  await page.waitForSelector("#home:not([hidden])");
+  await page.click('[aria-controls="agenda"]');
+  await page.waitForSelector("#password:enabled", {visible:true});
+  await page.type("#password","test");
+  await page.$eval("#password", el => {
+    for (const options of [{isComposing:true},{keyCode:229},{repeat:true}])
+      el.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",...options}));
+  });
+  assert.equal(await page.evaluate(() => requests.includes("trial_unlock")), false);
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#quick:enabled",{visible:true});
+  assert.equal(await page.evaluate(() => requests.filter(x => x === "trial_unlock").length),1);
+  console.log("unlock Enter and IME passed");
   await page.goto(host + "/trial.html");
   await page.waitForSelector("#home > #docs:first-child", { visible: true });
   assert.equal(await page.$("#chat"), null);
@@ -463,6 +453,7 @@ try {
     assert.equal(await page.$eval("#save", el => el.textContent), id === "chatgpt" ? "ChatGPT로 계속" : label + "로 로그인");
     await page.click("#save");
     await page.waitForSelector("#login-cancel:enabled", {visible:true});
+    await page.waitForSelector('#content[aria-busy="true"] #feedback.working',{visible:true});
     assert.equal(await page.evaluate(id => requests.includes("login-" + id), id), true);
     assert.equal(await page.evaluate(() => requests.includes("exaone_key_save")), false);
     if (id === "chatgpt") await page.click("#login-cancel");
@@ -485,6 +476,7 @@ try {
   for (const [code,word] of [["gpt_timeout","초과"],["gpt_plan","요금제"],["gpt_limit","사용 한도"]]) {
     await page.click("#save");
     await page.waitForSelector("#login-cancel:enabled", {visible:true});
+    await page.waitForSelector('#content[aria-busy="true"] #feedback.working',{visible:true});
     await page.evaluate(code => stopLogin(code), code);
     await page.waitForFunction(word => document.querySelector("#feedback").textContent.includes(word), {}, word);
     assert.equal(await page.evaluate(() => requests.includes("exaone_key_save")), false);

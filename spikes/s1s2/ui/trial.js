@@ -71,11 +71,14 @@ $("provider").onchange = async () => {
   for (const el of document.querySelectorAll('.guide, label[for="key"], #key')) el.hidden = !api;
   if (provider === "chatgpt") {
     installed = true;
-    checking = false;
+    checking = true;
     $("connect-help").textContent = "기본 브라우저에서 안도미를 허용하세요. 요청 내용은 OpenAI로 전송되며 ChatGPT 요금제 사용량에 포함됩니다. 인증 정보는 이 PC에 암호화해 저장합니다.";
     gptSaved = false;
     render();
-    gptSaved = await invoke("chatgpt_connected").catch(() => false);
+    const connected = await invoke("chatgpt_connected").catch(() => false);
+    if (provider !== $("provider").value) return;
+    gptSaved = connected;
+    checking = false;
     render();
     return;
   }
@@ -171,6 +174,8 @@ function forget() {
 }
 
 function render() {
+  $("content").setAttribute("aria-busy", String(busy));
+  $("feedback").classList.toggle("working", busy);
   const registered = keyStatus === "saved";
   const unlocked = state === "unlocked";
   const create = state === "empty";
@@ -219,6 +224,8 @@ function render() {
   const account = accounts[$("provider").value];
   const gpt = $("provider").value === "chatgpt";
   $("save").textContent = gpt ? "ChatGPT로 계속" : account ? account[0] + "로 로그인" : "키 확인 및 저장";
+  $("provider-progress").hidden = !checking || busy;
+  $("provider").setAttribute("aria-busy", String(checking));
   $("install").hidden = checking || installed;
   $("login-cancel").hidden = !loggingIn;
   $("logout").textContent = gpt ? "ChatGPT 연결 해제" : "로그아웃";
@@ -357,7 +364,7 @@ function load() {
     if (keyStatus !== "saved") return forget();
     if (page === "agenda" || page === "transfer") applyStatus(await invoke("trial_status"));
     if (page === "agenda") await loadRemind();
-  });
+  }, "연결 상태 확인 중…");
 }
 
 function ask(heading, explanation, label, callback, message, needConsent = !!message) {
@@ -422,6 +429,18 @@ $("docs").onclick = () => run(async () => {
 errors.hwp_failed = "공문서 도우미를 열 수 없어요. 잠시 후 다시 시도하세요.";
 $("menu").onclick = () => go("home");
 $("retry").onclick = load;
+
+for (const id of ["password", "confirmation", "backup", "repeat", "draft-password", "key"]) {
+  $(id).addEventListener("keydown", e => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (e.isComposing || e.keyCode === 229 || e.repeat || busy || dialog.open) return;
+    if (id === "password" && state === "empty") return $("confirmation").focus();
+    if (id === "backup" && !importing) return $("repeat").focus();
+    const button = {backup:"transfer-file", repeat:"transfer-file", "draft-password":"draft-save", key:"save"};
+    $(button[id] || "open").click();
+  });
+}
 
 $("open").onclick = () => run(async () => {
   const create = state === "empty";
@@ -581,10 +600,12 @@ async function withConsent(message, next) {
   if (consent !== true) {
     busy = true;
     render();
+    notice("AI 동의 확인 중…");
     let stored = false;
     try { stored = await invoke("ai_consent_status") === true; } catch { stored = false; }
     busy = false;
     render();
+    notice();
     if (!stored) return askConsent(message, next);
     consent = true;
   }
@@ -592,8 +613,8 @@ async function withConsent(message, next) {
 }
 
 function askConsent(message, next) {
-  ask("일정 전송 전에 한 번만 확인해 주세요",
-    "입력한 일정은 " + providerName() + "에 전송됩니다. 동의는 이 PC에 저장되어 다음부터는 전송할 내용만 확인합니다.",
+  ask("AI 사용 전에 한 번만 확인해 주세요",
+    "일정과 공문서 AI 대화, 요청한 제목·문단은 " + providerName() + "에 전송됩니다. 동의는 이 PC에 저장되어 공문서 요청은 다음부터 바로 전송됩니다.",
     "동의하고 보내기", async () => {
       await run(async () => {
         if (await invoke("ai_consent_save", {agreed: true}) !== true) throw "storage_error";
@@ -684,7 +705,7 @@ $("draft").onsubmit = e => {
     page = "agenda";
     applyStatus(view);
     return "일정을 등록했어요. 바탕화면 달력에도 바로 보여요.";
-  });
+  }, "일정 등록 중…");
 };
 
 const remindLabel = m => m === 0 ? "시작 시각에" : m === 60 ? "1시간 전에" : m + "분 전에";

@@ -1,0 +1,23 @@
+.working::before {
+  content: "";
+  display: inline-block;
+  vertical-align: -.12em;
+  margin-right: .5em;
+  width: .85em;
+  height: .85em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin .85s linear infinite;
+}
+@keyframes spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .working::before {
+    content: "•••";
+    width: auto;
+    height: auto;
+    border: none;
+    vertical-align: baseline;
+    animation: none;
+  }
+}

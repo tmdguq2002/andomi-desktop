@@ -203,35 +203,11 @@ textarea {
 #md-text {
   height: 32vh;
 }
-#ai-step {
-  color: var(--blue);
-  font-weight: 700;
-  margin: 18px 0 4px;
-}
-#ai-question { margin: 0 0 12px; }
-#ai-answer, #ai-template { width: 100%; }
-#ai-fields:has(.answer-row) {
-  max-height: 40vh;
-  overflow-y: auto;
-}
-#ai-fields .answer-row {
-  display: grid;
-  grid-template-columns: 32% 1fr 32px;
-  width: 100%;
-  gap: 10px;
-  padding: 10px;
-  text-align: left;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  border: none;
-  border-bottom: 1px solid #e1e7f0;
-}
-.answer-row small { color: var(--blue); }
-#ai-form .actions {
-  flex-wrap: wrap;
-  padding: 10px 0;
-}
-#md-layout { background: #f0f5ff; padding: 6px 12px; }
+#chat-input { width: 100%; }
+#chat-log { max-height: 32vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+#chat-log p { width: fit-content; max-width: 90%; background: #edf2fa; padding: 10px 14px; border-radius: 14px; }
+#chat-log .user { margin-left: auto; color: white; background: var(--blue); }
+#ai-form .actions { flex-wrap: wrap; }
 .actions,
 .row {
   justify-content: flex-end;

@@ -9,7 +9,6 @@
   const listeners = {};
   const calls = [];
   const failNext = {};          // cmd -> error code, consumed once
-  const previews = new Map();   // previewId -> {message, expiresAt, templateId}
   let delay = 30;
   let sendDelay = 30;
   const stub = {
@@ -18,8 +17,6 @@
     rulesWarning: null,
     logoAvailable: true,
     subscriptions: [],
-    expiresInSec: 120,
-    response: "# 시설 안전점검 추진계획\n\n## 추진 배경\n- 노후 시설 증가\n  - 준공 20년 이상 12개소\n",
     logoResult: "inserted",
     // What the next file dialog returns: a file name, or null for [취소].
     pickOpen: "2027 안전점검 계획(연습).hwpx",
@@ -27,7 +24,6 @@
     setDelay(ms, sendMs) { delay = ms; if (sendMs != null) sendDelay = sendMs; },
     setStatus(partial, emitIt = true) { Object.assign(stub.status, partial); if (emitIt) stub.emit("docs://status", {...stub.status}); },
     emit(name, payload) { for (const fn of listeners[name] || []) fn({event: name, payload}); },
-    previewCount: () => previews.size
   };
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const keys = (args, allowed, required = allowed) => {
@@ -35,11 +31,6 @@
     for (const k of got) if (!allowed.includes(k)) throw "stub_contract:" + k;
     for (const k of required) if (!(k in (args || {}))) throw "stub_contract_missing:" + k;
   };
-  const templates = [
-    ...window.__docTemplates,
-    {id:"polish",title:"문단",fields:[]},
-    {id: "cover-title", title: "표지 제목 다듬기", fields: [{id: "title", label: "제목", kind: "line", required: true, max: 100}]}
-  ];
   // Tiny fake parser: enough to produce each issue type by line number.
   function check(md) {
     if ([...md].length > 20000) throw "too_large";
@@ -90,36 +81,28 @@
       return {name:stub.pickSave||"문서."+a.format,format:a.format};
     },
     docs_file_close: a => keys(a,["acceptOpen"]),
-    docs_templates: a => (keys(a, []), JSON.parse(JSON.stringify(templates))),
-    docs_ai_preview: a => {
-      keys(a, ["templateId", "fields","selection"],["templateId","fields"]);
-      if (stub.status.ai !== "saved") throw "invalid_key";
-      const t = templates.find(x => x.id === a.templateId);
-      if (!t || typeof a.fields !== "object") throw "invalid_input";
-      for (const f of t.fields) if (f.required && !String(a.fields[f.id] || "").trim()) throw "invalid_input";
-      let message = t.id === "cover-title"
-        ? "다음 보고서 제목을 공문서 표지 제목 3개와 부제 후보로 다듬어 주세요.\n\n제목: " + a.fields.title
-        : "다음 내용으로 공공기관 '" + t.title + "' 보고서 초안을 작성하세요.\n\n" + t.fields.map(f => f.label + ": " + (a.fields[f.id] || "없음")).join("\n");
-      if (a.selection) message+=a.selection;
-      if ([...message].length > 6000) throw "too_large";
-      const previewId = "pv-" + Math.random().toString(16).slice(2);
-      previews.set(previewId, {message, templateId: t.id, expiresAt: Date.now() + stub.expiresInSec * 1000});
-      return {previewId, message, chars: [...message].length, limit: 6000, destination: "api.exaone.ai · k-exaone (LG AI연구원)", includesSelection: !!a.selection, expiresInSec: stub.expiresInSec};
+    docs_ai_consent: ({agreed}) => {
+      if (agreed) stub.agreed = true;
+      return {agreed:!!stub.agreed, destination:"AI"};
     },
-    docs_ai_send: async a => {
-      keys(a, ["previewId", "confirmed"]);
-      const p = previews.get(a.previewId);
-      previews.delete(a.previewId);
-      if (!p || p.expiresAt < Date.now()) throw "preview_expired";
-      if (a.confirmed !== true) throw "cancelled";
+    docs_chat_render: ({document}) => {
+      if (document.title === "blocked") throw "auc_privacy";
+      return stub.auc[document.style === "b" ? "report_b" : document.type];
+    },
+    docs_ai_send: async p => {
+      if (!stub.agreed) throw "consent_required";
       stub.sent = (stub.sent || 0) + 1;
-      stub.lastSent = p.message;
       await wait(sendDelay);
+      if (p.templateId === "chat") {
+        const {previous, turns, input} = p.conversation;
+        if (!previous && !turns.length) return {question:"결정 사항은 무엇인가요?"};
+        return {document:{type:"report",style:"b",title:input,dept:"기획부",summary:"회의",sections:[{title:"결과",blocks:[{square:"추진"}]}]}};
+      }
       if (p.templateId==="polish") return {replacement:"시설을 점검합니다."};
       if (p.templateId === "cover-title") return {candidates: ["2027년 시설 안전점검 추진계획", {title: "2027년 공공시설 안전점검 계획", subtitle: "노후 시설 중심"}, "<b>굵은</b> 제목"]};
-      return {markdown: stub.response, check: check(stub.response)};
+      throw "invalid_input";
     },
-    docs_ai_cancel: a => (keys(a, []), previews.clear(), "ok"),
+    docs_ai_cancel: a => (keys(a, []), "ok"),
     docs_close: a => (keys(a, []), stub.closed = (stub.closed || 0) + 1, "ok")
   };
   window.__docStub = stub;

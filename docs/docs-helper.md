@@ -1,17 +1,17 @@
 # 공문서 도우미 · R7 편집 창
-> R10의 제공자 선택, 원본 스킬 실행, 전송 확인과 본문 효과는 [R10 안내](r10.md)를 따른다.
+> AI 대화와 전송 동의는 R17의 §7을 따른다. [R10 안내](r10.md)는 이전 동작을 설명한다.
 
 현재 동작은 §3, §7, §8과 [Studio 격리 설계](design/rhwp-editor-options.md#9-r7-구현과-검증)를 따른다. 이전 한글 자동화와 팔레트 관련 내용은 설계 이력이다.
 
-- **엔진 교체(2026-12-19)**: 한글 COM 대신 [rhwp](https://github.com/edwardkim/rhwp) 0.9.2로 HWP/HWPX **파일**을 직접 만들고 고친다. 상세 명세는 [design/rhwp-migration.md](design/rhwp-migration.md)다. 이 문서의 §2(한글 자동화), §3.3(도킹), §5.3의 실행기·§5.4(되돌리기), §6의 `[표지 넣기]` 절차, §9.2(COM 시험)는 더 이상 쓰지 않는다. 파서(§5.1~5.2), 조판 모델, 서식 규칙(§4), AI 양식과 전송 확인(§7)은 그대로다. `hwp_com.rs`와 `docs_helper/tracking.rs`는 컴파일에서만 빠져 있고, Windows 실기 검증 뒤 지운다.
+- **엔진 교체(2026-12-19)**: 한글 COM 대신 [rhwp](https://github.com/edwardkim/rhwp) 0.9.2로 HWP/HWPX **파일**을 직접 만들고 고친다. 상세 명세는 [design/rhwp-migration.md](design/rhwp-migration.md)다. 이 문서의 §2(한글 자동화), §3.3(도킹), §5.3의 실행기·§5.4(되돌리기), §6의 `[표지 넣기]` 절차, §9.2(COM 시험)는 더 이상 쓰지 않는다. 파서(§5.1~5.2), 조판 모델, 서식 규칙(§4), AI 양식과 전송 방식은 §7에서 갱신했다. `hwp_com.rs`와 `docs_helper/tracking.rs`는 컴파일에서만 빠져 있고, Windows 실기 검증 뒤 지운다.
 - 대상: [통합 시험판](integration-trial.md)(`spikes/s1s2`)에 공문서 도우미 창을 하나 더 붙인다. 별도 창을 추가하는 방식은 [바탕화면 달력](calendar.md)과 같다.
 - 확정된 사용자 결정. 이 문서에서 다시 논의하지 않는다.
   1. 한글 설치 없이 rhwp로 HWP/HWPX를 편집한다. 저장은 현재 파일을 갱신하고 다른 이름으로 저장은 원본과 다른 경로를 요구한다.
-  2. 문서 내용은 **보낼 때마다 확인 대화상자**에서 전송 내용을 보여 주고 직원이 명시적으로 승인한 경우에만 EXAONE에 보낸다. 조용히 보내는 경로는 없다.
+  2. R17 사용자 결정으로 공문서 AI 전송은 최초 한 번만 동의한다. 자세한 범위는 §7.2를 따른다.
   3. 단일 편집 창에서 파일, 공문서, AI 메뉴를 제공한다.
 - 기존 문서와의 관계
   - [architecture.md](architecture.md) D6과 §8.3(한글 COM, 보안 모듈)은 그대로 따른다. 이 문서는 "파일 변환"이 아니라 "열린 문서 편집"에 맞게 구체화한다.
-  - §10.4는 "내부 문서는 전송하지 않는다"고 적고 있다. 공문서 도우미의 AI 양식에 한해 사용자 결정 2가 이를 대신한다. 매번 확인을 받고 사용자가 고른 내용만 보낸다. architecture.md §10.4에 이 예외를 반영하는 작업은 Architect의 후속 정리로 남긴다(이번 작업에서는 해당 파일을 수정하지 않는다).
+  - 내부 문서는 전송하지 않는다.
   - AI 기능의 직원 배포는 [Phase 6](tasks.md#phase-6-ai-에이전트-마지막-단계)과 같은 조건(LG 이용약관과 기관 보안 검토)을 따른다. 글머리, 표지, 마크다운 변환은 AI 없이 동작하므로 이 조건과 상관없다.
 
 아래에서 **미확인**은 한컴 공식 문서(HwpAutomation, ActionTable, ParameterSetTable 2025-04-15판, `developer.hancom.com/hwpautomation`)에서 확인하지 못했고 사용자 PC 실기로 확인해야 하는 항목이다. 공식 문서로 확인한 항목은 근거 문서 이름을 붙였다.
@@ -32,12 +32,12 @@ flowchart LR
     CORE --> AI[trial_ai.rs<br/>AiState·EXAONE 전송]
   end
   FILE -- 열기와 저장 --> DISK[(사용자가 고른<br/>.hwp/.hwpx)]
-  AI -- 확인 후 1회 --> EX[(api.exaone.ai)]
+  AI -- 최초 동의 후 --> EX[(선택한 AI 서비스)]
 ```
 
 - **andomi-docfmt**(새 순수 crate, `crates/andomi-docfmt`, workspace `default-members`에 포함): 서식 규칙(JSON), 마크다운 방언 파서, 조판 모델(`DocOp` 계획), 역변환, 변환 기록 지문, AI 양식 렌더링, 도킹 좌표 계산을 맡는다. Windows나 Tauri에 의존하지 않으므로 Linux에서 단위 테스트한다. `HwpDriver` 트레이트와 모의 구현(`MockHwp`)도 여기에 둔다.
 - **andomi-hwpdoc**(새 crate, `crates/andomi-hwpdoc`): `DocOp`를 rhwp 호출로 바꿔 새 HWPX를 만들고(`create`), 기존 파일의 글머리 문단에 서식을 적용한다(`inspect`, `restyle`). 바이트를 받아 바이트를 돌려줄 뿐 파일·네트워크를 다루지 않는다. Linux에서 다시 열어 값을 검사한다.
-- **docs_helper.rs**(spike crate): 창 수명, 권한 검사, IPC, 열어 둔 파일 상태, AI 미리보기와 전송 연결을 맡는다. 대화상자와 경로 검사는 `docs_helper/file.rs`, 표지 로고는 `docs_helper/logo.rs`다.
+- **docs_helper.rs**(spike crate): 창 수명, 권한 검사, IPC, 열어 둔 파일 상태, AI 대화와 전송 연결을 맡는다. 대화상자와 경로 검사는 `docs_helper/file.rs`, 표지 로고는 `docs_helper/logo.rs`다.
 - ~~hwp_com.rs~~(COM 구현): 컴파일에서 빠졌다. 파일만 남아 있다.
 - 워커(`andomi-worker`)는 쓰지 않는다. 워커는 네트워크 없이 파일을 처리하는 프로세스이고, 이 기능은 사용자가 연 문서를 대화형으로 고친다. 기존 `hwp-to-pdf`(BE-31)와는 COM 유틸리티(`dispatch` 도우미 함수)만 나중에 공유할 수 있다.
 
@@ -146,16 +146,16 @@ pub trait HwpDriver {
 
 ### 3.1 열기와 잠금
 
-말풍선에서 공문서 도우미를 누르면 등록된 개인 키를 확인하고 편집 창 하나를 열거나 앞으로 가져온다. 기존 창 라벨 `docpanel`과 페이지 `/docpanel.html`은 유지한다. 잠금, 시간 초과, 키 삭제 시 전송 동의, 미리보기, 응답, 양식과 마크다운 입력을 지운다. 진행 중인 파일 대화상자의 결과와 늦은 AI 응답은 무효화한다. 이미 열어 둔 편집 문서와 저장 대상은 유지한다.
+말풍선에서 공문서 도우미를 누르면 등록된 개인 키를 확인하고 편집 창 하나를 열거나 앞으로 가져온다. 기존 창 라벨 `docpanel`과 페이지 `/docpanel.html`은 유지한다. 잠금, 시간 초과, 키 삭제 시 대화, 응답, 양식과 마크다운 입력을 지운다. 진행 중인 파일 대화상자의 결과와 늦은 AI 응답은 무효화한다. 이미 열어 둔 편집 문서와 저장 대상은 유지한다.
 
 ### 3.2 화면과 메뉴
 
 기본 1100×760, 최소 960×600으로 작업 표시줄을 피하고 작은 작업 영역에서는 최대화한다. 첫 화면과 메뉴줄은 고정하고 Studio 문서 영역에서 스크롤한다. 긴 원문과 응답은 각 입력란과 비교 영역 안에서 읽을 수 있다.
 
-- 첫 화면에서 새로 만들기, 불러오기, 마크다운으로 만들기, AI 양식으로 만들기를 고른다.
+- 첫 화면에서 새로 만들기, 불러오기, 마크다운으로 만들기, AI와 문서 작성를 고른다.
 - 파일 메뉴에서 새 문서, 불러오기, 저장, 다른 이름으로 저장, 닫기를 제공한다. 저장하지 않은 변경이 있으면 닫거나 문서를 교체하기 전에 묻는다.
 - 공문서 메뉴에서 규칙 서식 적용, 표지 넣기, 마크다운으로 새 문서를 고른다. 서식 적용과 표지 삽입은 되돌리기 기록이 사라진다는 확인을 받은 뒤 HWPX로 다시 연다. 표지 삽입은 본문 서식을 일괄 변경하지 않는다.
-- AI 메뉴에서 양식, 선택 문단 다듬기, 다듬기 되돌리기, 제목 후보를 고른다. 모든 전송에 §7.2를 적용한다.
+- AI 메뉴에서 문서 작성, 선택 문단 다듬기, 다듬기 되돌리기, 제목 후보를 고른다. 모든 전송에 §7.2를 적용한다.
 
 ### 3.3 저장 흐름
 
@@ -304,57 +304,25 @@ enum DocOp {
 - 작업 시트 입력은 제목(필수, 1~100자), 부제(선택, 100자), 날짜(기본 오늘, 서울 기준 `YYYY. M. D.` 표기), 기관명(규칙 파일 기본값 "안양도시공사"), 로고 포함 여부다.
 - [표지 넣기]는 AI 없이 로컬에서 만든다. `MoveDocBegin`으로 이동한 뒤 위 여백만큼 빈 문단(문단 간격으로 처리), 제목, 부제, 날짜, 로고, 기관명을 넣고 `BreakPage`(규칙 `breakAfter: "section"`이면 `BreakSection`)를 넣는다. 원래 첫 문단의 모양을 물려받지 않도록 표지 문단마다 글자·문단 모양을 명시한다. 넣은 다음 캐럿을 본문 첫 위치로 옮긴다.
 - 문서 첫 문단에 이미 같은 제목이 있으면 "표지가 이미 있는 것 같아요. 그래도 넣을까요?"를 확인한다(텍스트 비교만 한다).
-- **AI변환**(선택 버튼): 입력한 **제목 한 줄만** 확인 대화상자를 거쳐 보내 공문서 제목 후보 3개와 부제 후보를 받는다. 직원이 하나를 고르면 입력란에 채운다. 이후 [표지 넣기]는 똑같이 로컬에서 동작한다. 전송 계약은 §7.2와 같다(양식 ID `cover-title`).
+- **AI변환**(선택 버튼): 입력한 **제목 한 줄만** 보내 공문서 제목 후보 3개와 부제 후보를 받는다. 직원이 하나를 고르면 입력란에 채운다. 이후 [표지 넣기]는 똑같이 로컬에서 동작한다. 전송 계약은 §7.2와 같다(양식 ID `cover-title`).
 - **로고 자산**: 공사 공식 로고 파일은 아직 없다. 1차 빌드에는 로고를 넣지 않고, 사용자가 `%LOCALAPPDATA%\...\docs-logo.png`(PNG, 2MB 이하, 4096px 이하. 코어가 크기와 형식을 확인)를 두면 그 파일을 쓴다. 파일이 없으면 로고 체크박스를 비활성화하고 "로고 파일을 넣으면 쓸 수 있어요"를 보여 준다. `InsertPicture`에는 검증한 이 파일 경로만 넘긴다(§2.4 승인 창).
 
-## 7. AI 양식 (4단계)
+## 7. AI와 문서 작성 (R17)
 
-### 7.1 양식 형식
+### 7.1 대화와 수정
 
-코어가 `crates/andomi-docfmt/templates/*.json`에서 추진계획, 결과보고, 표지 제목 후보, 문단 다듬기 양식을 내장한다. 사용자가 프롬프트 자체를 지정할 수 없다.
+[AI와 문서 작성]에서 필요한 문서를 자유롭게 설명한다. Enter로 요청하고 Shift+Enter로 줄을 바꾼다. AI는 불분명한 핵심 정보만 한 번에 하나씩 묻는다. 정보가 충분하면 요지, 보고서 A·B형, 시행문 중 알맞은 형식의 JSON을 반환한다. 유형 선택, 고정 질문, 요약 확인, 전송 미리보기, 초안 검토 단계는 사용자 결정으로 제거했다.
 
-```json
-{
-  "schema": "andomi.docs-template/1",
-  "id": "plan",
-  "title": "추진계획",
-  "fields": [
-    { "id": "subject",    "label": "사업명",        "kind": "line", "required": true,  "max": 100 },
-    { "id": "background", "label": "추진 배경",     "kind": "text", "required": true,  "max": 1000 },
-    { "id": "content",    "label": "주요 내용",     "kind": "text", "required": true,  "max": 2000 },
-    { "id": "schedule",   "label": "추진 일정",     "kind": "text", "required": false, "max": 500 },
-    { "id": "budget",     "label": "소요 예산",     "kind": "line", "required": false, "max": 200 }
-  ],
-  "prompt": "다음 내용으로 공공기관 '추진계획' 보고서 초안을 작성하세요.\n\n사업명: {{subject}}\n추진 배경: {{background}}\n주요 내용: {{content}}\n추진 일정: {{schedule|없음}}\n소요 예산: {{budget|없음}}\n\n{{>format}}",
-  "sections": ["추진 배경", "추진 개요", "세부 추진 내용", "추진 일정", "소요 예산", "기대 효과", "행정 사항"]
-}
-```
+작성 규칙은 auc-docs의 SKILL.md와 reference 네 파일에서 추려 Rust에 포함했다. 대외 회의·복수 안건은 B형, 그 외 내부 보고는 A형이 기본이다. 사실을 꾸미지 않고 미상은 ○○로 남긴다. R11 생성기가 JSON과 결과 문서의 개인정보를 검사한다. 실패하면 대화에 이유를 표시하고 열린 문서를 유지한다. 성공하면 Studio에 즉시 열며 작성 모션 설정을 따른다. 파일 저장은 사용자가 한다.
 
-- 치환 문법은 `{{필드}}`, `{{필드|빈값 대체}}`, `{{>format}}` 세 가지뿐이다. 조건문과 반복은 없다. `{{>format}}`은 공통 출력 지침으로 바뀐다. 공통 출력 지침은 §5.1 방언만 쓰고 머리말·맺음말 없이 마크다운만 답하며 개인정보를 지어내지 말라는 내용이고, 코어에 내장한다.
-- 필드 값은 앞뒤 공백을 지우고, 제어 문자(줄바꿈과 탭 제외)는 거부한다. `{{`·`}}` 문자열은 그대로 둔다(한 번만 치환하므로 다시 해석되지 않는다).
-- 문단 다듬기만 선택 내용을 받는다. 본문 한 문단에 커서를 두거나 문단 전체를 선택한다. 빈 문단, 혼합 서식, 컨트롤, 표 셀, 4,000자 초과 문단은 제외한다. 전송 전에 대상 문단 전체를 강조해서 보여 준다.
-- 2차 확장 지점: 같은 형식의 양식 묶음을 공사 서식 패키지로 추가한다(`templates/` 디렉터리 단위, 스키마 버전 유지). 명패·참석명단은 표 출력 양식으로 추가한다.
+같은 메뉴를 다시 열면 이어서 수정할 수 있다. 다음 요청에는 마지막으로 성공한 AI 작성본 JSON과 이후의 질의응답을 포함한다. 편집기에서 직접 바꾼 내용은 반영하지 않는다. 미저장 수동 편집이 있으면 교체 전에 묻는다. [새 대화]는 대화와 수정 기준을 지우고 열린 문서를 유지한다. [JSON 가져오기]는 외부 전송 없이 동작한다.
 
-### 7.2 전송 확인 대화상자 계약
+### 7.2 최초 동의와 전송 범위
 
-1. UI가 `docs_ai_preview({templateId, fields, selection?})`를 호출한다. 코어는 양식을 렌더링하고, 문단 다듬기에만 선택 원문을 붙이고, 길이(최대 6,000자)를 검사한다. 그리고 **최종 메시지 문자열을 코어 메모리에 보관**한 뒤 `{previewId, message, chars, limit, destination, includesSelection, expiresInSec:120}`을 돌려준다. `previewId`는 무작위 UUID이며 한 번만 쓸 수 있다.
-2. UI는 모달 대화상자에 다음을 보여 준다.
-   - 제목 "EXAONE에 보낼 내용 확인"
-   - 받는 곳 `api.exaone.ai · k-exaone (LG AI연구원)`
-   - `message` 전체(읽기 전용, 스크롤. 텍스트로만 표시하고 HTML로 해석하지 않는다)와 글자 수
-   - 선택 내용이 들어 있으면 강조 문구 "한글 문서에서 선택한 내용이 포함돼 있어요"
-   - 안내 "개인정보·비공개 정보가 있으면 보내지 마세요. 응답은 문서에 넣기 전에 다시 확인할 수 있어요."
-   - [취소](기본 포커스, Esc)와 [보내기]
-3. [보내기]를 누르면 `docs_ai_send({previewId, confirmed:true})`를 호출한다. 코어는 보관해 둔 문자열만 보낸다. UI가 보낸 내용으로 메시지를 바꿀 수 없다. 미리보기 이후 한글 선택이나 입력이 바뀌어도 미리보기 그대로 보낸다. 바꾸려면 다시 미리 본다. 만료, 재사용, 알 수 없는 ID는 `preview_expired`다. `confirmed`가 `true`가 아니면 `cancelled`다.
-4. 취소하거나 창을 닫으면 `docs_ai_cancel()`이 미리보기를 버린다. 전송 중 취소는 세대 번호로 응답을 버린다(이미 나간 요청을 되돌릴 수는 없다).
-5. 양식 결과는 마크다운 검사 화면에 표시하고 [새 문서로 열기]를 기다린다. 제목 후보는 하나를 고르면 표지 입력란에 채운다. 문단 다듬기는 전후 비교에서 [바꾸기]를 누를 때만 `applyTextCommand`를 호출한다. 문서 버전, 본문, 서식, 인접 문단 증거값이 달라지면 거부한다. 직전 성공 결과의 영수증으로 `revertTextCommand`를 실행한다.
-
-### 7.3 기존 EXAONE 경로 재사용
-
-- 키는 기존 `AiState`의 키(메모리 캐시, 비어 있으면 자격 증명 관리자에서 읽음)를 그대로 쓴다. 키가 없으면 `invalid_key`를 돌려주고 "말풍선 > 설정에서 키를 등록해 주세요"를 안내한다. docpanel에는 키 입력 화면이 없다.
-- `trial_ai.rs`의 전송 함수(`begin/probe/finish`, 주소 고정, 리디렉션·재시도 금지, 시간 제한, 응답 크기 제한, 키 포함 응답 거부)를 재사용한다. 호출 창 검사와 한도만 매개변수로 분리한다. 기존 `exaone_chat`은 2,000자 / `max_tokens` 2048을 유지한다. 문서용은 메시지 6,000자, `max_tokens` 4096, 응답 128KB, 시간 제한 90초다. 동시에 하나만 보낸다(`busy`). 대화창과 같은 `busy` 플래그를 공유한다.
-- 단일 사용자 메시지만 보낸다. 시스템 메시지, 도구, 첨부, 대화 기록은 보내지 않는다. 파일 경로와 문서 이름은 메시지에 넣지 않는다.
-- **로그와 저장 금지**: 메시지, 필드 값, 선택 내용, 응답, 마크다운, 문서 제목·경로는 로그, 이벤트, 오류 문자열, 웹 저장소, 클립보드에 남기지 않는다. 로그에는 `docs ai sent chars=1234 ok` 같은 동작과 크기만 남긴다. 기존 `logger.rs` 규칙을 따른다.
+- 사용자 결정에 따라 일정과 공문서가 이 PC의 최초 AI 동의를 공유한다. 개인정보·내부 문서·인증 정보 미포함을 체크한 뒤 동의해야 한다. 연결을 새로 저장하면 동의를 초기화하고 문서 대화를 지운다.
+- 공문서에서는 동의 후 요청을 곧바로 전송한다. 문단 다듬기는 대상 문단 전체만, 표지 제목 후보는 제목 한 줄만 작성 지시와 함께 보낸다. 문단은 전후 비교 후 [바꾸기]로 적용하고 되돌릴 수 있다.
+- 설정에서 선택한 EXAONE·ChatGPT·Gemini·Claude 전송 경로를 사용한다. 문서 요청은 작성 지시를 포함해 16,000자까지다. 전송 전과 생성 전에 개인정보 검사를 하지만 모든 이름이나 내부 정보를 식별할 수는 없다.
+- 요청 중 상태 문구와 회전 표시를 제공한다. 동작 줄이기에서는 정적 점을 표시한다. [대기 취소]는 늦은 응답을 무시하며 이미 보낸 내용을 회수하지 않는다.
 
 ## 8. IPC
 
@@ -372,9 +340,9 @@ enum DocOp {
 | docpanel | `docs_file_open` | 없음 | {name, format, data}와 임시 저장 대상 | cancelled, invalid_file, too_large |
 | docpanel | `docs_file_close` | acceptOpen | true면 열기 확정, false면 새 문서로 전환 | no_file |
 | docpanel | `docs_file_save` | data, format, saveAs | {name, format} | cancelled, same_file, file_changed, save_failed |
-| docpanel | `docs_templates()` | - | `[{id, title, fields:[{id,label,kind,required,max}]}]` | - |
-| docpanel | `docs_ai_preview({templateId, fields, selection?})` | | `{previewId, message, chars, limit, destination, includesSelection, expiresInSec}` | `invalid_input`, `too_large`, `invalid_key` |
-| docpanel | `docs_ai_send({previewId, confirmed})` | | `{markdown, check}`(`cover-title`이면 `{candidates:[...]}`, `polish`이면 `{replacement}`) | `cancelled`, `preview_expired`, `busy`, `invalid_key`, `authentication`, `rate_limit`, `connection`, `invalid_response` |
+| docpanel | `docs_ai_consent` | agreed (false 조회, true 저장) | agreed, destination | storage_error |
+| docpanel | `docs_ai_send` | templateId, fields, selection 또는 conversation | question, document, candidates 또는 replacement | consent_required, auc_privacy, chat_limit, busy, invalid_response |
+| docpanel | `docs_chat_render` | document | Base64 HWPX | auc_json, auc_privacy |
 | docpanel | `docs_ai_cancel()` | - | `ok` | - |
 | docpanel | `docs_close()` | - | docpanel을 닫고 열어 둔 파일 상태도 비운다 | - |
 
@@ -395,7 +363,7 @@ type Status = {
 | 이벤트 | 대상 | 본문 |
 |---|---|---|
 | `docs://status` | docpanel | `Status`. 창 재활성화와 키 상태 변경 시 |
-| `docs://cleared` | docpanel | 없음. §3.1의 지우기가 일어났을 때 입력란·미리보기·응답을 비운다 |
+| `docs://cleared` | docpanel | 없음. §3.1의 지우기가 일어났을 때 입력란·대화·응답을 비운다 |
 | `docs://close` | docpanel | 창 닫기 요청. 저장하지 않은 변경을 확인한다 |
 
 오류 코드(문자열). UI는 모르는 코드를 일반 안내로 처리한다. 오류에 문서 내용과 경로를 넣지 않는다.
@@ -409,7 +377,6 @@ type Status = {
 | `save_failed` | 쓰기 실패 | 다른 폴더나 이름으로 다시 |
 | `no_file` | 열어 둔 파일 없음 | 먼저 파일을 열어 주세요 |
 | `invalid_markdown` | 파서 오류 | 줄 번호와 코드를 표시 |
-| `preview_expired` | 미리보기 만료, 재사용 | 다시 확인해 주세요 |
 | `invalid_input`, `cancelled`, `busy`, `locked`, `invalid_key`, `authentication`, `rate_limit`, `connection`, `invalid_response` | 기존 시험판 코드와 같은 뜻 | 기존 문구 |
 
 ## 9. 테스트 전략
@@ -423,7 +390,7 @@ type Status = {
 - 조판: 골든 `DocOp` 계획(JSON 스냅샷) 10종 이상. 번호 재시작, 글머리 단계별 들여쓰기와 크기.
 - `MockHwp` 실행: 글머리 적용의 멱등성(같은 단계를 두 번 눌러도 기호가 하나), 단계 변경, `none`, 빈 문단 건너뛰기, 다중 리스트 거부, 표지가 문서 맨 앞에 들어가고 원래 첫 문단이 바뀌지 않음.
 - 역변환: 정규형 왕복 속성 테스트(`proptest`, 무작위 정규형 문서 1,000개), 변환 기록 지문 일치·불일치, 미기록 번호 문단을 선택했을 때 쓰기 차단과 삭제 미호출, 기록 상한(20개, 1MB) 퇴출.
-- AI 양식: 치환, 빈값 대체, 필수 필드 누락, 6,000자 경계, 선택 내용 포함 여부, `{{` 재해석 없음, 미리보기 ID 1회 사용과 만료, 응답 코드 펜스 제거. 전송은 기존처럼 모의 전송기만 쓴다.
+- AI 양식: 치환, 빈값 대체, 필수 필드 누락, 6,000자 경계, 선택 내용 포함 여부, `{{` 재해석 없음, 되묻기·생성·수정·개인정보 차단, 응답 코드 펜스 제거. 전송은 기존처럼 모의 전송기만 쓴다.
 - 도킹 `dock::place`: 오른쪽, 왼쪽, 안쪽, 최대화, 음수 좌표 모니터, 배율 100/125/150/200%, 작업 영역 자르기.
 - docpanel UI: 브라우저에서 `window.__TAURI__` 스텁으로 `docpanel.html`을 열어 상태별 화면(한글 없음, 연결됨, 바쁨, 키 없음), 확인 대화상자의 기본 포커스와 Esc, 텍스트로만 표시하는지(HTML 형태 응답)를 확인한다(webapp-testing, 선택).
 
@@ -459,7 +426,7 @@ rhwp 경로의 실기 점검은 [design/rhwp-migration.md §9.3](design/rhwp-mig
 | OR5 | 자동화 동작의 Ctrl+Z 단위(**미확인**) | 되돌리기 편의 | 안내, 마크다운 자체 되돌리기 |
 | OR6 | 포커스 이동 시 한글 블록 유지(**미확인**) | 글머리 | 실패하면 팔레트를 비활성 창(`WS_EX_NOACTIVATE`)으로 바꾸고 입력은 작업 시트에서만 받는다 |
 | OR7 | AI 응답이 방언을 벗어남 | 변환 품질 | 응답을 바로 넣지 않고 검사·편집 후 적용 |
-| OR8 | 문서 내용 외부 전송 | 보안 | 매번 확인, 코어 보관 문자열만 전송, 로그 금지, 직원 배포는 Phase 6 조건 |
+| OR8 | 문서 내용 외부 전송 | 보안 | 최초 동의, 개인정보 검사, 로그 금지, 직원 배포는 Phase 6 조건 |
 
 ## 12. 2차 확장 지점 (상세 설계 없음)
 

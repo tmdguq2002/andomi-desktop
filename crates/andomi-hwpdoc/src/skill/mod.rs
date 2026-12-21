@@ -14,6 +14,7 @@ macro_rules! rx {
         &*RE
     }};
 }
+pub mod chat;
 mod gongmun;
 mod pages;
 mod privacy;

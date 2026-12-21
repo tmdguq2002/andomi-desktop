@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>안도미 · 공문서 도우미</title>
     <link rel="stylesheet" href="docpanel.css" />
+    <link rel="stylesheet" href="progress.css">
     <script src="docpanel.js" type="module"></script>
   </head>
   <body>
@@ -31,7 +32,7 @@
       <details name="menu">
         <summary>AI</summary>
         <div>
-          <button data-action="ai">AI 양식으로 새 문서…</button>
+          <button data-action="ai">AI와 문서 작성…</button>
           <button data-action="polish" data-doc>선택 문단 다듬기…</button>
           <button data-action="undo" id="undo">다듬기 되돌리기</button>
           <button data-action="title">제목 후보…</button>
@@ -57,7 +58,7 @@
             <small>제목, 글머리, 표 자동 서식</small>
           </button>
           <button data-action="ai">
-            AI 양식으로 만들기
+            AI와 문서 작성
             <small>요지 · 결과서 · 공문서</small>
           </button>
         </div>
@@ -67,8 +68,8 @@
     <footer>
       <span id="feedback" role="status"></span>
       <span id="ai-pending" hidden>
-        AI 서비스 응답 대기 중
-        <button id="ai-abort">기다리지 않기</button>
+        <span class="working" id="ai-progress" role="status"></span>
+        <button id="ai-abort">대기 취소</button>
       </span>
     </footer>
     <dialog id="saveAs">
@@ -87,10 +88,6 @@
     </dialog>
     <dialog id="md">
       <h2>마크다운으로 새 문서</h2>
-      <div id="md-layout" hidden>
-        <label><input type="checkbox" id="md-auc"><strong id="md-layout-name"></strong></label>
-        <p class="note" id="md-local"></p>
-      </div>
       <div class="labelrow">
         <label for="md-text">마크다운 원문</label>
         <small id="md-count" aria-live="off"></small>
@@ -126,7 +123,7 @@
             type="button"
             id="cover-ai"
             class="pill"
-            title="입력한 제목 한 줄만 확인 후 AI 서비스에 보내 후보를 받아요"
+            title="입력한 제목 한 줄만 AI 서비스에 보내 후보를 받아요"
           >
             AI 제목 후보…
           </button>
@@ -159,28 +156,22 @@
       </div>
     </dialog>
     <dialog id="ai">
-      <h2>AI 양식으로 새 문서</h2>
+      <h2>AI와 문서 작성</h2>
       <p id="ai-key-note" class="note warn" hidden>
-        AI 양식을 쓰려면 말풍선 &gt; 설정에서 AI를 연결해 주세요.
+        AI 대화를 쓰려면 말풍선 &gt; 설정에서 AI를 연결해 주세요.
       </p>
-      <form id="ai-form" autocomplete="off" novalidate>
-        <p id="ai-step"></p>
-        <h3 id="ai-question" aria-live="polite"></h3>
-        <div id="ai-kind">
-          <label for="ai-template">문서 종류</label>
-          <select id="ai-template"></select>
-          <button type="button" id="auc-import">auc-docs JSON으로 만들기…</button>
-          <p class="note">설치한 원본 스킬로 생성하고 개인정보를 검사합니다. 외부 전송 없이 새 문서로 열어요.</p>
-        </div>
-        <p id="form-guide" class="note"></p>
-        <div id="ai-fields"></div>
-        <p class="note">이름·전화·이메일은 입력하지 마세요. 모르는 값은 ○○로 남겨 주세요. 전송 전에 보낼 내용을 확인할 수 있어요.</p>
+      <p class="note">요지·공문·보고서에 담을 내용을 알려 주세요. 개인정보·내부 문서·인증 정보는 입력하지 마세요.</p>
+      <label><input type="checkbox" id="chat-motion"> 작성 모션 보기</label>
+      <div id="chat-log" role="log" aria-label="문서 작성 대화"></div>
+      <form id="ai-form" autocomplete="off">
+        <textarea id="chat-input" aria-label="작성 또는 수정 요청" rows="3" maxlength="6000"
+          placeholder="어제 회의 결과보고서를 만들어 줘. 안건은… (Shift+Enter로 줄 바꿈)"></textarea>
+        <p class="note">수정은 마지막 AI 작성본을 기준으로 해요. 편집기에서 직접 고친 내용은 전송하지 않아요.</p>
         <div class="actions">
+          <button type="button" id="auc-import">JSON 가져오기</button>
+          <button type="button" id="ai-reset">새 대화</button>
           <button type="button" data-cancel>닫기</button>
-          <button id="ai-reset" type="button">다시 시작</button>
-          <button id="ai-back" type="button">이전</button>
-          <button type="submit" id="ai-next" class="primary">시작</button>
-          <button type="submit" id="ai-preview" class="primary" hidden>보낼 내용 미리 보기</button>
+          <button type="submit" id="chat-send" class="primary">보내기</button>
         </div>
       </form>
     </dialog>
@@ -202,32 +193,11 @@
         <button id="apply" class="primary">바꾸기</button>
       </div>
     </dialog>
-    <!-- 전송 확인(§7.2) -->
-    <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-warn">
-      <h2 id="confirm-title">AI 서비스에 보낼 내용 확인</h2>
-      <p class="dest">
-        받는 곳
-        <strong id="confirm-dest"></strong>
-      </p>
-      <pre id="confirm-message" tabindex="0" aria-label="보낼 내용 전체"></pre>
-      <p class="meta">
-        <span id="confirm-chars"></span>
-        <span id="confirm-expiry" aria-live="polite"></span>
-      </p>
-      <p id="confirm-warn" class="note">
-        개인정보·비공개 정보가 있으면 보내지 마세요. 응답은 저장하기 전에 다시 확인할 수 있어요.
-      </p>
-      <p id="confirm-replace" class="note warn" hidden>선택한 문단 전체가 포함돼 있어요.</p>
-      <div class="row actions">
-        <button id="confirm-cancel" type="button" autofocus>취소</button>
-        <button id="confirm-send" type="button" class="primary">보내기</button>
-      </div>
-    </dialog>
-
     <!-- 일반 확인(입력란 바꾸기 등) -->
     <dialog id="ask" aria-labelledby="ask-title">
       <h2 id="ask-title"></h2>
       <p id="ask-text" class="note"></p>
+      <label id="ai-consent" hidden><input type="checkbox" id="ai-safe"> 개인정보·내부 문서·인증 정보가 포함되지 않았음을 확인합니다.</label>
       <div class="row actions">
         <button id="ask-no" type="button" autofocus>취소</button>
         <button id="ask-yes" type="button" class="primary"></button>

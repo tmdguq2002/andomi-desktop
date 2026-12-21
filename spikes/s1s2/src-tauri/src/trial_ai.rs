@@ -526,7 +526,7 @@ pub async fn exaone_key_save(win: WebviewWindow, key: String, provider: Provider
     }
     let result = result.map_err(|f| f.report(win.app_handle()))?;
     win.state::<Settings>().record(|p| p.ai_consent = false);
-    crate::docs_helper::key_changed(win.app_handle());
+    crate::docs_helper::clear(win.app_handle());
     Ok(result)
 }
 
@@ -607,7 +607,7 @@ const EXTRACT: Limits = Limits {
     seconds: 45,
 };
 const DOCUMENT: Limits = Limits {
-    chars: 6000,
+    chars: 16000,
     tokens: 4096,
     bytes: 128 * 1024,
     seconds: 90,
@@ -618,9 +618,16 @@ fn payload(message: &str) -> Value {
     request_payload(message, CHAT)
 }
 fn request_payload(message: &str, limits: Limits) -> Value {
+    let rules = andomi_hwpdoc::skill::chat::RULES;
+    let messages = match message.strip_prefix(rules) {
+        Some(data) if limits.chars == DOCUMENT.chars => {
+            json!([{"role":"system","content":rules},{"role":"user","content":data}])
+        }
+        _ => json!([{"role":"user","content":message}]),
+    };
     json!({
         "model":"k-exaone", "stream":false, "reasoning_effort":"low", "max_tokens":limits.tokens,
-        "messages":[{"role":"user","content":message}]
+        "messages":messages
     })
 }
 
@@ -877,7 +884,7 @@ pub async fn ai_consent_status(
     Ok(settings.get().ai_consent)
 }
 
-/// Stores the one-time schedule consent. Only `agreed: true` (the checked box)
+/// Stores the one-time AI consent. Only `agreed: true` (the checked box)
 /// is accepted; there is no IPC to withdraw it from the page.
 #[tauri::command]
 pub async fn ai_consent_save(
@@ -907,7 +914,7 @@ mod tests {
 
     #[test]
     fn document_limits_are_separate() {
-        let message = "가".repeat(6000);
+        let message = "가".repeat(DOCUMENT.chars);
         assert!(validate_input(&message, "key", DOCUMENT).is_ok());
         assert_eq!(
             validate_input(&(message.clone() + "가"), "key", DOCUMENT),

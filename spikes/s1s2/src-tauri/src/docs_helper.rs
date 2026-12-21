@@ -1,17 +1,16 @@
-//! Document editor. Only Rust holds paths and issues one-use AI previews.
+//! Document editor. Only Rust holds paths and checks AI consent.
 use base64::{engine::general_purpose::STANDARD, Engine};
 pub mod studio;
+use crate::prefs::Settings;
 use crate::{
     trial,
     trial_ai::{self, AiState},
 };
 use andomi_docfmt::{
     layout::{self, Cover},
-    md,
-    template::{self, PreviewStore},
-    DocError, DocOp, LoadedRules, RulesSource,
+    md, template, DocError, DocOp, LoadedRules, RulesSource,
 };
-use andomi_hwpdoc::Format;
+use andomi_hwpdoc::{skill::chat, Format};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -56,14 +55,11 @@ type Result<T> = std::result::Result<T, &'static str>;
 const LABEL: &str = "docpanel";
 #[derive(Default)]
 struct Consent {
-    provider: trial_ai::Provider,
-    previews: PreviewStore,
     epoch: u64,
 }
 impl Consent {
     fn cancel(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
-        self.previews.clear();
     }
     fn current(&self, epoch: u64) -> Result<()> {
         if self.epoch == epoch {
@@ -262,10 +258,6 @@ fn refresh(app: &AppHandle) {
     if app.get_webview_window(LABEL).is_some() {
         emit(app, "docs://status", status(app))
     }
-}
-pub fn key_changed(app: &AppHandle) {
-    lock(&panel(app).consent).cancel();
-    refresh(app)
 }
 #[tauri::command]
 pub async fn docs_status(win: WebviewWindow) -> Result<Value> {
@@ -563,36 +555,28 @@ pub async fn docs_file_save(
     Ok(value)
 }
 #[tauri::command]
-pub async fn docs_templates(win: WebviewWindow) -> Result<Vec<template::Template>> {
+pub async fn docs_ai_consent(win: WebviewWindow, agreed: bool) -> Result<Value> {
     authorize(&win)?;
-    Ok(template::templates())
+    let settings = win.state::<Settings>();
+    let prefs = if agreed {
+        settings.update(|p| p.ai_consent = true)?
+    } else {
+        settings.get()
+    };
+    Ok(
+        json!({"agreed":prefs.ai_consent,"destination":win.state::<AiState>().provider().destination()}),
+    )
 }
+
 #[tauri::command]
-pub async fn docs_ai_preview(
-    win: WebviewWindow,
-    template_id: String,
-    fields: HashMap<String, String>,
-    selection: Option<String>,
-) -> Result<template::Preview> {
-    let p = authorize(&win)?;
-    if !win.state::<AiState>().has_key() {
-        return Err("invalid_key");
-    }
-    if selection.is_some() != (template_id == "polish") {
-        return Err("invalid_input");
-    }
-    let mut consent = lock(&p.consent);
-    consent.cancel();
-    consent.provider = win.state::<AiState>().provider();
-    consent
-        .previews
-        .preview(&template_id, &fields, selection.as_deref())
-        .map(|mut preview| {
-            preview.destination = consent.provider.destination();
-            preview
-        })
-        .map_err(DocError::code)
+pub async fn docs_chat_render(win: WebviewWindow, document: Value) -> Result<String> {
+    blocking(&win, move |_| {
+        andomi_hwpdoc::skill::render(document.to_string().as_bytes())
+            .map(|bytes| STANDARD.encode(bytes))
+    })
+    .await
 }
+
 #[tauri::command]
 pub async fn docs_ai_cancel(win: WebviewWindow) -> Result<&'static str> {
     lock(&authorize(&win)?.consent).cancel();
@@ -601,18 +585,40 @@ pub async fn docs_ai_cancel(win: WebviewWindow) -> Result<&'static str> {
 #[tauri::command]
 pub async fn docs_ai_send(
     win: WebviewWindow,
-    preview_id: String,
-    confirmed: bool,
+    template_id: String,
+    fields: HashMap<String, String>,
+    selection: Option<String>,
+    conversation: Option<Value>,
 ) -> Result<Value> {
     let p = authorize(&win)?;
-    let (epoch, provider, id, message) = {
-        let mut consent = lock(&p.consent);
-        let (id, message) = consent
-            .previews
-            .take(&preview_id, confirmed)
-            .map_err(DocError::code)?;
-        (consent.epoch, consent.provider, id, message)
+    if !win.state::<Settings>().get().ai_consent {
+        return Err("consent_required");
+    }
+    let provider = win.state::<AiState>().provider();
+    let id = template_id.as_str();
+    let message = match id {
+        "chat" => {
+            let history = conversation.ok_or("invalid_input")?;
+            chat::check(&history)?;
+            let today = jiff::Timestamp::now()
+                .in_tz("Asia/Seoul")
+                .map_err(|_| "invalid_input")?
+                .date();
+            let prompt = format!("{}오늘(한국): {today}\n자료: {history}", chat::RULES);
+            if prompt.chars().count() > 16000 {
+                return Err("chat_limit");
+            }
+            prompt
+        }
+        "polish" | "cover-title" => {
+            let prompt =
+                template::render(id, &fields, selection.as_deref()).map_err(DocError::code)?;
+            chat::check(&Value::String(prompt.clone()))?;
+            prompt
+        }
+        _ => return Err("invalid_input"),
     };
+    let epoch = lock(&p.consent).epoch;
     let app = win.app_handle().clone();
     let reply = trial_ai::document(app.clone(), message, move || {
         app.state::<AiState>().provider() == provider
@@ -621,6 +627,9 @@ pub async fn docs_ai_send(
     .await;
     lock(&p.consent).current(epoch)?;
     let answer = reply?;
+    if id == "chat" {
+        return chat::parse(&answer);
+    }
     if id == "cover-title" {
         return Ok(json!({"candidates":template::candidates(&answer).map_err(DocError::code)?}));
     }
@@ -628,16 +637,12 @@ pub async fn docs_ai_send(
     if markdown.is_empty() {
         return Err("invalid_response");
     }
-    if id == "polish" {
-        if markdown.chars().any(char::is_control)
-            || markdown.chars().count() > andomi_hwpdoc::MAX_TARGET_CHARS
-        {
-            return Err("invalid_response");
-        }
-        return Ok(json!({"replacement":markdown}));
+    if markdown.chars().any(char::is_control)
+        || markdown.chars().count() > andomi_hwpdoc::MAX_TARGET_CHARS
+    {
+        return Err("invalid_response");
     }
-    let result = check(&win, &markdown)?;
-    Ok(json!({"markdown":markdown,"check":result}))
+    Ok(json!({"replacement":markdown}))
 }
 
 #[cfg(test)]
@@ -667,41 +672,6 @@ mod tests {
             assert!(!allowed("docpanel", &tauri::Url::parse(url).unwrap()));
         }
     }
-    fn preview(store: &mut PreviewStore) -> template::Preview {
-        store
-            .preview(
-                "cover-title",
-                &HashMap::from([("title".into(), "검증 전용".into())]),
-                None,
-            )
-            .unwrap()
-    }
-    #[test]
-    fn only_a_confirmed_unused_preview_can_reach_transport() {
-        let mut store = PreviewStore::default();
-        let rejected = preview(&mut store);
-        let mut requests = Vec::new();
-        let mut send = |s: &mut PreviewStore, id: &str, confirmed: bool| -> Result<()> {
-            let (_, message) = s.take(id, confirmed).map_err(DocError::code)?;
-            requests.push(message);
-            Ok(())
-        };
-        assert_eq!(
-            send(&mut store, &rejected.preview_id, false),
-            Err("cancelled")
-        );
-        assert_eq!(
-            send(&mut store, &rejected.preview_id, true),
-            Err("preview_expired")
-        );
-        let approved = preview(&mut store);
-        send(&mut store, &approved.preview_id, true).unwrap();
-        assert_eq!(
-            send(&mut store, &approved.preview_id, true),
-            Err("preview_expired")
-        );
-        assert_eq!(requests, vec![approved.message]);
-    }
     #[test]
     fn revocation_invalidates_opened_file_pending_and_in_flight_data() {
         let p = Panel::default();
@@ -712,14 +682,9 @@ mod tests {
             bytes: vec![1],
         });
         let epoch = lock(&p.consent).epoch;
-        let token = preview(&mut lock(&p.consent).previews);
         p.revoke();
         assert!(lock(&p.opened).is_none());
-        let mut consent = lock(&p.consent);
+        let consent = lock(&p.consent);
         assert_eq!(consent.current(epoch), Err("cancelled"));
-        assert_eq!(
-            consent.previews.take(&token.preview_id, true),
-            Err(DocError::PreviewExpired)
-        );
     }
 }
