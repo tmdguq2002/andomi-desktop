@@ -121,16 +121,17 @@ try {
               if (data[j]<175 && prev[j]-data[j]>60) gap=Math.min(gap,dx-1);
             }
           }
-          gaps.push(gap);
+          gaps.push(Number.isFinite(gap) ? gap : null);
         }
         return gaps;
       }, png);
-      if (n) assert.equal(frameGaps.length, pens, "missing caret");
+      if (n) assert.equal(frameGaps.length, pens, `frame ${n}, caret gaps: ${JSON.stringify(frameGaps)}`);
       gaps.push(...frameGaps);
     }
     console.log("writing caret gaps in CSS pixels", gaps);
     await page.evaluate(() => delete window.lastWritingFrame);
-    assert.ok(gaps.every(g => g != null && g <= 3));
+    assert.ok(gaps.every(g => g != null && g <= 3),
+      `${pens} caret(s), gaps in CSS px by frame: ${JSON.stringify(gaps)} (null = no new ink within 12px)`);
   }
   const samples = process.env.ANDOMI_HWPDOC_SAMPLES;
   if (samples) {

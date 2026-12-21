@@ -171,13 +171,33 @@ if (self !== top && location.origin === "http://studio.localhost") {
         cover.style.cssText = "display:block;width:100%;height:100%";
         mask.append(cover);
         const ctx = cover.getContext("2d");
+        // Mask bounds include padding and font-dependent metric overhang.
+        // Anchor the caret to the raster instead, ignoring faint AA fringes.
+        // Keep both coordinates in backing pixels until the final CSS scale.
+        function inkRight(g, background) {
+          let peak = 0, right = g.right - 1;
+          for (let x = g.left; x < g.right; ++x) {
+            let contrast = 0;
+            for (let y = g.top; y < g.bottom; ++y) {
+              const i = 4*((y-top)*w+x-left);
+              contrast = Math.max(contrast,
+                Math.abs(pixels[i]-pixels[background]),
+                Math.abs(pixels[i+1]-pixels[background+1]),
+                Math.abs(pixels[i+2]-pixels[background+2]));
+            }
+            peak = Math.max(peak, contrast);
+            if (contrast && contrast >= peak/2) right = x+1;
+          }
+          return right;
+        }
         for (const g of glyphs) {
           // The most frequent corner colour usually belongs to the cell.
-          const corners = [g.top,g.bottom-1].flatMap(y => [g.left,g.right-1].map(x => {
-            const i = 4*((y-top)*w+x-left);
-            return "rgb("+pixels[i]+","+pixels[i+1]+","+pixels[i+2]+")";
-          }));
-          ctx.fillStyle = corners.find((c,i) => corners.indexOf(c) !== i) ?? corners[0];
+          const corners = [g.top,g.bottom-1].flatMap(y =>
+            [g.left,g.right-1].map(x => 4*((y-top)*w+x-left)));
+          const colors = corners.map(i => "rgb("+pixels[i]+","+pixels[i+1]+","+pixels[i+2]+")");
+          const bg = Math.max(0, colors.findIndex((c,i) => colors.indexOf(c) !== i));
+          ctx.fillStyle = colors[bg];
+          g.inkRight = inkRight(g, corners[bg]);
           ctx.fillRect(g.left-left,g.top-top,g.right-g.left,g.bottom-g.top);
         }
         // Balance whole runs across simultaneous carets.
@@ -207,7 +227,7 @@ if (self !== top && location.origin === "http://studio.localhost") {
               ctx.clearRect(g.left-left,g.top-top,g.right-g.left,g.bottom-g.top);
             }
             const g = letters[count-1];
-            pen.style.left = (g.right-left)*sx+"px";
+            pen.style.left = (g.inkRight-left)*sx+"px";
             pen.style.top = (g.top-top)*sy+"px";
             pen.style.height = Math.max(3,(g.bottom-g.top)*sy)+"px";
           }
