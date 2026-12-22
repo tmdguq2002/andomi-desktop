@@ -33,6 +33,7 @@
         <summary>AI</summary>
         <div>
           <button data-action="ai">AI와 문서 작성…</button>
+          <button data-action="polishAll" data-doc>전체 문단 다듬기…</button>
           <button data-action="polish" data-doc>선택 문단 다듬기…</button>
           <button data-action="undo" id="undo">다듬기 되돌리기</button>
           <button data-action="title">제목 후보…</button>
@@ -187,6 +188,13 @@
     </dialog>
     <dialog id="compare">
       <h2>문단 다듬기</h2>
+      <div id="review" hidden>
+        <button id="previous-change">이전</button>
+        <span id="change-position"></span>
+        <button id="next-change">다음</button>
+        <label><input type="checkbox" id="include-change"> 이 문단 적용</label>
+        <p>기본으로 모든 변경을 적용해요. AI 메뉴에서는 마지막 한 문단만 되돌릴 수 있어요.</p>
+      </div>
       <p id="unchanged" hidden>바뀐 내용이 없어요.</p>
       <div class="grid2">
         <div>

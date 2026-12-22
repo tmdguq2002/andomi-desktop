@@ -278,6 +278,39 @@ try {
     const fixtures = await page.evaluate(() => ({auc:__docStub.auc, blank:__docStub.blank, facts:__docStub.facts}));
     await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
     await page.reload();
+    await page.evaluate(data => Object.assign(__docStub, data), {
+      ...fixtures, report, agreed:true, sample:read(samples + "/batch.hwpx").toString("base64"),
+      batch:JSON.parse(read(samples + "/batch.json")),
+    });
+    await page.waitForFunction(() => !document.body.inert);
+    await click("#home [data-action=open]");
+    await menu("polishAll");
+    await click("#ask-no");
+    assert.equal(await page.evaluate(() => __docStub.sent || 0), 0);
+    await menu("polishAll");
+    await click("#ask-yes");
+    await visible("#review");
+    assert.equal(await page.evaluate(() => __docStub.sent), 2);
+    await click("#include-change");
+    await click("#next-change");
+    assert.equal(await page.$eval("#before", el => el.textContent), "둘째 문장입니다.");
+    await click("#previous-change");
+    assert.equal(await page.$eval("#include-change", el => el.checked), false);
+    await click("#include-change");
+    await click("#apply");
+    await page.waitForFunction(() => document.querySelector("#feedback").textContent.includes("2개 문단을 바꿨어요"));
+    await menu("undo");
+    await page.waitForFunction(() => document.querySelector("#feedback").textContent.includes("되돌렸"));
+    await page.evaluate(() => __docStub.setDelay(0, 400));
+    await menu("polishAll");
+    await click("#ask-yes");
+    await page.waitForFunction(() => __docStub.sent === 3);
+    await click("#ai-abort");
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(await page.evaluate(() => __docStub.sent), 3);
+    assert.equal(await page.$eval("#compare", el => el.open), false);
+    console.log("whole document review, adjacent changes, undo and cancel passed");
+    await page.reload();
     await page.emulateMediaFeatures([]);
     await page.evaluate(data => Object.assign(__docStub, data), {...fixtures, sample:originalSample, report});
     await page.waitForFunction(() => !document.body.inert);

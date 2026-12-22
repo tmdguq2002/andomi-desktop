@@ -107,19 +107,9 @@ fn format_json(char_shape: u64, para_shape: u64, style: u64) -> String {
 pub fn paragraph(bytes: &[u8], section: usize, paragraph: usize) -> Result<Paragraph, Error> {
     let core = open(bytes)?;
     let f = facts(&core, section, paragraph)?;
-    let in_field = (0..=f.length).any(|o| {
-        core.get_field_info_at(section, paragraph, o)
-            .contains(r#""inField":true"#)
-    });
-    let char_shape = f.char_shapes[0];
-    if !f.controls.is_empty()
-        || in_field
-        || f.length > MAX_TARGET_CHARS
-        || f.char_shapes.iter().any(|&c| c != char_shape)
-    {
-        return Err(Error::Unsupported);
-    }
-    let format = format_json(char_shape, f.para_shape, f.style);
+    validate(&core, section, paragraph, &f)?;
+    let format = format_json(f.char_shapes[0], f.para_shape, f.style);
+
     let adjacent = format!(
         r#"{{"schemaVersion":1,"previous":{},"next":{}}}"#,
         neighbour(&core, section, paragraph.checked_sub(1))?,
@@ -132,6 +122,44 @@ pub fn paragraph(bytes: &[u8], section: usize, paragraph: usize) -> Result<Parag
         text: f.text,
         length: f.length,
     })
+}
+
+/// Enumerate body targets once without computing neighbour hashes until apply.
+pub fn polish_targets(bytes: &[u8]) -> Result<Vec<(usize, usize, String)>, Error> {
+    let core = open(bytes)?;
+    let mut targets = Vec::new();
+    for (s, section) in core.document().sections.iter().enumerate() {
+        for (p, para) in section.paragraphs.iter().enumerate() {
+            if !para.controls.is_empty()
+                || para.text.trim().is_empty()
+                || para.text.contains("○○")
+                || para.text.chars().count() > MAX_TARGET_CHARS
+            {
+                continue;
+            }
+            let f = facts(&core, s, p)?;
+            if validate(&core, s, p, &f).is_ok() && f.text == para.text {
+                targets.push((s, p, f.text));
+            }
+        }
+    }
+    Ok(targets)
+}
+
+fn validate(core: &DocumentCore, section: usize, paragraph: usize, f: &Facts) -> Result<(), Error> {
+    let in_field = (0..=f.length).any(|o| {
+        core.get_field_info_at(section, paragraph, o)
+            .contains(r#""inField":true"#)
+    });
+    let char_shape = f.char_shapes[0];
+    if !f.controls.is_empty()
+        || in_field
+        || f.length > MAX_TARGET_CHARS
+        || f.char_shapes.iter().any(|&c| c != char_shape)
+    {
+        return Err(Error::Unsupported);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

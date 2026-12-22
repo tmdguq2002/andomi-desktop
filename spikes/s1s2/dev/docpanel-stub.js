@@ -74,7 +74,8 @@
     docs_md_check: a => (keys(a, ["markdown"]), check(a.markdown)),
     docs_create: a => (keys(a,["markdown","form"]),a.form ? stub.auc[a.form.kind] : a.markdown ? stub.sample : stub.blank),
     docs_transform: a => (keys(a,["data","cover"]),coverGate(a.cover),{data:a.data,formatted:1,logo:logoOf(a.cover)}),
-    docs_paragraph: a => (keys(a,["data","section","paragraph"]),stub.facts),
+    docs_polish_targets: a => (keys(a,["data"]),stub.batch.targets),
+    docs_paragraph: a => (keys(a,["data","section","paragraph"]),stub.batch?.facts[a.paragraph-1] ?? stub.facts),
     docs_file_open: a => {
       keys(a,[]);
       if (!stub.pickOpen) throw "cancelled";

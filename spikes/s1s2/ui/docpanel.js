@@ -344,7 +344,7 @@ for (const id of ["ai", "cover"]) {
   };
 }
 
-async function requestAI(args) {
+async function requestAI(args, batch = null) {
   if (aiWaiting || !aiReady()) return;
   const gen = ++aiGen;
   const chat = args.templateId === "chat";
@@ -369,6 +369,7 @@ async function requestAI(args) {
       if (!(await invoke("docs_ai_consent", {agreed:true})).agreed) throw "consent_required";
     }
     if (gen !== aiGen) return;
+    if (batch) return await collectChanges(batch, gen);
     if (chat) {
       bubble(input, "user");
       $("ai-pending").scrollIntoView({block:"nearest"});
@@ -380,6 +381,8 @@ async function requestAI(args) {
     } else if (!chat) {
       if (!proposal || !result.replacement) throw "invalid_response";
       proposal.command.replacement = result.replacement;
+      $("review").hidden = true;
+      text($("apply"), "바꾸기");
       showChanges(proposal.text, result.replacement);
     } else if (result.question) {
       $("chat-input").value = "";
@@ -555,7 +558,7 @@ function updateControls() {
   $("ai-key-note").hidden = aiReady();
   $("md-save").disabled = blocked || !checked?.ok || checked.text !== $("md-text").value;
   $("save-file").disabled = blocked;
-  $("apply").disabled = blocked || !proposal || proposal.text === proposal.command.replacement;
+  $("apply").disabled = blocked || !proposal || (proposal.changes ? !proposal.changes.some(c => c.include) : proposal.text === proposal.command.replacement);
   $("filename").textContent = editor ? (modified ? "● " : "") + (file?.name || "새 문서.hwpx") : "";
   $("workspace").inert = blocked;
   checkPanel.inert = blocked;
@@ -733,20 +736,104 @@ async function polish() {
     (!selection.collapsed && selection.selectedTextSha256 !== hashes.expectedBeforeSha256)
   )
     throw "target_unsupported";
-  proposal = {
-    text: original,
-    command: {
-      schemaVersion: 1,
-      commandId: crypto.randomUUID(),
-      target,
-      ...hashes,
-      expectedDocumentEpoch: state.documentEpoch,
-      expectedChangeSeq: state.changeSeq,
-      expectedDocumentSha256: state.documentSha256,
-    },
-  };
-  // The request owns its busy state and can be cancelled while waiting.
+  proposal = {text: original, command: paragraphCommand(state, target, hashes)};
   void requestAI({ templateId: "polish", fields: {}, selection: original });
+}
+function paragraphCommand(state, target, hashes) {
+  return {
+    schemaVersion: 1,
+    commandId: crypto.randomUUID(),
+    target,
+    ...hashes,
+    expectedDocumentEpoch: state.documentEpoch,
+    expectedChangeSeq: state.changeSeq,
+    expectedDocumentSha256: state.documentSha256,
+  };
+}
+async function exportCurrent(state) {
+  return encode(await (state.format === "hwp" ? editor.exportHwp() : editor.exportHwpx()));
+}
+async function polishAll() {
+  if (!aiReady()) throw "invalid_key";
+  const gen = aiGen;
+  notify("다듬을 본문 문단을 찾는 중…");
+  const state = await editor.getDocumentState();
+  const data = await exportCurrent(state);
+  const targets = await invoke("docs_polish_targets", {data});
+  if (gen !== aiGen) return;
+  if (!targets.length) {
+    notify("다듬을 문단이 없어요. 표·제어 요소·혼합 서식·○○·개인정보 의심·4,000자 초과 문단은 제외해요.");
+    return autoCheck(data);
+  }
+  const ok = await ask("전체 문단을 다듬을까요?",
+    `본문 ${targets.length}개를 AI에 한 문단씩 전송해요. 표·제어 요소·혼합 서식·○○·개인정보 의심·4,000자 초과 문단은 제외해요. 개인정보를 확인하세요. 변경은 비교 후 적용해요.`,
+    "계속");
+  if (ok && gen === aiGen) void requestAI({templateId:"polish", fields:{}}, {state, targets});
+  else notify("전송하지 않았어요.");
+}
+async function collectChanges({state, targets}, gen) {
+  const changes = [];
+  for (const [i, [section, paragraph, original]] of targets.entries()) {
+    text($("ai-progress"), `문단 다듬는 중… ${i + 1}/${targets.length}`);
+    const {replacement} = await invoke("docs_ai_send", {
+      templateId:"polish", fields:{}, selection:original,
+    });
+    if (gen !== aiGen) return;
+    if (!replacement?.trim() || replacement.includes("○○")) throw "invalid_response";
+    if (replacement !== original) changes.push({section, paragraph, original, replacement, include:true});
+  }
+  if (!changes.length) return notify("바뀐 문단이 없어요.");
+  proposal = {changes, state, index:0};
+  reviewChange(0);
+}
+function reviewChange(index) {
+  proposal.index = index;
+  const {changes} = proposal;
+  const c = changes[index];
+  $("review").hidden = false;
+  $("previous-change").disabled = !index;
+  $("next-change").disabled = index === changes.length - 1;
+  text($("change-position"), `변경 ${index + 1}/${changes.length} · ${c.section + 1}구역 ${c.paragraph + 1}문단`);
+  $("include-change").checked = c.include;
+  text($("apply"), `선택한 ${changes.filter(item => item.include).length}개 바꾸기`);
+  showChanges(c.original, c.replacement);
+  updateControls();
+}
+$("previous-change").onclick = () => reviewChange(proposal.index - 1);
+$("next-change").onclick = () => reviewChange(proposal.index + 1);
+$("include-change").onchange = () => {
+  proposal.changes[proposal.index].include = $("include-change").checked;
+  reviewChange(proposal.index);
+};
+
+// Earlier replacements change adjacent hashes. Refresh evidence but keep
+// the document fence chained to the original snapshot and our own receipts.
+async function applyChanges({changes, state}, gen) {
+  const selected = changes.filter(c => c.include);
+  let done = 0;
+  try {
+    for (const {section, paragraph, original, replacement} of selected) {
+      notify(`문단 적용 중… ${done + 1}/${selected.length}`);
+      const data = await exportCurrent(state);
+      const {text, length, ...hashes} = await invoke("docs_paragraph", {data, section, paragraph});
+      if (gen !== aiGen) return;
+      if (text !== original) throw "stale";
+      const target = {kind:"body_paragraph", section, paragraph, charOffset:0, length};
+      const result = await editor.applyTextCommand({...paragraphCommand(state, target, hashes), replacement});
+      modified = true;
+      if (gen !== aiGen) return;
+      receipt = result;
+      done++;
+      state = {...state, changeSeq:result.afterChangeSeq, documentSha256:result.afterDocumentSha256};
+    }
+    notify(`${done}개 문단을 바꿨어요. 마지막 한 문단은 AI 메뉴에서 되돌릴 수 있어요.`);
+  } catch {
+    notify(`${selected.length}개 중 ${done}개 적용 후 중단했어요. 문서 내용을 확인하세요.`, true);
+  } finally {
+    if (done && gen === aiGen) {
+      await refreshCheck(gen, state);
+    }
+  }
 }
 // Compare graphemes so a changed particle does not obscure the entire noun.
 // Use word alignment for long passages and cap the LCS matrix at 2 MB.
@@ -788,7 +875,7 @@ function showChanges(original, replacement) {
     }
   }
   $("unchanged").hidden = original !== replacement;
-  $("compare").showModal();
+  if (!$("compare").open) $("compare").showModal();
   for (const box of [before, after]) {
     box.scrollTop = 0;
     const first = box.firstElementChild;
@@ -797,8 +884,13 @@ function showChanges(original, replacement) {
 }
 $("apply").onclick = operation(async () => {
   try {
-    const command = proposal.command;
     const gen = aiGen;
+    if (proposal.changes) {
+      const batch = proposal;
+      $("compare").close();
+      return await applyChanges(batch, gen);
+    }
+    const command = proposal.command;
     const frame = document.querySelector(".surface:not(.staging) iframe");
     const {port1, port2} = new MessageChannel();
     $("compare").close();
@@ -824,7 +916,17 @@ $("compare").onclose = () => {
   text($("before"), "");
   text($("after"), "");
 };
+async function refreshCheck(gen, state) {
+  clearReport();
+  try {
+    const data = await exportCurrent(state ?? await editor.getDocumentState());
+    if (gen === aiGen) autoCheck(data, "ai");
+  } catch {
+    if (gen === aiGen) notify($("feedback").textContent + " 자동 점검에 실패했어요.");
+  }
+}
 async function undo() {
+  const gen = aiGen;
   const r = receipt;
   try {
     await editor.revertTextCommand({
@@ -836,7 +938,9 @@ async function undo() {
       expectedAfterSha256: r.afterTextSha256,
     });
     modified = true;
+    if (gen !== aiGen) return;
     notify("다듬기 전 문단으로 되돌렸어요.");
+    await refreshCheck(gen);
   } catch {
     throw "stale";
   } finally {
@@ -870,6 +974,7 @@ const actions = {
     $("cover-title").focus();
   },
   polish: operation(polish),
+  polishAll: operation(polishAll),
   undo: operation(undo),
   style: operation(() => transform()),
 };

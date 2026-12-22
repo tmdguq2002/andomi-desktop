@@ -13,7 +13,7 @@ pub mod skill;
 mod units;
 mod write;
 
-pub use evidence::{digest, paragraph, Paragraph, MAX_TARGET_CHARS};
+pub use evidence::{digest, paragraph, polish_targets, Paragraph, MAX_TARGET_CHARS};
 
 use units::{font_json, restyle_para_json};
 use write::{fail, Writer};

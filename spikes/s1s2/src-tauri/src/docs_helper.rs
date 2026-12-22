@@ -439,6 +439,18 @@ pub async fn docs_transform(
     .await
 }
 #[tauri::command]
+pub async fn docs_polish_targets(
+    win: WebviewWindow,
+    data: String,
+) -> Result<Vec<(usize, usize, String)>> {
+    blocking(&win, move |_| {
+        let mut targets = andomi_hwpdoc::polish_targets(&decode(data)?).map_err(|e| e.code())?;
+        targets.retain(|(_, _, text)| chat::check(&Value::String(text.clone())).is_ok());
+        Ok(targets)
+    })
+    .await
+}
+#[tauri::command]
 pub async fn docs_paragraph(
     win: WebviewWindow,
     data: String,

@@ -465,6 +465,9 @@ fn paragraph_evidence_for_plain_and_table_paragraphs() {
         .find(|&i| !paras(&core)[i].controls.is_empty())
         .unwrap();
     assert_eq!(paragraph(&built.bytes, 0, table), Err(Error::Unsupported));
+    let targets = polish_targets(&built.bytes).unwrap();
+    assert!(targets.contains(&(0, plain, e.text)));
+    assert!(!targets.iter().any(|&(_, i, _)| i == table || i == p));
     assert_eq!(paragraph(&built.bytes, 9, 0), Err(Error::InvalidFile));
 }
 
@@ -499,12 +502,43 @@ fn studio_round_trip_fixtures() {
         None,
     )
     .unwrap();
+    let batch = create(
+        &layout::plain("보고서\n첫 문장입니다.\n둘째 문장입니다.\n○○입니다.", &r),
+        &r,
+        None,
+    )
+    .unwrap();
+    let targets = polish_targets(&batch.bytes).unwrap();
+    assert_eq!(
+        targets,
+        [
+            (0, 1, "첫 문장입니다.".into()),
+            (0, 2, "둘째 문장입니다.".into())
+        ]
+    );
     keep("editor.hwpx", &sample.bytes);
     let facts = paragraph(&sample.bytes, 0, 1).unwrap();
     assert_eq!(facts.text, "시설 점검을 실시합니다.");
-    let evidence = serde_json::json!({"text":facts.text,"length":facts.length,"expectedBeforeSha256":facts.before_sha256,
-    "expectedFormatSha256":facts.format_sha256,"expectedAdjacentContextSha256":facts.adjacent_sha256});
-    keep("editor.json", evidence.to_string().as_bytes());
+    let evidence = |facts: crate::Paragraph| {
+        serde_json::json!({"text":facts.text,"length":facts.length,"expectedBeforeSha256":facts.before_sha256,
+    "expectedFormatSha256":facts.format_sha256,"expectedAdjacentContextSha256":facts.adjacent_sha256})
+    };
+    keep("editor.json", evidence(facts).to_string().as_bytes());
+    keep("batch.hwpx", &batch.bytes);
+    let updated = create(
+        &layout::plain(
+            "보고서\n시설을 점검합니다.\n둘째 문장입니다.\n○○입니다.",
+            &r,
+        ),
+        &r,
+        None,
+    )
+    .unwrap();
+    let batch_info = serde_json::json!({
+        "targets": targets,
+        "facts": [evidence(paragraph(&batch.bytes,0,1).unwrap()), evidence(paragraph(&updated.bytes,0,2).unwrap())]
+    });
+    keep("batch.json", batch_info.to_string().as_bytes());
     let covered = insert_cover(&plain_doc(&r), &r, &cover_ops(&r, false), None).unwrap();
     assert_eq!(covered.formatted, 0);
     assert_eq!(inspect(&covered.bytes, &r).unwrap().targets, 2);
