@@ -10,6 +10,7 @@ const methods = new Set([
   "notifySaved",
   "getDocumentState",
   "getSelectionContext",
+  "focusTarget",
   "applyTextCommand",
   "revertTextCommand",
 ]);

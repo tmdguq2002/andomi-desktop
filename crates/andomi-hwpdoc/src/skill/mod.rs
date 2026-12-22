@@ -14,6 +14,7 @@ macro_rules! rx {
         &*RE
     }};
 }
+mod blank;
 pub mod chat;
 mod gongmun;
 mod pages;
@@ -270,10 +271,10 @@ pub fn render(data: &[u8]) -> Result<Vec<u8>> {
     if privacy::json(&s) {
         return Err(PRIVATE);
     }
-    build(&s)
+    build(&s, true)
 }
 
-fn build(s: &V) -> Result<Vec<u8>> {
+fn build(s: &V, color: bool) -> Result<Vec<u8>> {
     let kind = string(&s["type"])?;
     let b = kind == "report" && s["style"] == "b";
     let template: &[u8] = match kind {
@@ -307,7 +308,7 @@ fn build(s: &V) -> Result<Vec<u8>> {
         _ => pages::report(s, &p, b, &mut cover, &mut xml)?,
     }
     xml.push_str(source.rsplit_once(p.last().unwrap()).unwrap().1);
-    let sections = if b {
+    let mut sections = if b {
         vec![unique(&cover), unique(&xml)]
     } else {
         vec![unique(&xml)]
@@ -327,6 +328,9 @@ fn build(s: &V) -> Result<Vec<u8>> {
         .chars()
         .take(1024)
         .collect();
+    if color {
+        blank::apply(&mut header, &mut sections)?;
+    }
     let mut out = ZipWriter::new(Cursor::new(Vec::new()));
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|_| BAD)?;

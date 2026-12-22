@@ -409,6 +409,15 @@ pub async fn docs_create(
     .await
 }
 #[tauri::command]
+pub async fn docs_check(win: WebviewWindow, data: String) -> Result<Value> {
+    blocking(&win, move |_| {
+        andomi_hwpdoc::check::check(&decode(data)?)
+            .map(|report| report.to_json())
+            .map_err(|e| e.code())
+    })
+    .await
+}
+#[tauri::command]
 pub async fn docs_transform(
     win: WebviewWindow,
     data: String,

@@ -7,6 +7,7 @@ use rhwp::model::control::Control;
 use rhwp::DocumentCore;
 
 pub mod auc;
+pub mod check;
 mod evidence;
 pub mod skill;
 mod units;

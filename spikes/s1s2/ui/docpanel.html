@@ -38,6 +38,7 @@
           <button data-action="title">제목 후보…</button>
         </div>
       </details>
+      <button id="check-open" data-action="check" data-doc disabled>점검</button>
       <span id="filename"></span>
     </nav>
     <main id="workspace">
@@ -65,6 +66,15 @@
         <p id="rules-note"></p>
       </section>
     </main>
+    <aside id="check" aria-label="제출 전 점검" hidden>
+      <div class="row">
+        <strong>제출 전 점검</strong>
+        <button data-action="check" data-doc>다시</button>
+        <button id="check-close" aria-label="점검 닫기">×</button>
+      </div>
+      <div id="check-results"></div>
+      <small>무늬로 찾아 놓치거나 잘못 짚을 수 있어요. 점검은 이 PC에서만 해요.</small>
+    </aside>
     <footer>
       <span id="feedback" role="status"></span>
       <span id="ai-pending" hidden>

@@ -1,4 +1,4 @@
-import { appendFileSync, readFileSync as read } from "node:fs";
+import { existsSync, appendFileSync, readFileSync as read } from "node:fs";
 import assert from "node:assert/strict";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const { default: puppeteer } = await import(
@@ -198,6 +198,89 @@ try {
     await page.waitForFunction(() => !document.body.inert);
     assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), true);
     await shot("r7home");
+    assert.equal(await page.$eval("#check-open", b => b.disabled), true);
+    const shared = existsSync(samples + "/check.hwpx");
+    const body = {section:0, paragraph:1, length:7, part:"body", cell:null, movable:true};
+    const base = {before:"", after:"", count:1, suggestion:null, sum:null};
+    const report = shared ? JSON.parse(read(samples + "/check.json")) : {
+      fix:1, review:2, unfilled:3, truncated:false, items:[
+        {...base, kind:"rrn", severity:"fix", at:body, text:"900101-1******", suggestion:"지우세요"},
+        {...base, kind:"sum", severity:"review", at:{...body, paragraph:0, length:0, part:"table", cell:{row:1,col:1}},
+          text:"합계", sum:{written:"120명", added:"118"}},
+        {...base, kind:"unfilled", severity:"review", at:body, text:"○○", count:3},
+      ],
+    };
+    const originalSample = await page.evaluate(() => __docStub.sample);
+    await page.evaluate(async (sample, report) => {
+      const {RhwpEditor} = await import("/editor/index.js");
+      const focus = RhwpEditor.prototype.focusTarget;
+      RhwpEditor.prototype.focusTarget = async function(target) {
+        const result = await focus.call(this, target);
+        window.selection = (await this.getSelectionContext()).target;
+        return result;
+      };
+      Object.assign(__docStub, {sample, report});
+    }, read(samples + (shared ? "/check.hwpx" : "/table.hwpx")).toString("base64"), report);
+    await click("#home [data-action=open]");
+    await click("#check-open:enabled");
+    await visible("#check .check-item");
+    assert.deepEqual(await page.$$eval("#check h2", els => els.map(el => el.textContent)),
+      ["고칠 것 " + report.fix, "살펴볼 것 " + report.review]);
+    const total = report.items.find(i => i.sum);
+    const {row, col} = total.at.cell;
+    const cell = `${row+1}행 ${col+1}열`;
+    const content = await page.$eval("#check", el => el.innerText);
+    assert(content.includes(cell) && content.includes(`적힌 값 ${total.sum.written} · 더한 값 ${total.sum.added}`));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+      document.documentElement.scrollHeight <= innerHeight && document.querySelector("#check").offsetWidth === 300));
+    await shot("check");
+    const jump = async (item, msg) => {
+      const rows = await page.$$("#check .check-item");
+      await rows[report.items.indexOf(item)].click();
+      await page.waitForFunction(msg => document.querySelector("#feedback").textContent.includes(msg), {}, msg);
+      const target = await page.evaluate(() => window.selection);
+      assert.equal(target.section, item.at.section);
+      assert.equal(target.paragraph, item.at.paragraph);
+      assert.equal(await page.evaluate(() => document.activeElement.tagName), "IFRAME");
+    };
+    const paragraph = report.items.find(i => i.at.part === "body" && i.at.length);
+    await jump(total, cell);
+    await jump(paragraph, "쪽으로 이동");
+    await page.keyboard.type("x");
+    await page.evaluate(() => {
+      __docStub.report = {fix:0, review:0, unfilled:0, items:[], truncated:false};
+    });
+    await click("#check [aria-current]");
+    await page.waitForFunction(() => document.querySelector("#feedback").textContent.includes("고쳤거나"));
+    assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_check").length), 2);
+    await page.evaluate(r => { r.items[0].before = "<b>"; __docStub.report = r; }, report);
+    await menu("save");
+    await page.waitForFunction(() => document.querySelector("#feedback").textContent.includes("[점검]"));
+    assert((await page.$eval("#check", el => el.innerText)).includes("<b>"));
+    assert.equal(await page.$eval("#check-open", el => el.textContent), "점검 " + (report.fix + report.review));
+    await page.evaluate(() => { __docStub.failNext.docs_check = "invalid_file"; });
+    await menu("save");
+    await page.waitForFunction(() => document.querySelector("#check-open").textContent === "점검");
+    assert.equal(await page.$eval("#feedback", el => el.textContent), "저장했어요.");
+    await page.evaluate(() => __docStub.emit("docs://cleared"));
+    assert(await page.$eval("#check", el => el.hidden && !el.querySelector("#check-results").textContent));
+    await page.evaluate(() => {
+      __docStub.checkReply = () => new Promise(resolve => { window.release = resolve; });
+    });
+    await menu("save");
+    await page.waitForFunction(() => !!window.release);
+    await menu("new");
+    await page.waitForFunction(() => document.querySelector("#filename").textContent === "새 문서.hwpx");
+    await page.evaluate(() => release(__docStub.report));
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+    assert.equal(await page.$eval("#check-open", el => el.textContent), "점검");
+    console.log("check panel, navigation, edit, save, clear and stale reply passed", shared ? "shared" : "stub");
+    const fixtures = await page.evaluate(() => ({auc:__docStub.auc, blank:__docStub.blank, facts:__docStub.facts}));
+    await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
+    await page.reload();
+    await page.emulateMediaFeatures([]);
+    await page.evaluate(data => Object.assign(__docStub, data), {...fixtures, sample:originalSample, report});
+    await page.waitForFunction(() => !document.body.inert);
     await click("#home [data-action=open]");
     // The first paragraph contains section controls. Send navigation to Studio's
     // real input, independent of page layout, DPI and the host's menu focus.
@@ -298,6 +381,9 @@ try {
     await checkCarets(1);
     await writing.waitForSelector(".andomi-writing", {hidden:true, timeout:6000});
     await shot("writing-end");
+    assert(await page.$eval("#check", el => el.hidden));
+    assert.equal(await page.$eval("#check-open", el => el.textContent), "점검 " + (report.fix + report.review));
+    assert((await page.$eval("#feedback", el => el.textContent)).includes("빨간 ○○ " + report.unfilled + "곳"));
     await page.setViewport({width:960,height:600});
     await page.emulateMediaFeatures([]);
     console.log("new report_b writing motion passed");

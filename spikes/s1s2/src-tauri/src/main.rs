@@ -455,6 +455,7 @@ fn main() {
             docs_helper::docs_show,
             docs_helper::docs_status,
             docs_helper::docs_transform,
+            docs_helper::docs_check,
             docs_helper::docs_paragraph,
             docs_helper::docs_rules,
             docs_helper::docs_md_check,

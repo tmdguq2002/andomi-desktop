@@ -13,6 +13,7 @@
   let sendDelay = 30;
   const stub = {
     calls, failNext,
+    report: {fix:0, review:0, unfilled:0, truncated:false, items:[]},
     status: {ai: "saved", rules: "default", file: null},
     rulesWarning: null,
     logoAvailable: true,
@@ -65,6 +66,11 @@
     docs_rules: a => (keys(a, []), {name: "임시 기본값(공사 서식 확인 전)", source: "default", logoAvailable: stub.logoAvailable,
       levels: [["l1", "□", "휴먼명조", 15], ["l2", "○", "휴먼명조", 15], ["l3", "−", "휴먼명조", 15], ["l4", "·", "휴먼명조", 15], ["note", "*", "중고딕", 13], ["ref", "※", "중고딕", 13]]
         .map(([id, symbol, font, size]) => ({id, symbol, font, size})), ...(stub.rulesWarning ? {warning: stub.rulesWarning} : {})}),
+    docs_check: a => {
+      keys(a, ["data"]);
+      if (!a.data || !atob(a.data)) throw "invalid_file";
+      return stub.checkReply ? stub.checkReply() : stub.report;
+    },
     docs_md_check: a => (keys(a, ["markdown"]), check(a.markdown)),
     docs_create: a => (keys(a,["markdown","form"]),a.form ? stub.auc[a.form.kind] : a.markdown ? stub.sample : stub.blank),
     docs_transform: a => (keys(a,["data","cover"]),coverGate(a.cover),{data:a.data,formatted:1,logo:logoOf(a.cover)}),

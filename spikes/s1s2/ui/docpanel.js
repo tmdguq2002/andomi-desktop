@@ -14,7 +14,7 @@ const MD_LIMIT = 20000;
 const errors = {
   file_changed: "원본이 바뀌었어요. 다른 이름으로 저장해 주세요.",
   stale: "편집 내용이 달라졌어요. 문단을 다시 확인해 주세요.",
-  target_unsupported: "서식이 한 가지인 본문 문단 하나에 커서를 놓거나 문단 전체를 선택하세요.",
+  target_unsupported: "서식이 한 가지인 본문 문단 하나에 커서를 놓거나 문단 전체를 선택하세요. ○○가 있으면 먼저 채워 주세요.",
   studio: "편집기를 열지 못했어요. 오프라인 번들과 문서 형식을 확인하세요.",
   too_large: "한 번에 처리하기에 너무 커요. 나눠서 해 주세요.",
   auc_content: "첫 줄에 # 제목을 쓰고 본문을 입력해 주세요. 조직도는 원본 서식을 해제한 뒤 열 수 있어요.",
@@ -404,6 +404,7 @@ async function requestAI(args) {
       bubble("편집기에 열었어요. 이어서 수정할 내용을 알려 주세요.");
       $("ai").close();
       notify("AI 작성본을 열었어요. 이름·연락처·문서번호와 날짜를 확인하세요.");
+      autoCheck(data, "ai");
     }
   } catch (e) {
     if (gen !== aiGen) return;
@@ -419,6 +420,125 @@ async function requestAI(args) {
 }
 
 let editor, surface, file, proposal, receipt;
+// ---------- 제출 전 점검 ----------
+const checkNames = {
+  rrn: "주민등록번호", mobile: "휴대전화", email: "전자우편", sum: "합계가 달라요",
+  ending: "끝맺음", emoji: "이모지", unfilled: "채우지 않은 자리",
+};
+let checkRun = 0;
+const checkPanel = $("check");
+const results = $("check-results");
+$("check-close").onclick = () => {
+  checkPanel.hidden = true;
+  $("check-open").focus();
+};
+
+function badge({fix = 0, review = 0} = {}) {
+  const button = $("check-open");
+  text(button, fix + review ? "점검 " + (fix + review) : "점검");
+  button.classList.toggle("has-fix", fix > 0);
+  button.setAttribute("aria-label", `점검, 고칠 것 ${fix}개, 살펴볼 것 ${review}개`);
+}
+function clearReport() {
+  checkRun++;
+  badge();
+  results.replaceChildren();
+  checkPanel.hidden = true;
+}
+const cellLabel = ({row, col}) => `${row + 1}행 ${col + 1}열`;
+function showReport(report, state) {
+  badge(report);
+  results.replaceChildren();
+  checkPanel.scrollTop = 0;
+  const rows = new Map();
+  if (!report.fix && !report.review)
+    results.append(make("p", "", "찾은 항목이 없어요. 내용은 직접 한 번 더 확인하세요."));
+  for (const [severity, name] of [["fix", "고칠 것"], ["review", "살펴볼 것"]]) {
+    results.append(make("h2", severity, name + " " + report[severity]));
+    if (!report[severity]) results.append(make("span", "", "없어요"));
+    for (const item of report.items) {
+      if (item.severity !== severity) continue;
+      const {at, kind, sum, suggestion} = item;
+      const row = make(at.movable ? "button" : "div", "check-item");
+      let label = checkNames[kind];
+      if (kind === "unfilled" || item.count > 1) label += " " + item.count + "곳";
+      if (at.cell) label += " · 표 " + cellLabel(at.cell);
+      if (!at.movable) label += " · " + ({header:"머리말", footer:"꼬리말"}[at.part] || "긴 문단");
+      const context = make("span", "", item.before);
+      context.append(make("mark", "", item.text), make("span", "", item.after));
+      row.append(make("b", "", label), context);
+      if (sum) row.append(make("span", "", `적힌 값 ${sum.written} · 더한 값 ${sum.added}`));
+      if (suggestion) row.append(make("span", "hint", "→ " + suggestion));
+      if (at.movable) row.onclick = () => goToItem(item, row, state);
+      rows.set(item, row);
+      results.append(row);
+    }
+  }
+  if (report.truncated) results.append(make("p", "", "앞의 200개만 보여요."));
+  return rows;
+}
+
+async function autoCheck(data, reason) {
+  const run = ++checkRun;
+  const feedback = $("feedback").textContent;
+  try {
+    const [state, report] = await Promise.all([editor.getDocumentState(), invoke("docs_check", {data})]);
+    if (run !== checkRun) return;
+    if (checkPanel.hidden) badge(report);
+    else showReport(report, state);
+    if ($("feedback").textContent !== feedback) return;
+    if (reason === "save" && report.fix)
+      notify(`저장했어요. 고칠 것 ${report.fix}개가 있어요. [점검]에서 확인하세요.`);
+    if (reason === "ai" && report.unfilled)
+      notify(feedback + ` 빨간 ○○ ${report.unfilled}곳을 채워 주세요.`);
+  } catch {
+    if (run === checkRun) badge();
+  }
+}
+async function inspectDocument(previous) {
+  const run = ++checkRun;
+  const state = await editor.getDocumentState();
+  if (run !== checkRun) return;
+  if (previous && previous.documentEpoch === state.documentEpoch && previous.changeSeq === state.changeSeq)
+    return {run};
+  const data = encode(await (state.format === "hwp" ? editor.exportHwp() : editor.exportHwpx()));
+  if (run !== checkRun) return;
+  const report = await invoke("docs_check", {data});
+  if (run !== checkRun) return;
+  const rows = showReport(report, state);
+  if (!previous) checkPanel.hidden = false;
+  return {run, rows};
+}
+async function goToItem(item, row, state) {
+  let checked;
+  await operation(async () => { checked = await inspectDocument(state); })();
+  // Studio can only take focus after operation releases workspace.inert.
+  if (!checked || checkPanel.hidden || checked.run !== checkRun) return;
+  if (checked.rows) {
+    const distance = other => Math.abs(other.at.paragraph - item.at.paragraph);
+    const match = [...checked.rows.keys()]
+      .filter(other => ["kind", "text", "before", "after"].every(key => other[key] === item[key]))
+      .sort((a, b) => distance(a) - distance(b))[0];
+    if (!match) return notify("고쳤거나 위치가 바뀌었어요. 목록을 새로 고쳤어요.");
+    item = match;
+    row = checked.rows.get(match);
+  }
+  const {section, paragraph, length, cell, movable} = item.at;
+  const failed = "이 위치로 이동하지 못했어요. 문서에서 직접 찾아 주세요.";
+  if (!movable) return notify(failed);
+  results.querySelector("[aria-current]")?.removeAttribute("aria-current");
+  row.setAttribute("aria-current", "true");
+  row.scrollIntoView({block: "nearest"});
+  try {
+    const {focused, page} = await editor.focusTarget({kind:"body_paragraph", section, paragraph, charOffset:0, length});
+    if (checked.run !== checkRun || !row.hasAttribute("aria-current")) return;
+    if (!focused) return notify(failed);
+    notify(cell ? `${page}쪽 표의 ${cellLabel(cell)}을 확인하세요.` : `${page}쪽으로 이동했어요.`);
+  } catch {
+    if (checked.run === checkRun) notify(failed);
+  }
+}
+
 let busy = false,
   modified = false;
 function updateControls() {
@@ -438,6 +558,7 @@ function updateControls() {
   $("apply").disabled = blocked || !proposal || proposal.text === proposal.command.replacement;
   $("filename").textContent = editor ? (modified ? "● " : "") + (file?.name || "새 문서.hwpx") : "";
   $("workspace").inert = blocked;
+  checkPanel.inert = blocked;
 }
 function operation(fn) {
   return async () => {
@@ -533,6 +654,7 @@ async function load(data, kind, source = null, generation = null) {
     updateControls();
     return;
   }
+  clearReport();
   editor?.destroy();
   surface?.remove();
   if (kind !== "transform" && generation === null) resetChat();
@@ -549,6 +671,7 @@ async function create(markdown = null) {
   if (!(await discard())) return;
   const data = await invoke("docs_create", { markdown, form:null });
   await load(data, markdown === null ? "new" : "markdown");
+  if (markdown !== null) autoCheck(data);
   $("md").close();
 }
 $("auc-import").onclick = operation(async () => {
@@ -558,6 +681,7 @@ $("auc-import").onclick = operation(async () => {
   const data = await invoke("docs_auc_import");
   if (gen !== aiGen) return;
   await load(data, "markdown");
+  autoCheck(data);
   notify("auc-docs 검사 완료 · 이름, 연락처, 문서번호, 시행일자를 확인하고 저장하세요.");
 });
 async function openFile() {
@@ -573,6 +697,7 @@ async function save(saveAs) {
   await editor.notifySaved(file.name);
   modified = false;
   notify("저장했어요.");
+  autoCheck(data, "save");
 }
 async function transform(cover = null) {
   if (
@@ -728,6 +853,7 @@ async function nativeClose() {
   await close();
 }
 const actions = {
+  check: operation(() => inspectDocument()),
   new: operation(() => create()),
   open: operation(openFile),
   save: operation(() => save(false)),
@@ -777,6 +903,7 @@ $("md-save").onclick = operation(() => create($("md-text").value));
 $("save-file").onclick = operation(() => save(true));
 
 function clearAll() {
+  clearReport();
   aiGen++;
   finishAI();
   proposal = receipt = null;

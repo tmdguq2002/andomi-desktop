@@ -618,3 +618,40 @@ fn auc_options_and_limits() {
         Err(Error::YojiOverflow)
     );
 }
+
+#[test]
+fn check_sample() {
+    let r = rules();
+    let md = "# 제출 전 점검
+
+<b> 신청인 900101-1234567 확인
+
+참석 ○○명 [확인] ○○ 기대된다 🎉
+
+| 구분 | 인원 |
+|---|---:|
+| 010-1234-5678 | 51명 |
+| a+b@auc.or.kr | 67명 |
+| 합계 | 120명 |
+";
+    let bytes = create(&ops(md, &r), &r, None).unwrap().bytes;
+    let report = check::check(&bytes).unwrap();
+    let json = report.to_json();
+    for k in [
+        "rrn", "mobile", "email", "ending", "emoji", "sum", "unfilled",
+    ] {
+        assert!(
+            json["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["kind"] == k),
+            "{json}"
+        );
+    }
+    assert!(!json.to_string().contains("234567"));
+    keep("check.json", &serde_json::to_vec_pretty(&json).unwrap());
+    keep("check.hwpx", &bytes);
+    let hwp = restyle(&bytes, &r, None, None, Format::Hwp).unwrap();
+    assert_eq!(check::check(&hwp.bytes).unwrap().unfilled, 3);
+}

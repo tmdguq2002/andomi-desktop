@@ -69,12 +69,10 @@ fn compare_original() {
         let data = fs::read(&path).unwrap();
         let spec = serde_json::from_slice(&data).unwrap();
         let blocked = privacy::json(&spec);
-        let bytes = if blocked {
+        if blocked {
             assert_eq!(render(&data), Err(PRIVATE));
-            build(&spec).unwrap()
-        } else {
-            render(&data).unwrap()
-        };
+        }
+        let bytes = build(&spec, false).unwrap();
         let mut child = Command::new("python3")
             .current_dir(&root)
             .args([
@@ -144,4 +142,127 @@ fn generated_text_is_checked_again() {
     let v = json!({"type":"yoji","title":"제목","blocks":[{"circle":"담당자: 홍\u{1}길동"}]});
     assert!(!privacy::json(&v));
     assert_eq!(render(v.to_string().as_bytes()), Err(PRIVATE));
+}
+
+fn entry(bytes: &[u8], name: &str) -> String {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut s = String::new();
+    archive
+        .by_name(name)
+        .unwrap()
+        .read_to_string(&mut s)
+        .unwrap();
+    s
+}
+#[test]
+fn red_blanks() {
+    assert!(chat::RULES.contains("자료에 없는 숫자·이름·날짜") && chat::RULES.contains("○○"));
+    let plain = json!({"type":"yoji","title":"제목","blocks":[{"circle":"완료"}]});
+    assert_eq!(build(&plain, false), build(&plain, true));
+    for spec in [
+        json!({"type":"gongmun","title":"제목○○","receiver":"○○부","body":[{"text":[["강조○○",true]]}],"approvers":["○○장"]}),
+        json!({"type":"yoji","title":"○○","blocks":[{"table":{"header":["항목"],"rows":[["○○명"]]}}]}),
+        json!({"type":"report","title":"제목○○","dept":"기획팀","purpose":"개요","sections":[{"title":"일정","blocks":[{"circle":"점검○○일","when":"○○월 ○○일"}]}]}),
+        json!({"type":"report","style":"b","title":"제목○○","dept":"기획팀","summary":"개요","sections":[{"title":"회의","blocks":[{"num":"의견○○"}]}]}),
+    ] {
+        let original = build(&spec, false).unwrap();
+        let bytes = render(spec.to_string().as_bytes()).unwrap();
+        let header = entry(&bytes, HEADER);
+        let doc = roxmltree::Document::parse(&header).unwrap();
+        let properties = doc
+            .descendants()
+            .find(|n| n.has_tag_name("charProperties"))
+            .unwrap();
+        let props: Vec<_> = properties
+            .children()
+            .filter(|n| n.has_tag_name("charPr"))
+            .collect();
+        assert_eq!(
+            properties
+                .attribute("itemCnt")
+                .unwrap()
+                .parse::<usize>()
+                .unwrap(),
+            props.len()
+        );
+        let mut found = 0;
+        for name in if spec["style"] == "b" {
+            vec![SEC, BODY]
+        } else {
+            vec![SEC]
+        } {
+            let old = entry(&original, name);
+            let new = entry(&bytes, name);
+            assert_eq!(privacy::xml(&old), privacy::xml(&new));
+            assert_eq!(
+                old.matches("<hp:tab ").count(),
+                new.matches("<hp:tab ").count()
+            );
+            let runs = |s: &str| {
+                let doc = roxmltree::Document::parse(s).unwrap();
+                doc.descendants()
+                    .filter(|n| n.is_text() && n.parent().unwrap().has_tag_name("t"))
+                    .flat_map(|n| {
+                        let id = n
+                            .parent()
+                            .unwrap()
+                            .parent()
+                            .unwrap()
+                            .attribute("charPrIDRef")
+                            .unwrap();
+                        let pr = props
+                            .iter()
+                            .find(|p| p.attribute("id") == Some(id))
+                            .unwrap();
+                        let style = rx!(r#"(id|textColor)="[^"]*""#)
+                            .replace_all(&header[pr.range()], "")
+                            .into_owned();
+                        let red = pr.attribute("textColor") == Some("#FF0000");
+                        n.text()
+                            .unwrap()
+                            .chars()
+                            .map(move |ch| (ch, style.clone(), red))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let a = runs(&old);
+            let b = runs(&new);
+            assert_eq!(a.len(), b.len());
+            for (i, ((ch, style, red), (actual, pr, colored))) in a.iter().zip(b).enumerate() {
+                assert_eq!(*ch, actual);
+                assert_eq!(style, &pr);
+                let blank = *ch == '○'
+                    && (i > 0 && a[i - 1].0 == '○' || a.get(i + 1).is_some_and(|x| x.0 == '○'));
+                assert_eq!(colored, blank || *red);
+                found += usize::from(blank);
+            }
+        }
+        assert!(found >= 4);
+        let core = crate::open(&bytes).unwrap();
+        let before = crate::open(&original).unwrap();
+        for (a, b) in core
+            .document()
+            .sections
+            .iter()
+            .zip(&before.document().sections)
+        {
+            assert!(a
+                .paragraphs
+                .iter()
+                .map(|p| &p.text)
+                .eq(b.paragraphs.iter().map(|p| &p.text)));
+        }
+        assert!(core
+            .export_hwpx_native_with_report()
+            .unwrap()
+            .content_loss()
+            .is_empty());
+        if spec["style"] == "b" {
+            assert!(crate::check::check(&bytes)
+                .unwrap()
+                .items
+                .iter()
+                .any(|i| i.at.section == 1))
+        }
+    }
 }

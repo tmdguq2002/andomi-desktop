@@ -318,3 +318,62 @@ pre {
   70% { opacity: 1; }
   to { left: min(100%, 240px); opacity: 0; }
 }
+
+body:has(#check:not([hidden])) {
+  grid-template-columns: minmax(0, 1fr) 300px;
+}
+nav, footer {
+  grid-column: 1 / -1;
+}
+#check-open.has-fix, #check .fix {
+  color: #b32127;
+}
+#check {
+  background: white;
+  border-left: 1px solid #d5dde8;
+  padding: 0 14px 14px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#check .row {
+  position: sticky;
+  top: 0;
+  background: white;
+  padding: 10px 0;
+  border-bottom: 1px solid #d5dde8;
+}
+#check strong {
+  margin-right: auto;
+  font-size: 16px;
+}
+#check h2 {
+  margin: 16px 0 6px;
+  font-size: 15px;
+}
+#check small {
+  display: block;
+  color: #50617a;
+  margin-top: 14px;
+}
+.check-item {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 9px;
+  text-align: left;
+  scroll-margin-top: 64px;
+  border: 1px solid #d5dde8;
+  border-radius: 5px;
+}
+.check-item[aria-current] {
+  background: #eef5ff;
+  border-color: var(--blue);
+}
+.check-item mark {
+  background: #ffe79e;
+}
+.check-item .hint {
+  color: var(--blue);
+  font-size: 13px;
+}
