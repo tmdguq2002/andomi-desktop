@@ -496,7 +496,6 @@ fn main() {
             trial_ai::ai_consent_save,
             trial_ai::ai_provider,
             account::chatgpt_connected,
-            account::account_installed,
             account::account_action,
             account::account_cancel,
             trial_ai::exaone_key_status,

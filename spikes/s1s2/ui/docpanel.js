@@ -39,10 +39,6 @@ const errors = {
   gpt_login: "ChatGPT 인증을 확인할 수 없습니다. 같은 계정으로 다시 로그인하세요.",
   gpt_plan: "이 계정이나 워크스페이스에서 ChatGPT 요금제를 사용할 수 없습니다. 요금제와 사용 권한을 확인하세요.",
   gpt_limit: "ChatGPT 사용 한도에 도달했습니다. ChatGPT 설정에서 사용량과 앱별 한도를 확인하세요.",
-  cli_missing: "설치 필요 · CLI 설치 후 PATH를 확인하고 안도미를 다시 시작하세요.",
-  cli_login: "CLI에서 구독 또는 Google 계정으로 로그인한 뒤 다시 연결하세요. API 키 로그인은 지원하지 않습니다.",
-  cli_failed: "CLI 요청 실패 · 지원 버전, 계정 이용 한도와 네트워크를 확인하세요.",
-  cli_timeout: "CLI 응답 시간이 초과됐습니다. 로그인 상태와 연결을 확인하세요.",
   invalid_key: "안도미 설정에서 AI 연결을 확인하세요.",
   authentication: "AI 서비스 인증에 실패했어요. 발급받은 키를 확인하세요.",
   rate_limit: "요청이 잠시 많습니다. 몇 초 뒤 다시 시도하세요.",
@@ -398,7 +394,7 @@ async function requestAI(args, batch = null) {
       if (!unchanged && !(await discard())) return;
       if (gen !== aiGen) return;
       $("ai-abort").disabled = true;
-      await load(data, "markdown", null, gen);
+      await load(data, "markdown", null, gen, result.document.type === "report" && result.document.style === "b");
       if (gen !== aiGen) return;
       $("chat-input").value = "";
       lastDocument = result.document;
@@ -616,7 +612,7 @@ writingMotion.onchange = () => {
 
 // Install the mask while the new frame is still hidden. Never block opening
 // a valid document if Studio cannot provide the optional animation.
-function prepareWriting(frame) {
+function prepareWriting(frame, hasCover) {
   return new Promise(resolve => {
     const {port1, port2} = new MessageChannel();
     const finish = () => {
@@ -626,12 +622,13 @@ function prepareWriting(frame) {
     };
     const timer = setTimeout(finish, 500);
     port1.onmessage = finish;
-    frame.contentWindow.postMessage("andomi-writing", "http://studio.localhost", [port2]);
+    const message = hasCover ? (writingMotion.checked ? "andomi-writing-body" : "andomi-show-body") : "andomi-writing";
+    frame.contentWindow.postMessage(message, "http://studio.localhost", [port2]);
   });
 }
 
 // Keep the original editor and its Rust write target until loading succeeds.
-async function load(data, kind, source = null, generation = null) {
+async function load(data, kind, source = null, generation = null, hasCover = false) {
   const next = make("div", "surface staging");
   $("workspace").append(next);
   let candidate;
@@ -646,8 +643,14 @@ async function load(data, kind, source = null, generation = null) {
     next.remove();
     throw "studio";
   }
-  if (kind === "markdown" && writingMotion.checked) {
-    try { await prepareWriting(next.querySelector("iframe")); } catch { /* Optional effect. */ }
+  if (hasCover) {
+    // report_b keeps the cover in section 0. Position the caret before masking.
+    try {
+      await candidate.focusTarget({kind:"body_paragraph", section:1, paragraph:0, charOffset:0, length:0});
+    } catch { /* Keep the document usable if navigation fails. */ }
+  }
+  if (kind === "markdown" && (hasCover || writingMotion.checked)) {
+    try { await prepareWriting(next.querySelector("iframe"), hasCover); } catch { /* Optional effect. */ }
   }
   if (generation !== null && generation !== aiGen) {
     candidate.destroy();

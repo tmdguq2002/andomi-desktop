@@ -89,7 +89,7 @@ try {
   console.log("isolated Studio ready, parent IPC blocked");
   async function checkCarets(pens) {
     // Read composited Chromium frames, independently of Studio's metrics.
-    // Each purple caret should have freshly darkened ink on its left.
+    // Each purple caret should have newly revealed ink on its left.
     const gaps = [];
     for (let n = 0; n < 6; n++) {
       if (n) await new Promise(resolve => setTimeout(resolve, 160));
@@ -118,7 +118,7 @@ try {
           for (let row=i; purple(row); row+=4*w) {
             for (let dx=1; dx<=12; dx++) {
               const j=row-4*dx;
-              if (data[j]<175 && prev[j]-data[j]>60) gap=Math.min(gap,dx-1);
+              if (Math.abs(prev[j]-data[j])>60 && !(prev[j]===117 && prev[j+1]===51 && prev[j+2]===235)) gap=Math.min(gap,dx-1);
             }
           }
           gaps.push(Number.isFinite(gap) ? gap : null);
@@ -411,8 +411,11 @@ try {
     await page.waitForFunction(() => !document.querySelector("#ai").open);
     const writing = page.frames().find(f => f.url().startsWith(studio));
     await writing.waitForSelector(".andomi-writing span", {visible:true, timeout:2000});
+    const bodyVisible = () => writing.evaluate(() => document.querySelector("#scroll-container").scrollTop > 500);
+    assert(await bodyVisible());
     await checkCarets(1);
     await writing.waitForSelector(".andomi-writing", {hidden:true, timeout:6000});
+    assert(await bodyVisible());
     await shot("writing-end");
     assert(await page.$eval("#check", el => el.hidden));
     assert.equal(await page.$eval("#check-open", el => el.textContent), "점검 " + (report.fix + report.review));
@@ -421,8 +424,12 @@ try {
     await page.emulateMediaFeatures([]);
     console.log("new report_b writing motion passed");
     await menu("ai");
+    await click("#chat-motion");
     await chat("제목 변경");
     await page.waitForFunction(() => !document.querySelector("#ai").open);
+    const updated = page.frames().find(f => f.url().startsWith(studio));
+    assert(await updated.evaluate(() => document.querySelector("#scroll-container").scrollTop > 500));
+    assert.equal(await updated.$(".andomi-writing"), null);
     assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_ai_send").at(-1).args.conversation.previous.title), "시범 운영 결정");
     assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_chat_render").at(-1).args.document.title), "제목 변경");
     await menu("ai");
@@ -474,13 +481,12 @@ try {
             window.finishLogin = resolve;
             window.stopLogin = reject;
           });
-          if (args.action === "install") window.installed = true;
           return;
         }
         if (name === "account_cancel") return window.stopLogin("login_cancelled");
         if (name === "exaone_key_delete") return "none";
         const item = {id:"abc", title:"알림 시험", startAt:"2099-01-01T09:00:00+09:00"};
-        if (name === "exaone_key_save" && ["google","chatgpt"].includes(args.provider) && args.key === "") {
+        if (name === "exaone_key_save" && args.provider === "chatgpt" && args.key === "") {
           window.savedProvider = args.provider;
           return "saved";
         }
@@ -493,7 +499,7 @@ try {
         }
         if (name === "schedule_complete") return {state:"unlocked", items:[{...item, completed:args.completed}]};
         return {
-          ai_provider:window.savedProvider || "google", account_installed:window.installed || args?.provider !== "claudecode", exaone_key_status: location.search ? "none" : "saved", trial_bubble: { side: "top", offset: 100 },
+          ai_provider:window.savedProvider || "chatgpt", exaone_key_status: location.search === "?retired" ? "retired" : location.search ? "none" : "saved", trial_bubble: { side: "top", offset: 100 },
           docs_show: "ok", trial_unlock: {state:"unlocked",items:[]}, trial_status: { state: location.hash === "#locked" ? "locked" : "unlocked", items: location.hash ? [] : [item] },
           update_check: {current:"1.0.0",latest:"1.1.0",newer:true},
           ai_consent_status: true, exaone_schedule: { title: "회의", date: "2027-01-01", allDay: true },
@@ -533,7 +539,7 @@ try {
   await page.click("#quick-go");
   await page.waitForSelector("dialog[open]");
   assert.equal(await page.evaluate(() => requests.includes("exaone_schedule")), false);
-  assert.match(await page.$eval("#question", el => el.textContent), /Gemini/);
+  assert.match(await page.$eval("#question", el => el.textContent), /ChatGPT/);
   await page.click("#accept");
   await page.waitForSelector("#draft-title", { visible: true });
   await page.click("#draft-cancel");
@@ -542,13 +548,11 @@ try {
   await page.click("#menu");
   await page.click('[aria-controls="ai"]');
   await page.waitForSelector("#update:enabled", {visible:true});
-  assert.equal(await page.$eval("#provider", el => el.value), "google");
+  assert.equal(await page.$eval("#provider", el => el.value), "chatgpt");
   assert.equal(await page.$eval("#key", el => el.hidden), true);
   await page.select("#provider", "exaone");
   await page.type("#key", "mock");
-  await page.select("#provider", "claudecode");
-  await page.waitForFunction(() => document.querySelector("#connect-help").textContent.includes("설치 필요"));
-  assert.equal(await page.$eval("#save", el => el.disabled), true);
+  await page.select("#provider", "chatgpt");
   assert.equal(await page.$eval("#key", el => el.value), "");
   await page.click("#update");
   await page.waitForSelector("dialog[open]");
@@ -556,41 +560,22 @@ try {
   await page.click("#cancel");
   assert.equal(await page.evaluate(() => requests.includes("update_install")), false);
   console.log("menu, completion, schedule preview, provider switch and update cancellation passed");
+  await page.goto(host + "/trial.html?retired");
+  await page.waitForSelector("#key:enabled", {visible:true});
+  assert.match(await page.$eval("#key-note", el => el.textContent), /로그인 지원이 종료/);
+  assert.equal(await page.evaluate(() => requests.includes("account_action") || requests.includes("ai_provider")), false);
   await page.goto(host + "/trial.html?first");
   await page.waitForSelector("#key:enabled", {visible:true});
-  for (const [id, label] of [["chatgpt","ChatGPT"],["claudecode","Claude"],["google","Google"]]) {
-    await page.select("#provider", id);
-    assert.equal(await page.$eval("#key", el => el.hidden), true);
-    if (id === "claudecode") {
-      await page.click("#install");
-      await page.click("#cancel");
-      assert.equal(await page.evaluate(() => requests.includes("install-claudecode")), false);
-      await page.click("#install");
-      await page.click("#accept");
-      await page.waitForFunction(() => requests.includes("install-claudecode"));
-    }
-    await page.waitForSelector("#save:enabled", {visible:true});
-    assert.equal(await page.$eval("#save", el => el.textContent), id === "chatgpt" ? "ChatGPT로 계속" : label + "로 로그인");
-    await page.click("#save");
-    await page.waitForSelector("#login-cancel:enabled", {visible:true});
-    await page.waitForSelector('#content[aria-busy="true"] #feedback.working',{visible:true});
-    assert.equal(await page.evaluate(id => requests.includes("login-" + id), id), true);
-    assert.equal(await page.evaluate(() => requests.includes("exaone_key_save")), false);
-    if (id === "chatgpt") await page.click("#login-cancel");
-    else if (id === "claudecode") await page.evaluate(() => stopLogin("cli_timeout"));
-    else await page.evaluate(() => finishLogin());
-    if (id !== "google") await page.waitForFunction(word => document.querySelector("#feedback").textContent.includes(word), {}, id === "chatgpt" ? "취소" : "초과");
-  }
-  await page.waitForSelector("#home", {visible:true});
-  await page.click('[aria-controls="ai"]');
-  await page.click("#logout");
-  await page.click("#accept");
-  await page.waitForFunction(() => requests.includes("logout-google"));
-  assert.equal(await page.evaluate(() => requests.includes("exaone_key_delete")), true);
-  await page.goto(host + "/trial.html?first");
-  await page.waitForSelector("#key:enabled", {visible:true});
+  assert.deepEqual(await page.$$eval("#provider option", els => els.map(el => el.value)), ["exaone","chatgpt"]);
   await page.select("#provider", "chatgpt");
-  assert.equal(await page.$eval("#install", el => el.hidden), true);
+  assert.equal(await page.$eval("#save", el => el.textContent), "ChatGPT로 계속");
+  await page.click("#save");
+  await page.waitForSelector("#login-cancel:enabled", {visible:true});
+  await page.waitForSelector('#content[aria-busy="true"] #feedback.working',{visible:true});
+  assert.equal(await page.evaluate(() => requests.includes("login-chatgpt")), true);
+  assert.equal(await page.evaluate(() => requests.includes("exaone_key_save")), false);
+  await page.click("#login-cancel");
+  await page.waitForFunction(() => document.querySelector("#feedback").textContent.includes("취소"));
   assert.equal(await page.$eval("#logout", el => el.hidden), true);
   assert.equal(await page.evaluate(() => requests.includes("account_installed")), false);
   for (const [code,word] of [["gpt_timeout","초과"],["gpt_plan","요금제"],["gpt_limit","사용 한도"]]) {
@@ -612,7 +597,7 @@ try {
   await page.waitForFunction(() => requests.includes("logout-chatgpt"));
   assert.equal(await page.evaluate(() => requests.includes("exaone_key_delete")), true);
   console.log("ChatGPT plan, usage limit, timeout, connection and disconnect passed");
-  console.log("account installation, browser login, cancellation, timeout and logout passed");
+  console.log("browser login, cancellation, timeout and logout passed");
   await page.evaluateOnNewDocument(() => {
     if (!location.pathname.endsWith("/reminder.html")) return;
     window.__TAURI__ = {core:{async invoke(name, args) {

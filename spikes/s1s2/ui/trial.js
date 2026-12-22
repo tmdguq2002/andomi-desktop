@@ -20,16 +20,9 @@ const errors = {
   gpt_login: "ChatGPT 인증을 확인할 수 없습니다. 같은 계정으로 다시 로그인하세요.",
   gpt_plan: "이 계정이나 워크스페이스에서 ChatGPT 요금제를 사용할 수 없습니다. 요금제와 사용 권한을 확인하세요.",
   gpt_limit: "ChatGPT 사용 한도에 도달했습니다. ChatGPT 설정에서 사용량과 앱별 한도를 확인하세요.",
-  cli_missing: "로그인 도구를 실행할 수 없습니다. 서비스를 다시 선택해 설치 상태를 확인하세요.",
-  install_failed: "설치에 실패했습니다. 인터넷 연결과 디스크 공간을 확인한 뒤 다시 시도하세요.",
-  install_integrity: "공식 배포 파일의 해시가 일치하지 않아 설치를 중단했습니다.",
-  install_platform: "자동 설치는 Windows x64에서 지원합니다.",
   gpt_timeout: "로그인 대기 시간이 초과됐습니다. 브라우저 탭을 닫고 다시 시도하세요.",
   gpt_revoke: "이 PC에서 토큰을 삭제했지만 서버 해제를 확인하지 못했습니다. ChatGPT 설정에서 안도미 권한을 해제하세요.",
   login_cancelled: "로그인을 취소했습니다. 브라우저 탭을 닫아 주세요.",
-  cli_login: "계정을 확인하지 못했습니다. 로그인 버튼을 다시 눌러 주세요. API 키 로그인은 지원하지 않습니다.",
-  cli_failed: "CLI 요청 실패 · 지원 버전, 계정 이용 한도와 네트워크를 확인하세요.",
-  cli_timeout: "CLI 응답 시간이 초과됐습니다. 로그인 상태와 연결을 확인하세요.",
   invalid_key: "안도미 설정에서 AI 연결을 확인하세요.",
   authentication: "AI 인증에 실패했습니다. 발급받은 키를 확인하세요.",
   rate_limit: "요청이 잠시 많습니다. 몇 초 뒤 다시 시도하세요.",
@@ -50,11 +43,6 @@ const errors = {
 };
 // Any failure of "키 삭제" may leave the key in Credential Manager.
 const deleteFailed = "연결 정보가 이 PC에 남아 있을 수 있어요. 다시 해제해 주세요.";
-const accounts = {
-  chatgpt: ["ChatGPT"],
-  google: ["Google", "Gemini CLI Core 0.74.1 (Apache-2.0) 및 Node.js 22.23.5 (MIT 등)"],
-  claudecode: ["Claude", "Claude Code 2.1.353 (Anthropic 이용약관 적용)"]
-};
 let loggingIn = false;
 let checking = false;
 const legacy = {openai:"GPT", gemini:"Gemini", claude:"Claude"};
@@ -62,7 +50,6 @@ let state = "unknown";
 let activeProvider = "exaone";
 const providerName = () => legacy[activeProvider] ? legacy[activeProvider] + " (기존 API 키)" :
   $("provider").querySelector('[value="' + activeProvider + '"]').textContent;
-let installed = true;
 let gptSaved = false;
 $("provider").onchange = async () => {
   $("key").value = "";
@@ -70,7 +57,6 @@ $("provider").onchange = async () => {
   const api = provider === "exaone";
   for (const el of document.querySelectorAll('.guide, label[for="key"], #key')) el.hidden = !api;
   if (provider === "chatgpt") {
-    installed = true;
     checking = true;
     $("connect-help").textContent = "기본 브라우저에서 안도미를 허용하세요. 요청 내용은 OpenAI로 전송되며 ChatGPT 요금제 사용량에 포함됩니다. 인증 정보는 이 PC에 암호화해 저장합니다.";
     gptSaved = false;
@@ -82,16 +68,8 @@ $("provider").onchange = async () => {
     render();
     return;
   }
-  installed = api;
-  checking = !api;
-  $("connect-help").textContent = api ? "API 키 확인 요청을 한 번 보내고 이 Windows 계정의 자격 증명 관리자에 저장합니다. 이용 요금이 발생할 수 있어요." : "기본 브라우저에서 로그인하세요. 이미 로그인한 계정은 그대로 연결될 수 있습니다.";
-  render();
-  if (api) return;
-  const found = await invoke("account_installed", {provider}).catch(() => false);
-  if (provider !== $("provider").value) return;
   checking = false;
-  installed = found;
-  if (!found) $("connect-help").textContent = "설치 필요 · " + accounts[provider][1];
+  $("connect-help").textContent = "API 키 확인 요청을 한 번 보내고 이 Windows 계정의 자격 증명 관리자에 저장합니다. 이용 요금이 발생할 수 있어요.";
   render();
 };
 let keyStatus = "unknown";
@@ -217,24 +195,23 @@ function render() {
     : importing ? "파일을 만들 때 정한 백업 암호를 입력하세요. 현재의 빈 저장소에 일정을 복원합니다."
     : "개인 암호와 다른 긴 백업 암호를 정하세요. 잊어버리면 이 파일을 열 수 없습니다.";
   $("transfer-file").textContent = importing ? "복원 안내 보기" : "새 백업 파일 저장";
-  $("badge").textContent = {none:"미등록", saved:providerName() + " 저장됨", unknown:"확인 필요"}[keyStatus];
+  $("badge").textContent = {retired:"재연결 필요", none:"미등록", saved:providerName() + " 저장됨", unknown:"확인 필요"}[keyStatus];
   $("key-note").textContent = registered
     ? "새 연결은 기존 연결을 교체합니다. 연결을 해제하면 일정도 잠깁니다."
+    : keyStatus === "retired" ? "Claude·Gemini 계정 로그인 지원이 종료됐어요. ChatGPT 또는 EXAONE을 새로 연결해 주세요."
     : "AI를 연결하면 내 일정과 공문서 도우미를 사용할 수 있어요.";
-  const account = accounts[$("provider").value];
   const gpt = $("provider").value === "chatgpt";
-  $("save").textContent = gpt ? "ChatGPT로 계속" : account ? account[0] + "로 로그인" : "키 확인 및 저장";
+  $("save").textContent = gpt ? "ChatGPT로 계속" : "키 확인 및 저장";
   $("provider-progress").hidden = !checking || busy;
   $("provider").setAttribute("aria-busy", String(checking));
-  $("install").hidden = checking || installed;
   $("login-cancel").hidden = !loggingIn;
   $("logout").textContent = gpt ? "ChatGPT 연결 해제" : "로그아웃";
-  $("logout").hidden = (gpt && (!gptSaved || activeProvider === "chatgpt")) || !account || !installed || loggingIn;
-  $("save").hidden = loggingIn || !installed;
+  $("logout").hidden = !gpt || !gptSaved || activeProvider === "chatgpt" || loggingIn;
+  $("save").hidden = loggingIn;
   $("test").hidden = $("delete").hidden = !registered;
   for (const el of document.querySelectorAll("#menu, #lock, #content :is(button,input,textarea,select)")) el.disabled = busy;
   $("login-cancel").disabled = !loggingIn;
-  $("save").disabled = busy || !installed;
+  $("save").disabled = busy;
   if (!$("draft").hidden) {
     $("draft-start").disabled = $("draft-end").disabled = busy || $("draft-allday").checked;
   }
@@ -349,7 +326,7 @@ async function refreshCalendarItems() {
 
 function keyRequest(command, args) {
   return invoke("exaone_key_" + command, args).then(async status => {
-    if (status !== "none" && status !== "saved") throw "storage_error";
+    if (!["none", "saved", "retired"].includes(status)) throw "storage_error";
     if (command === "save") consent = undefined;
     activeProvider = status === "saved" ? await invoke("ai_provider") : "exaone";
     $("provider").value = legacy[activeProvider] ? "exaone" : activeProvider;
@@ -495,34 +472,11 @@ $("update").onclick = () => run(async () => {
     () => run(() => invoke("update_install", {version:result.latest}), "다운로드 및 서명 확인 중…"));
   return "";
 }, "GitHub에서 확인 중…");
-$("install").onclick = () => {
-  const provider = $("provider").value;
-  ask("로그인 도구를 설치할까요?", accounts[provider][1] + "을 공식 npm 저장소 또는 nodejs.org에서 받아 무결성을 확인하고 이 Windows 사용자 폴더에 설치합니다. 관리자 권한은 필요하지 않습니다.", "설치", () => run(async () => {
-    await invoke("account_action", {provider, action:"install"});
-    await $("provider").onchange();
-    if (!installed) throw "install_failed";
-    return "설치했습니다. 로그인 버튼을 눌러 주세요.";
-  }, "다운로드 및 설치 중…"));
-};
 $("login-cancel").onclick = () => invoke("account_cancel").catch(() => notice("취소 요청에 실패했습니다.", true));
-$("logout").onclick = () => {
-  const provider = $("provider").value;
-  const linked = keyStatus === "saved" && activeProvider === provider;
-  if (provider === "chatgpt") return disconnectGPT(false);
-  ask(accounts[provider][0] + "에서 로그아웃할까요?", "이 PC의 같은 로그인 도구를 사용하는 다른 앱에도 영향을 줍니다." + (linked ? " 먼저 안도미 연결을 해제하고 일정을 잠급니다." : ""), "로그아웃", () => run(async () => {
-    if (linked) {
-      await keyRequest("delete");
-      forget();
-      $("provider").value = provider;
-      await $("provider").onchange();
-    }
-    await invoke("account_action", {provider, action:"logout"});
-    return "이 PC의 로그인 도구에서 로그아웃했습니다.";
-  }, "로그아웃 중…", "로그아웃을 완료하지 못했습니다. 연결 상태를 확인하고 다시 시도하세요."));
-};
+$("logout").onclick = () => disconnectGPT(false);
 $("save").onclick = () => run(async () => {
   const provider = $("provider").value;
-  if (provider !== "exaone") {
+  if (provider === "chatgpt") {
     loggingIn = true;
     render();
     notice("기본 브라우저에서 로그인을 마쳐 주세요. 최대 5분간 기다립니다.");

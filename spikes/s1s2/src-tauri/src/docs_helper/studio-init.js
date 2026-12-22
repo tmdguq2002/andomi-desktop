@@ -132,7 +132,7 @@ if (self !== top && location.origin === "http://studio.localhost") {
     return runs;
   }
 
-  function writing(port) {
+  function writing(port, bodyPage) {
     let tries = 0, stopped = false, mask;
     const events = ["scroll","resize","pointerdown","keydown","wheel","beforeinput","compositionstart"];
     function stop() {
@@ -144,9 +144,9 @@ if (self !== top && location.origin === "http://studio.localhost") {
     function start() {
       if (stopped) return;
       try {
-        const page = document.querySelector(".document-page-canvas");
-        const r = page?.getBoundingClientRect();
         const viewport = document.querySelector("#scroll-container")?.getBoundingClientRect();
+        const page = bodyPage ?? document.querySelector(".document-page-canvas");
+        const r = page?.getBoundingClientRect();
         const runs = r?.width && viewport ? runsFor(page,r,viewport) : [];
         if (!runs.length) {
           if (++tries < 15) requestAnimationFrame(start);
@@ -161,6 +161,13 @@ if (self !== top && location.origin === "http://studio.localhost") {
         const w = Math.max(...glyphs.map(g => g.right)) - left;
         const h = Math.max(...glyphs.map(g => g.bottom)) - top;
         const pixels = page.getContext("2d").getImageData(left,top,w,h).data;
+        // Studio can paint the body on a transparent layer over white paper.
+        // Composite before sampling background colours and glyph contrast.
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i+3] === 255) continue;
+          const alpha = pixels[i+3] / 255;
+          for (let j = i; j < i+3; ++j) pixels[j] = pixels[j]*alpha + 255*(1-alpha);
+        }
         mask = document.createElement("div");
         mask.className = "andomi-writing";
         mask.style.cssText = `position:fixed;pointer-events:none;z-index:2147483646;
@@ -249,6 +256,31 @@ if (self !== top && location.origin === "http://studio.localhost") {
     if (event.source !== parent || event.origin !== "http://tauri.localhost") return;
     if (event.data === "andomi-writing" && event.ports[0]) {
       writing(event.ports[0]);
+    } else if (["andomi-writing-body", "andomi-show-body"].includes(event.data) && event.ports[0]) {
+      // focusTarget brings the body into view but can leave part of the cover above it.
+      const port = event.ports[0];
+      let attempts = 0;
+      function alignBody() {
+        const box = document.querySelector("#scroll-container");
+        // The cover may already have been unloaded. Use page coordinates
+        // instead of canvas order, which changes when Studio reuses canvases.
+        const body = [...document.querySelectorAll(".document-page-canvas")]
+          .filter(page => page.offsetHeight && page.offsetTop >= page.offsetHeight)
+          .sort((a,b) => a.offsetTop - b.offsetTop)[0];
+        if (!body || !box) {
+          if (++attempts < 12) return requestAnimationFrame(alignBody);
+          return port.postMessage(false);
+        }
+        const delta = body.getBoundingClientRect().top - box.getBoundingClientRect().top;
+        if (Math.abs(delta) > 1 && ++attempts < 12) {
+          box.scrollTop += delta;
+          // Wait for layout and the initial scroll before listening to user scrolls.
+          return requestAnimationFrame(alignBody);
+        }
+        if (event.data === "andomi-writing-body") writing(port, body);
+        else port.postMessage(true);
+      }
+      requestAnimationFrame(alignBody);
     } else if (event.data === "andomi-before-apply") {
       try {
         clearTimeout(expiry);

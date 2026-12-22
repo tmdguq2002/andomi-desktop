@@ -18,19 +18,15 @@ pub enum Provider {
     Gemini,
     Claude,
     Chatgpt,
-    Google,
-    ClaudeCode,
 }
 impl Provider {
     fn account(self) -> bool {
-        matches!(self, Self::Chatgpt | Self::Google | Self::ClaudeCode)
+        matches!(self, Self::Chatgpt)
     }
 
     pub fn destination(self) -> &'static str {
         match self {
             Self::Chatgpt => "api.openai.com · ChatGPT 요금제",
-            Self::Google => "Google · Gemini CLI (Google 계정)",
-            Self::ClaudeCode => "Anthropic · Claude Code (Claude 계정)",
             Self::Exaone => "api.exaone.ai · k-exaone",
             Self::Openai => "api.openai.com · gpt-4.1-mini",
             Self::Gemini => "generativelanguage.googleapis.com · gemini-2.5-flash",
@@ -229,6 +225,7 @@ impl KeyStore for MemoryStore {
 struct Session {
     provider: Provider,
     key: Option<Zeroizing<String>>,
+    retired_login: bool,
     generation: u64,
     busy: bool,
 }
@@ -301,13 +298,19 @@ impl AiState {
     /// validation counts as no key and is left for the next save to replace.
     fn load(&self, session: &mut Session) -> Result<bool, Fault> {
         if session.key.is_none() {
+            session.retired_login = false;
             match self.store.read() {
                 Ok(Some(blob)) => {
                     let (provider, key) = match blob.split_once(' ') {
                         None => (Provider::Exaone, blob.as_str()),
                         Some((tag, key)) => match serde_json::from_str::<Provider>(tag) {
                             Ok(p) => (p, key),
-                            Err(_) => return Ok(false),
+                            Err(_) => {
+                                session.retired_login =
+                                    matches!(tag, r#""google""# | r#""claudecode""#)
+                                        && key == ACCOUNT;
+                                return Ok(false);
+                            }
                         },
                     };
                     if valid(key) && (!provider.account() || key == ACCOUNT) {
@@ -334,6 +337,8 @@ impl AiState {
         let mut session = self.session.lock().map_err(|_| "storage_error")?;
         Ok(if self.load(&mut session)? {
             "saved"
+        } else if session.retired_login {
+            "retired"
         } else {
             "none"
         })
@@ -508,9 +513,7 @@ pub async fn exaone_key_save(win: WebviewWindow, key: String, provider: Provider
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AiState>();
         if provider.account() {
-            state.register(provider, ACCOUNT.into(), |_| {
-                crate::account::verify(provider)
-            })
+            state.register(provider, ACCOUNT.into(), |_| crate::account::verify())
         } else if provider == Provider::Exaone {
             state.register(provider, key, |key| verify_online(provider, key))
         } else {
@@ -752,9 +755,8 @@ fn probe(
         let key = session.key.as_ref().ok_or("invalid_key")?;
         validate_input(message, key, limits)?;
         if session.provider.account() {
-            let provider = session.provider;
             drop(session);
-            return crate::account::send(provider, message, limits.seconds, limits.bytes, || {
+            return crate::account::send(message, limits.seconds, limits.bytes, || {
                 active() && ai.session.lock().is_ok_and(|s| s.generation == generation)
             });
         }
@@ -1194,16 +1196,26 @@ mod tests {
 
     #[test]
     fn account_selection_survives_lock() {
-        for provider in [Provider::Chatgpt, Provider::ClaudeCode, Provider::Google] {
+        let provider = Provider::Chatgpt;
+        let state = memory();
+        state
+            .register(provider, ACCOUNT.into(), |_| Ok(()))
+            .unwrap();
+        state.clear();
+        assert!(state.provider() == provider);
+        assert!(state.has_key());
+        state.delete().unwrap();
+        assert!(!state.has_key());
+    }
+
+    #[test]
+    fn retired_logins_require_reconnection() {
+        for tag in ["google", "claudecode"] {
             let state = memory();
-            state
-                .register(provider, ACCOUNT.into(), |_| Ok(()))
-                .unwrap();
-            state.clear();
-            assert!(state.provider() == provider);
-            assert!(state.has_key());
-            state.delete().unwrap();
-            assert!(!state.has_key());
+            state.store.write(&format!(r#""{tag}" {ACCOUNT}"#)).unwrap();
+            assert_eq!(code(state.status()), Ok("retired"));
+            assert_eq!(code(state.begin(true)), Err("invalid_key"));
+            assert_eq!(code(state.save("mock-key".into())), Ok("saved"));
         }
     }
 
