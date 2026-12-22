@@ -190,10 +190,23 @@ try {
       await page.click(selector);
     };
     const menu = async (action) => {
-      const selector = 'nav [data-action="' + action + '"]';
-      await page.waitForSelector(selector + ":enabled");
-      await click("details:has(" + selector.slice(4) + ") summary");
-      await click(selector);
+      const selector = '[data-action="' + action + '"]';
+      await page.waitForSelector("nav " + selector + ":enabled");
+      await click("nav details:has(" + selector + ") summary");
+      // The menu overlaps the cross-origin Studio frame. A layout box alone
+      // doesn't mean Chromium has painted the open menu above that frame.
+      const item = await visible("nav details[open] " + selector + ":enabled");
+      await item.evaluate(() => new Promise(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      const received = await item.evaluateHandle(button => {
+        const result = {clicked:false};
+        button.addEventListener("click", e => { result.clicked = e.isTrusted; }, {once:true});
+        return result;
+      });
+      await item.click();
+      assert(await received.evaluate(result => result.clicked), `Menu click missed: ${action}`);
+      await received.dispose();
+      await item.dispose();
     };
     await page.waitForFunction(() => !document.body.inert);
     assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), true);
@@ -264,6 +277,10 @@ try {
     assert.equal(await page.$eval("#feedback", el => el.textContent), "저장했어요.");
     await page.evaluate(() => __docStub.emit("docs://cleared"));
     assert(await page.$eval("#check", el => el.hidden && !el.querySelector("#check-results").textContent));
+    // Clearing the check panel expands Studio by 300px. Wait for the child
+    // viewport to catch up before opening the file menu over it.
+    const studioFrame = page.frames().find(f => f.url().startsWith(studio));
+    await studioFrame.waitForFunction(width => innerWidth === width, {}, page.viewport().width);
     await page.evaluate(() => {
       __docStub.checkReply = () => new Promise(resolve => { window.release = resolve; });
     });
