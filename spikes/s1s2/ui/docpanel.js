@@ -18,7 +18,8 @@ const errors = {
   studio: "편집기를 열지 못했어요. 오프라인 번들과 문서 형식을 확인하세요.",
   too_large: "한 번에 처리하기에 너무 커요. 나눠서 해 주세요.",
   auc_privacy: "이름·전화·이메일은 받지 않아요. 한글에서 직접 채우시면 됩니다.",
-  auc_json: "AI 답변이 문서 서식과 맞지 않아 편집기를 그대로 두었어요. 요청에 요지·보고서·시행문 중 하나를 지정해 다시 보내세요.",
+  auc_json: "문서를 만들지 못했어요. 편집기는 그대로 두었어요.",
+  auc_summary: "요약을 만들지 못했어요.",
   auc_pages: "요지가 한 장을 넘어요. 내용을 줄이거나 사진 칸을 빼 주세요.",
   invalid_file: "열 수 없는 파일이에요. 암호나 배포용 문서인지 확인해 주세요.",
   same_file: "원본과 같은 파일에는 저장할 수 없어요. 다른 이름을 골라 주세요.",
@@ -149,8 +150,10 @@ new ResizeObserver(() => {
 }).observe(log);
 function bubble(content, cls = "") {
   followLatest = true;
-  log.append(make("p", cls, content));
+  const entry = make("p", cls, content);
+  log.append(entry);
   log.scrollTop = log.scrollHeight;
+  return entry;
 }
 $("ai-reset").onclick = () => {
   resetChat();
@@ -361,6 +364,7 @@ async function requestAI(args, batch = null) {
   if (aiWaiting || !aiReady()) return;
   const gen = ++aiGen;
   const chat = !!args.action;
+  if (chat) log.querySelector(".error")?.remove();
   const panel = chat ? $("ai") : document.querySelector("footer");
   aiWaiting = true;
   panel.append($("ai-pending"));
@@ -384,7 +388,15 @@ async function requestAI(args, batch = null) {
   } catch (e) {
     if (gen !== aiGen) return;
     if (chat) {
-      bubble(message(codeOf(e)), "error");
+      const code = codeOf(e);
+      const note = bubble(code === "auc_json" && !draft ? "질문을 만들지 못했어요." : message(code), "error");
+      if (code === "auc_json" || code === "auc_summary") {
+        const retry = make("button", "", "다시 시도");
+        retry.type = "button";
+        retry.onclick = () => send(args.action, args.label);
+        note.append(" ", retry);
+        retry.scrollIntoView({block:"nearest"});
+      }
     } else notify(message(codeOf(e)), true);
   } finally {
     if (gen === aiGen) {

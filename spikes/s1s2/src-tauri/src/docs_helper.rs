@@ -458,8 +458,8 @@ pub async fn docs_ai_consent(win: WebviewWindow, agreed: bool) -> Result<Value> 
 }
 
 fn document_error(code: &'static str) -> &'static str {
+    crate::ai_http::log(200, code, "");
     if code.starts_with("auc_json") {
-        crate::ai_http::log(200, code, "");
         "auc_json"
     } else {
         code
@@ -551,7 +551,19 @@ pub async fn docs_flow_step(win: WebviewWindow, state: Value, action: Value) -> 
                 document_error(code);
                 retry = Some(code)
             }
-            result => return result.map_err(document_error),
+            result => {
+                return result.map_err(|code| {
+                    let public = document_error(code);
+                    if public == "auc_json"
+                        && (code.starts_with("auc_json_summary_")
+                            || ask.prompt.data["must_summarize"] == true)
+                    {
+                        "auc_summary"
+                    } else {
+                        public
+                    }
+                })
+            }
         }
     }
     unreachable!()

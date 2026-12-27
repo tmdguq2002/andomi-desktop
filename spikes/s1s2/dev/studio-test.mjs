@@ -505,6 +505,17 @@ try {
       return frame;
     };
     // Exercise alternative actions against the same Rust states without generating a file.
+    await setup(flows.report);
+    await sendText(flows.report.steps[0].action.text);
+    await visible("#turn .recommended:enabled");
+    await page.evaluate(() => { __docStub.failNext.docs_flow_step = "auc_json"; });
+    await click("#turn .recommended");
+    await visible("#chat-log .error button");
+    assert.match(await page.$eval("#chat-log .error", el => el.textContent), /질문을 만들지 못했어요/);
+    await click("#chat-log .error button");
+    await visible("#chat-skip:enabled");
+    assert.equal(await page.$("#chat-log .error"), null);
+    await click("#ai-reset");
     await summary(flows.gongmun);
     for (const [kind,label] of [["change","제목 변경"],["skip","모름"],["fast","바로 만들기"]]) {
       if (kind !== "change") {

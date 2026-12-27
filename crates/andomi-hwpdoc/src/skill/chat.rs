@@ -97,7 +97,7 @@ pub async fn parse_or_retry<F: std::future::Future<Output = Result<String>>>(
     }
 }
 
-pub fn parse(reply: &str) -> Result<V> {
+pub(super) fn extract(reply: &str) -> Result<V> {
     if reply.len() > MAX_JSON_BYTES {
         return Err(LARGE);
     }
@@ -105,18 +105,23 @@ pub fn parse(reply: &str) -> Result<V> {
     let start = reply.find('{').ok_or("auc_json_syntax")?;
     let raw = &reply[start..];
     let mut stream = serde_json::Deserializer::from_str(raw).into_iter::<V>();
-    let mut v = stream
+    let v = stream
         .next()
         .ok_or("auc_json_syntax")?
         .map_err(|_| "auc_json_syntax")?;
+    if raw[stream.byte_offset()..].contains('{') {
+        return Err("auc_json_multiple");
+    }
+    Ok(v)
+}
+
+pub fn parse(reply: &str) -> Result<V> {
+    let mut v = extract(reply)?;
     v.as_object_mut().unwrap().remove("questions");
     if let Some(inner) = v.get_mut("document").and_then(V::as_object_mut) {
         inner.remove("questions");
     }
     check(&v)?;
-    if raw[stream.byte_offset()..].contains('{') {
-        return Err("auc_json_multiple");
-    }
     if v["document"].is_object() && v["type"].is_null() {
         v = v["document"].take();
     }

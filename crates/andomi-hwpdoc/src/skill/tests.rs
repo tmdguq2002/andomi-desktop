@@ -527,17 +527,27 @@ fn ask_validation_and_limit() {
         Err(PRIVATE)
     ));
     let mut ask = ask_flow(&s, json!({"kind":"skip"}));
-    for bad in [
-        json!({"ask":{"topic":"facts","question":"언제? 어디?"}}),
-        json!({"ask":{"topic":"none","question":"무엇?"}}),
-        json!({"ask":{"topic":"date","question":"날짜?"}}),
-        json!({"ask":{},"summary":{}}),
+    for (bad, expected) in [
+        (
+            json!({"ask":{"topic":"facts","question":"가".repeat(321)}}),
+            "auc_json_question_length",
+        ),
+        (
+            json!({"ask":{"topic":"none","question":"무엇?"}}),
+            "auc_json_question_topic",
+        ),
+        (
+            json!({"ask":{"topic":"date","question":"날짜?"}}),
+            "auc_json_question_repeat",
+        ),
+        (json!({"ask":{},"summary":{}}), "auc_json_turn_shape"),
     ] {
         let code = ask.accept(&bad.to_string()).unwrap_err();
+        assert_eq!(code, expected);
         assert!(ask.retry(code, 0));
         assert!(!ask.retry(code, 1));
-        assert_eq!(code, BAD);
     }
+    assert_eq!(ask.accept("질문 ```json\n{\"ask\":{\"topic\":\"training_date\",\"question\":\"언제? 연락처는?\"}}\n```"), Err("auc_json_private_question"));
     let code = ask
         .accept(r#"{"ask":{"topic":"facts","question":"전화번호는?"}}"#)
         .unwrap_err();
@@ -658,4 +668,42 @@ fn fast_after_attachment_answer_keeps_user_files_and_reports_removals() {
     assert!(xml.contains("안전점검표 2부") && !xml.contains("현장사진"));
     let decided = result["notes"]["decided"].to_string();
     assert!(decided.contains("현장사진") && !decided.contains("안전점검표"));
+}
+
+#[test]
+fn report_first_question_variants() {
+    let ask = ask_flow(
+        &start_flow("교육 결과보고서")["state"],
+        json!({"kind":"answer","text":"report"}),
+    );
+    let mut failures = vec![];
+    for (topic, question, wrapped) in [
+        ("facts", "교육 일시는 언제인가요?", true),
+        (
+            "facts",
+            "교육 일시는 언제인가요? 연월일로 알려주실까요?",
+            false,
+        ),
+        (
+            "facts",
+            &format!(
+                "{}교육 일시는 언제인가요?",
+                "교육 결과보고서에 기재할 ".repeat(12)
+            ),
+            false,
+        ),
+        ("training_date", "교육 일시는 언제인가요?", false),
+    ] {
+        let mut reply = json!({"ask":{ "topic":topic,"question":question }}).to_string();
+        if wrapped {
+            reply = format!("다음 질문입니다.\n```json\n{reply}\n```\n이상입니다.");
+        }
+        match ask.accept(&reply) {
+            Ok(v) => assert_eq!(v["turn"]["topic"], "facts"),
+            Err(code) => failures.push((topic, question.chars().count(), wrapped, code)),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    let sum = ask.accept("요약입니다. ```json\n{\"summary\":{\"type\":\"report\",\"style\":\"a\",\"title\":\"교육\"}}\n```").unwrap();
+    assert_eq!(sum["state"]["phase"], "confirm");
 }

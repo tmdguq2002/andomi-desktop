@@ -1,5 +1,5 @@
 //! Stateless IPC transitions. Only successful results replace the client's state.
-use super::{chat, parts, prompts, render_with_start, Result, BAD, V};
+use super::{chat, parts, prompts, render_with_start, Result, V};
 use serde_json::json;
 const INVALID: &str = "invalid_input";
 const KINDS: [&str; 3] = ["yoji", "gongmun", "report"];
@@ -201,18 +201,32 @@ fn clean(q: &V, k: &str, n: usize) -> String {
     }
 }
 fn question(mut s: V, q: &V, forced: bool) -> Result<V> {
-    let topic = text(&q["topic"]);
+    let kind = text(&s["type"]);
+    let key = text(&q["topic"])
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    let topic = match key.as_str() {
+        "department" => "dept",
+        "date" if kind == "yoji" => "date",
+        "date" | "time" | "datetime" | "schedule" | "location" | "일시" | "일정" | "장소"
+        | "날짜" => "facts",
+        t if t.ends_with("_date") || t.starts_with("facts_") => "facts",
+        t => t,
+    };
     let question = text(&q["question"]);
-    if prompts::label(text(&s["type"]), topic).is_none()
-        || question.is_empty()
-        || question.chars().count() > 160
-        || question.matches(['?', '？']).count() > 1
-        || s["qa"].as_array().unwrap().iter().any(|r| {
-            r["topic"] == topic
-                && (topic != "facts" || r["answer"] == "모름" || r["question"] == question)
-        })
+    if prompts::label(kind, topic).is_none() {
+        return Err("auc_json_question_topic");
+    }
+    if question.is_empty() || question.chars().count() > 320 {
+        return Err("auc_json_question_length");
+    }
+    if s["qa"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["topic"] == topic && (r["answer"] == "모름" || r["question"] == question))
     {
-        return Err(BAD);
+        return Err("auc_json_question_repeat");
     }
     let raw = q.to_string().split_whitespace().collect::<String>();
     if rx!("성명|연락처|전화|휴대폰|메일|전자우편|담당자명|(?:사람|담당자|작성자|참석자)의?이름|@")
@@ -271,22 +285,23 @@ fn attachments(s: &V, doc: &mut V) -> Vec<V> {
 impl Ask {
     pub fn accept(&self, reply: &str) -> Result<V> {
         let mut s = self.state.clone();
-        let mut r: V = serde_json::from_str(reply).map_err(|_| BAD)?;
+        let mut r: V = chat::extract(reply)?;
         chat::check(&r)?;
         if r.as_object().is_none_or(|o| o.len() != 1) {
-            return Err(BAD);
+            return Err("auc_json_turn_shape");
         }
         if let Some(q) = r.get("ask") {
             if self.prompt.data["must_summarize"] == true {
-                return Err(BAD);
+                return Err("auc_json_summary_required");
             }
             return question(s, q, false);
         }
-        let mut sum = r["summary"].take();
-        if sum["type"] != s["type"]
+        let mut sum = r.get_mut("summary").ok_or("auc_json_turn_shape")?.take();
+        if !sum.is_object()
+            || sum["type"] != s["type"]
             || (s["type"] == "report" && !matches!(text(&sum["style"]), "a" | "b"))
         {
-            return Err(BAD);
+            return Err("auc_json_summary_type_style");
         }
         if s["type"] == "gongmun" && s["attach_asked"] == false {
             return question(
@@ -307,7 +322,7 @@ impl Ask {
             if sum[k].is_null() {
                 sum[k] = json!("")
             } else if !sum[k].is_string() {
-                return Err(BAD);
+                return Err("auc_json_summary_string");
             }
         }
         for k in [
@@ -322,7 +337,7 @@ impl Ask {
             if sum[k].is_null() {
                 sum[k] = json!([])
             }
-            let values = sum[k].as_array().ok_or(BAD)?;
+            let values = sum[k].as_array().ok_or("auc_json_summary_array")?;
             if !values.iter().all(|v| {
                 if k == "items" {
                     v["heading"].is_string() && v["gist"].is_string()
@@ -330,7 +345,7 @@ impl Ask {
                     v.is_string()
                 }
             }) {
-                return Err(BAD);
+                return Err("auc_json_summary_item");
             }
         }
         if s["type"] == "report" && text(&sum["dept"]).is_empty() {
@@ -348,7 +363,7 @@ impl Ask {
             || sum["cooperators"].as_array().unwrap().len()
                 > if s["type"] == "report" { 6 } else { 3 }
         {
-            return Err(BAD);
+            return Err("auc_json_summary_title_limits");
         }
         sum["dropped"] = json!(attachments(&s, &mut sum));
         for q in s["qa"].as_array().unwrap() {
