@@ -532,6 +532,7 @@ try {
       event: { listen() {} },
       core: { async invoke(name, args) {
         requests.push(name);
+        if (name === "chatgpt_diagnose" && args.confirmed) return ["ok", "gpt_no_models", "skipped"];
         if (name === "account_action") {
           requests.push(args.action + "-" + args.provider);
           if (args.action === "login") return new Promise((resolve, reject) => {
@@ -611,6 +612,12 @@ try {
   await page.type("#key", "mock");
   await page.select("#provider", "chatgpt");
   assert.equal(await page.$eval("#key", el => el.value), "");
+  await page.click("#diagnose");
+  await page.waitForSelector("dialog[open]");
+  assert.equal(await page.evaluate(() => requests.includes("chatgpt_diagnose")), false);
+  await page.click("#accept");
+  await page.waitForSelector("#diagnosis div");
+  assert.match(await page.$eval("#diagnosis", el => el.textContent), /토큰 갱신 · 성공.*모델 목록.*모델이 없습니다.*짧은 응답 · 건너뜀/);
   await page.click("#update");
   await page.waitForSelector("dialog[open]");
   assert.match(await page.$eval("#question", el => el.textContent), /1\.1\.0/);

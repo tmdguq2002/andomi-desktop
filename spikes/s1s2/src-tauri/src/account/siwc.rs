@@ -1,5 +1,6 @@
 //! Single local ChatGPT registration. Only fixed error codes cross IPC.
 use super::{Ordering, Result, CANCEL};
+use crate::ai_http;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use reqwest::{
     blocking::{Client, Response},
@@ -139,9 +140,8 @@ impl Store {
     }
 }
 fn client(seconds: u64) -> Result<Client> {
-    Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(seconds))
+    ai_http::builder(Duration::from_secs(seconds))
+        .https_only(true)
         .build()
         .map_err(|_| NET)
 }
@@ -153,6 +153,12 @@ fn now() -> u64 {
 }
 fn failure(code: &str, status: u16) -> &'static str {
     match code {
+        "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" => {
+            "ai_unavailable"
+        }
+        "subscription_sharing_unsupported_capability"
+        | "subscription_sharing_route_not_supported" => "gpt_unsupported",
+        "subscription_sharing_invalid_user" => LOGIN,
         "subscription_sharing_usage_limit_exceeded" => "gpt_limit",
         "subscription_sharing_user_not_eligible" | "insufficient_scope" => PLAN,
         "invalid_grant" | "invalid_client" => LOGIN,
@@ -160,27 +166,30 @@ fn failure(code: &str, status: u16) -> &'static str {
             401 => LOGIN,
             403 => PLAN,
             429 => "gpt_limit",
-            _ => NET,
+            _ => ai_http::status_error(status),
         },
     }
 }
 fn checked(r: reqwest::Result<Response>) -> Result<Response> {
-    let r = r.map_err(|_| NET)?;
+    let r = r.map_err(ai_http::transport)?;
     let status = r.status().as_u16();
     if status == 200 {
         return Ok(r);
     }
-    let v: Value = serde_json::from_reader(r.take(65536)).unwrap_or_default();
-    Err(failure(
-        v["error"]["code"]
-            .as_str()
-            .or(v["error"].as_str())
-            .unwrap_or_default(),
-        status,
-    ))
+    Err(failure(&ai_http::error_body(r), status))
 }
 fn read_json<T: serde::de::DeserializeOwned>(r: reqwest::Result<Response>) -> Result<T> {
-    serde_json::from_reader(checked(r)?.take(1024 * 1024)).map_err(|_| BAD)
+    let response = checked(r)?;
+    let id = ai_http::request_id(&response);
+    parse_json(response).inspect_err(|error| ai_http::log(200, error, &id))
+}
+fn parse_json<T: serde::de::DeserializeOwned>(response: Response) -> Result<T> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    response
+        .take(1024 * 1024)
+        .read_to_end(&mut bytes)
+        .map_err(ai_http::interrupted)?;
+    serde_json::from_slice(&bytes).map_err(|_| BAD)
 }
 fn endpoint(http: &Client, key: &str) -> Result<Url> {
     let config: Value = read_json(
@@ -438,16 +447,44 @@ pub(super) fn action(action: &str) -> Result<()> {
     a.tokens = Some(t);
     store.save(&a)
 }
-pub(super) fn send(
+pub(super) fn send(message: &str, max: usize, active: impl Fn() -> bool) -> Result<String> {
+    infer(message, max, active, None)
+}
+
+pub(super) fn diagnose() -> [&'static str; 3] {
+    let mut step = 0;
+    let result = infer(crate::trial_ai::PROMPT, 8192, || true, Some(&mut step));
+    let mut report = ["skipped"; 3];
+    report[..step].fill("ok");
+    report[step] = result.err().unwrap_or("ok");
+    report
+}
+
+fn select_model(catalog: &Value) -> Result<&str> {
+    catalog["models"]
+        .as_array()
+        .ok_or(BAD)?
+        .iter()
+        .filter(|m| m["visibility"] == "list")
+        .filter_map(|m| m["slug"].as_str().filter(|s| !s.trim().is_empty()))
+        .min_by_key(|slug| {
+            !slug
+                .split('-')
+                .any(|part| matches!(part, "mini" | "instant" | "fast"))
+        })
+        .ok_or("gpt_no_models")
+}
+
+fn infer(
     message: &str,
-    seconds: u64,
     max: usize,
     active: impl Fn() -> bool,
+    mut diagnosis: Option<&mut usize>,
 ) -> Result<String> {
     let (store, mut a) = Store::open()?;
-    let http = client(seconds)?;
+    let http = client(120)?;
     let t = a.tokens.as_mut().ok_or(LOGIN)?;
-    if t.expires_at <= now() + 60 {
+    if diagnosis.is_some() || t.expires_at <= now() + 60 {
         *t = grant(
             &http,
             &[
@@ -464,14 +501,16 @@ pub(super) fn send(
     if !active() {
         return Err("cancelled");
     }
-    let catalog: Value = read_json(http.get(format!("{API}/models")).bearer_auth(token).send())?;
-    let model = catalog["models"]
-        .as_array()
-        .ok_or(BAD)?
-        .iter()
-        .find(|m| m["visibility"] == "list")
-        .and_then(|m| m["slug"].as_str())
-        .ok_or(BAD)?;
+    if let Some(step) = diagnosis.as_deref_mut() {
+        *step = 1;
+    }
+    let response = checked(http.get(format!("{API}/models")).bearer_auth(token).send())?;
+    let id = ai_http::request_id(&response);
+    let catalog: Value = parse_json(response).inspect_err(|error| ai_http::log(200, error, &id))?;
+    let model = select_model(&catalog).inspect_err(|error| ai_http::log(200, error, &id))?;
+    if let Some(step) = diagnosis {
+        *step = 2;
+    }
     if !active() {
         return Err("cancelled");
     }
@@ -483,16 +522,37 @@ pub(super) fn send(
             }))
             .send(),
     )?;
-    stream(r, max)
+    let id = ai_http::request_id(&r);
+    stream(r, max, &id).inspect_err(|error| {
+        if matches!(
+            *error,
+            "ai_timeout"
+                | "stream_interrupted"
+                | "invalid_response"
+                | "token_limit"
+                | "empty_reply"
+        ) {
+            ai_http::log(200, error, &id)
+        }
+    })
 }
-fn stream(input: impl Read, max: usize) -> Result<String> {
+fn stream(input: impl Read, max: usize, id: &str) -> Result<String> {
     let mut out = String::new();
     for line in BufReader::new(input.take(16 * 1024 * 1024)).lines() {
-        let line = line.map_err(|_| NET)?;
+        let line = line.map_err(ai_http::interrupted)?;
         let Some(data) = line.strip_prefix("data:") else {
             continue;
         };
-        let v: Value = serde_json::from_str(data).map_err(|_| BAD)?;
+        if data.trim() == "[DONE]" {
+            break;
+        }
+        let v: Value = serde_json::from_str(data).map_err(|e| {
+            if e.is_eof() {
+                "stream_interrupted"
+            } else {
+                BAD
+            }
+        })?;
         match v["type"].as_str() {
             Some("response.output_text.delta") => {
                 out.push_str(v["delta"].as_str().ok_or(BAD)?);
@@ -509,19 +569,18 @@ fn stream(input: impl Read, max: usize) -> Result<String> {
             }
             Some("response.incomplete") => return Err("token_limit"),
             Some("error" | "response.failed") => {
-                return Err(failure(
-                    v["response"]["error"]["code"]
-                        .as_str()
-                        .or(v["error"]["code"].as_str())
-                        .or(v["code"].as_str())
-                        .unwrap_or_default(),
-                    0,
-                ))
+                let code = v["response"]["error"]["code"]
+                    .as_str()
+                    .or(v["error"]["code"].as_str())
+                    .or(v["code"].as_str())
+                    .unwrap_or_default();
+                ai_http::log(200, code, id);
+                return Err(failure(code, 0));
             }
             _ => (),
         }
     }
-    Err(NET)
+    Err("stream_interrupted")
 }
 #[cfg(test)]
 mod tests {
@@ -541,13 +600,31 @@ mod tests {
         );
     }
     #[test]
+    fn catalog_and_errors() {
+        assert_eq!(select_model(&json!({"models":[]})), Err("gpt_no_models"));
+        assert_eq!(
+            select_model(
+                &json!({"models":[{"visibility":"list","slug":"a"},{"visibility":"list","slug":"b-mini"}]})
+            ),
+            Ok("b-mini")
+        );
+        assert_eq!(
+            failure("subscription_sharing_unsupported_capability", 400),
+            "gpt_unsupported"
+        );
+        assert_eq!(
+            failure("subscription_sharing_usage_unavailable", 0),
+            "ai_unavailable"
+        );
+    }
+    #[test]
     fn only_complete_streams() {
         let text = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n";
-        assert_eq!(stream(text.as_bytes(), 5), Err(NET));
+        assert_eq!(stream(text.as_bytes(), 5, ""), Err("stream_interrupted"));
         let failed=text.to_owned()+"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}}\n";
-        assert_eq!(stream(failed.as_bytes(), 5), Err("gpt_limit"));
+        assert_eq!(stream(failed.as_bytes(), 5, ""), Err("gpt_limit"));
         let done = text.to_owned() + "data: {\"type\":\"response.completed\"}\n";
-        assert_eq!(stream(done.as_bytes(), 5), Ok("ok".into()));
-        assert_eq!(stream(done.as_bytes(), 1), Err(BAD));
+        assert_eq!(stream(done.as_bytes(), 5, ""), Ok("ok".into()));
+        assert_eq!(stream(done.as_bytes(), 1, ""), Err(BAD));
     }
 }

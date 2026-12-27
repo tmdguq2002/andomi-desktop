@@ -71,7 +71,7 @@ impl Provider {
 // Never copy CLI credentials into our key store.
 const ACCOUNT: &str = "andomi-account-v1";
 const ENDPOINT: &str = "https://api.exaone.ai/v1/chat/completions";
-const PROMPT: &str = "연결 확인용입니다. 안녕하세요 라고만 답하세요.";
+pub(crate) const PROMPT: &str = "연결 확인용입니다. 안녕하세요 라고만 답하세요.";
 /// The only page `exaone_open_guide` opens. The UI never passes a URL.
 const GUIDE_URL: &str = "https://docs.exaone.ai/ko/docs/overview";
 /// `<identifier>/exaone-api-key`; `installer-hooks.nsh` deletes the same name.
@@ -472,7 +472,7 @@ fn verdict(code: u16) -> Result<(), &'static str> {
         200 => Ok(()),
         401 | 403 => Err("invalid_key"),
         429 => Err("rate_limit"),
-        _ => Err("unverified"),
+        _ => Err(crate::ai_http::status_error(code)),
     }
 }
 
@@ -481,14 +481,17 @@ fn verdict(code: u16) -> Result<(), &'static str> {
 fn verify_online(provider: Provider, key: &str) -> Result<(), &'static str> {
     let response = provider
         .request(
-            &client(VERIFY).map_err(|_| "unverified")?,
+            &client(VERIFY).map_err(crate::ai_http::transport)?,
             key,
             PROMPT,
             VERIFY,
         )
         .send()
-        .map_err(|_| "unverified")?;
-    verdict(response.status().as_u16())?;
+        .map_err(crate::ai_http::transport)?;
+    if let Err(error) = verdict(response.status().as_u16()) {
+        crate::ai_http::error_body(response);
+        return Err(error);
+    }
     read_json(response, VERIFY).map(|_| ()).map_err(|e| {
         if e == "invalid_response" {
             "verify_json"
@@ -636,13 +639,14 @@ fn request_payload(message: &str, limits: Limits) -> Value {
 
 #[cfg(test)]
 fn check(code: u16, body: impl Read) -> Chat {
-    check_reply(Provider::Exaone, code, body, CHAT)
+    reply_status(code)?;
+    check_reply(Provider::Exaone, body, CHAT)
 }
 fn read_json(body: impl Read, limits: Limits) -> Result<Value, &'static str> {
     let mut bytes = Vec::new();
     body.take((limits.bytes + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|_| "connection")?;
+        .map_err(crate::ai_http::interrupted)?;
     if bytes.len() > limits.bytes {
         return Err("invalid_response");
     }
@@ -652,13 +656,15 @@ fn read_json(body: impl Read, limits: Limits) -> Result<Value, &'static str> {
     }
     Ok(data)
 }
-fn check_reply(provider: Provider, code: u16, body: impl Read, limits: Limits) -> Chat {
+fn reply_status(code: u16) -> Result<(), &'static str> {
     match code {
-        200 => (),
-        401 | 403 => return Err("authentication"),
-        429 => return Err("rate_limit"),
-        _ => return Err("connection"),
+        200 => Ok(()),
+        401 | 403 => Err("authentication"),
+        429 => Err("rate_limit"),
+        _ => Err(crate::ai_http::status_error(code)),
     }
+}
+fn check_reply(provider: Provider, body: impl Read, limits: Limits) -> Chat {
     let data = read_json(body, limits)?;
     if provider == Provider::Claude {
         if data["role"] != "assistant"
@@ -731,12 +737,8 @@ fn validate_input(message: &str, key: &str, limits: Limits) -> Result<(), &'stat
 }
 
 fn client(limits: Limits) -> reqwest::Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
+    crate::ai_http::builder(Duration::from_secs(limits.seconds))
         .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(limits.seconds))
         .build()
 }
 
@@ -756,11 +758,11 @@ fn probe(
         validate_input(message, key, limits)?;
         if session.provider.account() {
             drop(session);
-            return crate::account::send(message, limits.seconds, limits.bytes, || {
+            return crate::account::send(message, limits.bytes, || {
                 active() && ai.session.lock().is_ok_and(|s| s.generation == generation)
             });
         }
-        let client = client(limits).map_err(|_| "connection")?;
+        let client = client(limits).map_err(crate::ai_http::transport)?;
         (
             session.provider,
             session.provider.request(&client, key, message, limits),
@@ -772,12 +774,13 @@ fn probe(
     let again = (limits.chars != DOCUMENT.chars)
         .then(|| request.try_clone())
         .flatten();
-    let mut response = request.send().map_err(|_| "connection")?;
+    let mut response = request.send().map_err(crate::ai_http::transport)?;
     let header = response
         .headers()
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok());
     if let (Some(wait), Some(again)) = (short_wait(response.status().as_u16(), header), again) {
+        crate::ai_http::error_body(response);
         std::thread::sleep(wait);
         let session = ai.session.lock().map_err(|_| "storage_error")?;
         if generation != session.generation {
@@ -787,9 +790,16 @@ fn probe(
         if !active() {
             return Err("cancelled");
         }
-        response = again.send().map_err(|_| "connection")?;
+        response = again.send().map_err(crate::ai_http::transport)?;
     }
-    check_reply(provider, response.status().as_u16(), response, limits)
+    let status = response.status().as_u16();
+    if let Err(error) = reply_status(status) {
+        crate::ai_http::error_body(response);
+        return Err(error);
+    }
+    let id = crate::ai_http::request_id(&response);
+    check_reply(provider, response, limits)
+        .inspect_err(|error| crate::ai_http::log(status, error, &id))
 }
 
 /// A 429 whose `Retry-After` asks for at most 5 seconds is sent once more:
@@ -1060,8 +1070,8 @@ mod tests {
             (401, Err("invalid_key")),
             (403, Err("invalid_key")),
             (429, Err("rate_limit")),
-            (302, Err("unverified")),
-            (500, Err("unverified")),
+            (302, Err("ai_redirect")),
+            (500, Err("ai_unavailable")),
         ] {
             assert_eq!(verdict(status), out);
         }
@@ -1234,12 +1244,11 @@ mod tests {
                 json!({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})
             };
             assert_eq!(
-                check_reply(provider, 200, body.to_string().as_bytes(), CHAT).unwrap(),
+                check_reply(provider, body.to_string().as_bytes(), CHAT).unwrap(),
                 "ok"
             );
             assert!(check_reply(
                 provider,
-                200,
                 br#"{"content":[{"type":"tool_use"}]}"#.as_slice(),
                 CHAT
             )
@@ -1333,8 +1342,8 @@ mod tests {
             (401, "authentication"),
             (403, "authentication"),
             (429, "rate_limit"),
-            (302, "connection"),
-            (500, "connection"),
+            (302, "ai_redirect"),
+            (500, "ai_unavailable"),
         ] {
             assert_eq!(check(status, b"sensitive".as_slice()), Err(err));
         }

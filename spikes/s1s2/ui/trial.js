@@ -27,7 +27,15 @@ const errors = {
   authentication: "AI 인증에 실패했습니다. 발급받은 키를 확인하세요.",
   rate_limit: "요청이 잠시 많습니다. 몇 초 뒤 다시 시도하세요.",
   schedule_unclear: "일정으로 이해하지 못했어요. 예: 18일 13시 주간회의",
-  connection: "AI 서비스에 연결할 수 없습니다. 네트워크를 확인하세요.",
+  connection: "AI 서버에 접속하지 못했습니다. 인터넷, 프록시, 보안 프로그램 설정을 확인하세요.",
+  ai_timeout: "AI 응답을 기다리다 시간이 지났습니다. 잠시 후 다시 시도하세요.",
+  stream_interrupted: "답변을 받는 도중 연결이 끊겼습니다. 다시 요청하세요.",
+  ai_unavailable: "AI 서비스가 일시적으로 요청을 처리할 수 없습니다. 잠시 후 다시 시도하세요.",
+  ai_rejected: "AI 서비스가 요청을 거절했습니다. 입력 내용과 앱 버전을 확인하세요.",
+  ai_redirect: "다른 주소로 연결되어 요청을 중단했습니다. 인터넷 로그인이나 프록시 설정을 확인하세요.",
+  proxy_auth: "프록시 로그인이 필요합니다. 네트워크 관리자에게 문의하세요.",
+  gpt_unsupported: "현재 ChatGPT 연결에서 지원하지 않는 요청입니다. 앱 업데이트를 확인하세요.",
+  gpt_no_models: "이 계정에서 사용할 수 있는 ChatGPT 모델이 없습니다. 계정과 워크스페이스를 확인하세요.",
   token_limit: "답변 전에 토큰 한도에 도달했습니다. 글을 줄여 다시 시도하세요.",
   empty_reply: "AI가 빈 답변을 보냈습니다. 다시 시도하세요.",
   invalid_response: "지원하는 모델의 텍스트 답변을 받지 못했습니다. 응답 형식이나 크기를 확인하세요.",
@@ -52,6 +60,7 @@ const providerName = () => legacy[activeProvider] ? legacy[activeProvider] + " (
   $("provider").querySelector('[value="' + activeProvider + '"]').textContent;
 let gptSaved = false;
 $("provider").onchange = async () => {
+  $("diagnosis").replaceChildren();
   $("key").value = "";
   const provider = $("provider").value;
   const api = provider === "exaone";
@@ -208,6 +217,7 @@ function render() {
   $("logout").textContent = gpt ? "ChatGPT 연결 해제" : "로그아웃";
   $("logout").hidden = !gpt || !gptSaved || activeProvider === "chatgpt" || loggingIn;
   $("save").hidden = loggingIn;
+  $("diagnose").hidden = !gpt || loggingIn;
   $("test").hidden = $("delete").hidden = !registered;
   for (const el of document.querySelectorAll("#menu, #lock, #content :is(button,input,textarea,select)")) el.disabled = busy;
   $("login-cancel").disabled = !loggingIn;
@@ -499,7 +509,7 @@ $("save").onclick = () => run(async () => {
     await keyRequest("save", {key, provider:$("provider").value});
   } catch (error) {
     // Could not reach provider: keep the masked key so "다시 시도" is one click.
-    if (["unverified","rate_limit","verify_json"].includes(error)) $("key").value = key;
+    if (["unverified","rate_limit","verify_json","ai_timeout","connection","ai_unavailable","stream_interrupted","proxy_auth","ai_redirect"].includes(error)) $("key").value = key;
     throw error === "invalid_key" ? "key_rejected" : error;
   }
   clearProposal();
@@ -528,6 +538,21 @@ $("delete").onclick = () => {
     forget();
     return "연결을 해제하고 일정을 잠갔습니다.";
   }, undefined, deleteFailed));
+};
+$("diagnose").onclick = () => {
+  ask("ChatGPT 연결을 진단할까요?", "인증을 갱신하고 모델 목록을 확인한 뒤 “연결 확인용입니다. 안녕하세요 라고만 답하세요.”를 보냅니다. 요금제 사용량에 포함됩니다.", "진단 시작", () => run(async () => {
+    const report = $("diagnosis");
+    report.replaceChildren();
+    const results = await invoke("chatgpt_diagnose", {confirmed:true});
+    const steps = ["토큰 갱신", "모델 목록", "짧은 응답"];
+    for (const [index, code] of results.entries()) {
+      const line = document.createElement("div");
+      const reason = Object.hasOwn(errors, code) ? errors[code] : errors.invalid_response;
+      line.textContent = steps[index] + " · " + (code === "ok" ? "성공" : code === "skipped" ? "건너뜀" : reason);
+      report.append(line);
+    }
+    return results.every(code => code === "ok") ? "ChatGPT 연결에 성공했습니다." : "연결 진단 결과를 확인하세요.";
+  }, "ChatGPT 연결을 진단하고 있어요…"));
 };
 $("test").onclick = () => {
   clearInputs();

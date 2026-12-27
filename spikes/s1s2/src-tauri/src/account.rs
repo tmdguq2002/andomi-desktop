@@ -57,6 +57,20 @@ pub fn verify() -> Result<()> {
     siwc::verify()
 }
 
-pub fn send(message: &str, seconds: u64, max: usize, active: impl Fn() -> bool) -> Result<String> {
-    siwc::send(message, seconds, max, active)
+pub fn send(message: &str, max: usize, active: impl Fn() -> bool) -> Result<String> {
+    siwc::send(message, max, active)
+}
+
+#[tauri::command]
+pub async fn chatgpt_diagnose(
+    win: tauri::WebviewWindow,
+    confirmed: bool,
+) -> Result<[&'static str; 3]> {
+    crate::trial::authorize(&win)?;
+    if !confirmed {
+        return Err("invalid_input");
+    }
+    tauri::async_runtime::spawn_blocking(siwc::diagnose)
+        .await
+        .map_err(|_| "storage_error")
 }

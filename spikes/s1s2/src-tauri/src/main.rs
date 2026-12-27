@@ -6,6 +6,7 @@
 //! changes the pet's physical position.
 
 mod account;
+mod ai_http;
 mod assist;
 mod docs_helper;
 mod hitmask;
@@ -493,6 +494,7 @@ fn main() {
             trial_ai::ai_consent_save,
             trial_ai::ai_provider,
             account::chatgpt_connected,
+            account::chatgpt_diagnose,
             account::account_action,
             account::account_cancel,
             trial_ai::exaone_key_status,
