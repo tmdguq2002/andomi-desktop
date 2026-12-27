@@ -181,18 +181,15 @@ try {
     await page.goto(host + "/docpanel.html");
     await page.evaluate((d) => Object.assign(__docStub, d), {
       agreed: true,
-      askMore: true,
+      chat: "b",
       batch,
       report,
       sample: sampleData,
       pickOpen: "시설 안전점검 보고서.hwpx",
-      auc: {
-        report_b: sample("auc-report_b", {
-          "시설 &amp; 안전 &lt;점검&gt; {{title}}": "시설 안전점검 결과 보고",
-          "결과 요약": "시설과 차량 모두 정상이며 다음 달에 다시 점검합니다.",
-          "확인 예정": "다음 달 시설과 차량 재점검 예정",
-        }),
-      },
+      chats: Object.fromEntries(["b", "answered"].map(name => {
+        const bundle = json("chat-" + name);
+        return [name, {...bundle, data: Buffer.from(bundle.data).toString("base64")}];
+      })),
     });
     await page.waitForFunction(() => !document.body.inert);
     if (sampleData) await click("#home [data-action=open]");
@@ -213,13 +210,12 @@ try {
   }
   caption = "원하는 문서를 대화로 설명하세요";
   await type("시설 안전점검 결과 보고서를 써 줘", 3);
-  await visible("#fill:enabled");
-  caption = "초안에서 비어 있는 항목을 선택해 답하세요";
-  await shot(30, "#fill");
-  await click("#fill");
-  await shot(45);
-  await type("시설과 차량 모두 정상, 다음 달 재점검", 2);
-  await page.waitForFunction(() => !document.querySelector("#ai").open);
+  await visible("#ai[open] #chat-input:enabled");
+  caption = "초안 옆에 나타난 질문에 바로 답하세요";
+  await shot(45, "#chat-log p:last-child");
+  await page.evaluate(() => { __docStub.chat = "answered"; });
+  await type("시범 운영 결정", 2);
+  await visible("#ai[open] #chat-input:enabled");
   const frame = page.frames().find((f) => f.url().startsWith(studio));
   await frame.waitForSelector(".andomi-writing span", { visible: true });
   caption = "표지 다음 쪽부터 본문이 채워집니다";

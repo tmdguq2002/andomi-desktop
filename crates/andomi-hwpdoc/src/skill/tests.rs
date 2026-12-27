@@ -72,7 +72,7 @@ fn compare_original() {
         if blocked {
             assert_eq!(render(&data), Err(PRIVATE));
         }
-        let bytes = build(&spec, false).unwrap();
+        let bytes = build(&spec, false).unwrap().0;
         let mut child = Command::new("python3")
             .current_dir(&root)
             .args([
@@ -165,7 +165,7 @@ fn red_blanks() {
         json!({"type":"report","title":"제목○○","dept":"기획팀","purpose":"개요","sections":[{"title":"일정","blocks":[{"circle":"점검○○일","when":"○○월 ○○일"}]}]}),
         json!({"type":"report","style":"b","title":"제목○○","dept":"기획팀","summary":"개요","sections":[{"title":"회의","blocks":[{"num":"의견○○"}]}]}),
     ] {
-        let original = build(&spec, false).unwrap();
+        let original = build(&spec, false).unwrap().0;
         let bytes = render(spec.to_string().as_bytes()).unwrap();
         let header = entry(&bytes, HEADER);
         let doc = roxmltree::Document::parse(&header).unwrap();
@@ -269,16 +269,55 @@ fn red_blanks() {
 
 #[test]
 fn chat_studio_samples() {
-    for (name, spec) in [
-        (
-            "chat-b.hwpx",
-            json!({"type":"report","style":"b","title":"시설 점검 회의 결과보고","dept":"기획팀","summary":"시설 점검 추진 방안을 논의함","sections":[{"title":"회의 결과","blocks":[{"square":"시범 운영 결정"},{"dash":"시설별 점검 계획을 수립하고 결과를 공유한다."},{"square":"추진 일정"},{"dash":"○○월부터 시범 운영 후 확대 여부를 결정한다."}]}]}),
-        ),
-        (
-            "chat-a.hwpx",
-            json!({"type":"report","title":"시설 점검 계획","dept":"기획팀","purpose":"점검하고자 함.","sections":[{"title":"일정","blocks":[{"circle":"시설 점검을 실시한다."}]}]}),
-        ),
+    let mut b = json!({"type":"report","style":"b","title":"시설 점검 회의 결과보고","dept":"기획팀","summary":"시설 점검 추진 방안을 논의함","sections":[{"title":"회의 결과","blocks":[{"square":"결정 사항 ○○"},{"dash":"장소 [확인]"},{"table":{"header":["구분","성명","인원"],"rows":[["기획부","○○○","○○명"]]}}]}],
+        "questions":[{"path":["sections",0,"blocks",0,"square"],"question":"결정 사항 ○○에 무엇을 넣을까요?"}]});
+    let first = b.to_string();
+    b.as_object_mut().unwrap().remove("questions");
+    b["sections"][0]["blocks"][0]["square"] = json!("결정 사항 시범 운영 결정");
+    let answered = b.to_string();
+    b["title"] = json!("제목 변경");
+    let second = json!({"section":1,"paragraph":0});
+    let a = r#"설명
+```json
+{"type":"report","title":"시설 점검 계획","dept":"기획팀","purpose":"점검하고자 함.",
+ "sections":[{"title":"담당자 회의","blocks":[{"circle":"참석 17명"},
+ {"dash":"장소: ○○○"},{"dash":"○까지 메일로 제출"},{"dash":"추후 확정"}]}]}
+```"#;
+    let yoji = r#"{"type":"yoji","title":"계획","dept":"","date":"2026. 12. 28.","blocks":["장소 [미정]"]}"#;
+    let gongmun = r#"{"type":"gongmun","title":"안내","receiver":"기획팀","sender":"공사","body":["안내합니다."]}"#;
+    for (name, reply, start) in [
+        ("b", first, second.clone()),
+        ("answered", answered, second.clone()),
+        ("updated", b.to_string(), second),
+        ("a", a.into(), json!({"section":0,"paragraph":1})),
+        ("yoji", yoji.into(), V::Null),
+        ("gongmun", gongmun.into(), V::Null),
     ] {
-        crate::tests::keep(name, &render(spec.to_string().as_bytes()).unwrap());
+        let mut bundle = if name == "b" {
+            use std::{
+                future::{ready, Future},
+                pin::pin,
+                task::{Context, Poll, Waker},
+            };
+            let retry = chat::parse_or_retry(r#"{"question":"목적은?"}"#, |code| {
+                assert_eq!(code, "auc_json_type");
+                ready(Ok(reply))
+            });
+            let Poll::Ready(result) = pin!(retry).poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                panic!("fixture must complete immediately");
+            };
+            result.unwrap()
+        } else {
+            chat::parse(&reply).unwrap()
+        };
+        let (bytes, actual) = render_with_start(bundle["document"].to_string().as_bytes()).unwrap();
+        assert_eq!(actual, start);
+        bundle["start"] = actual;
+        bundle["data"] = json!(bytes);
+        crate::tests::keep(
+            &format!("chat-{name}.json"),
+            &serde_json::to_vec(&bundle).unwrap(),
+        );
     }
 }

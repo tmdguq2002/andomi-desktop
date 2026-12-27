@@ -115,39 +115,57 @@ $("ask").addEventListener("cancel", (e) => {
 
 const skipped = new Set();
 let focusField = null;
-function nextField(value, path = [], context = "") {
+let suggestions = [];
+const supplied = new Set();
+const numbers = value => value.match(/\d+(?:[.,:]\d+)*/g) || [];
+function nextField(value, path = [], context = "", column = "", suggestion = null) {
   if (typeof value === "string") {
-    if (!/○{2,}|\[[^\]\n]{0,14}확인\]/.test(value) ||
-        /성명|이름|연락처|전화|메일|담당자|@|○○○/.test(context + value)) return;
+    const personal = /성명|이름|연락처|전화|이메일|전자우편|담당자|작성자|기안자|@/;
+    if (personal.test(column) || /메일/.test(column) || personal.test(value) ||
+        /^메일\s*[:：]/.test(value)) return;
     const key = JSON.stringify([path, value]);
     if (skipped.has(key)) return;
+    if (suggestion) return {key, path, question:suggestion.question};
     const labels = {title:"제목", dept:"부서", date:"날짜", receiver:"수신처",
       sender:"발신처", purpose:"목적", summary:"요약", subtitle:"부제"};
     const label = labels[path.at(-1)] || context;
-    return {key, path, question:(label ? label + " · " : "") + "‘" + value + "’에 어떤 내용을 넣을까요?"};
+    const subject = (label ? label + " · " : "") + (value.trim() ? "‘" + value + "’" : "빈칸");
+    if (!value.trim() || /○|\[[^\]\n]{0,14}(확인|미정)\]|추후\s*확정/.test(value))
+      return {key, path, question:subject + "에 어떤 내용을 넣을까요?"};
+    if (numbers(value).some(n => !supplied.has(n)))
+      return {key, path, question:subject + " — 요청에 없던 값이에요. 맞나요?"};
+    return;
   }
   if (!value || typeof value !== "object") return;
   for (const [name, child] of Object.entries(value)) {
-    if (["doc_no", "approvers", "cooperators"].includes(name)) continue;
+    if (["type", "style", "doc_no", "approvers", "cooperators"].includes(name)) continue;
     const index = Array.isArray(value) ? Number(name) : name;
+    if (suggestion && suggestion.path[path.length] !== index) continue;
     let label = value.title || context;
+    let field = "";
     if (name === "rows" && Array.isArray(value.header)) label = value.header;
     if (path.at(-2) === "rows" && Array.isArray(context)) {
-      label = [index > 0 && value[0], context[index]].filter(Boolean).join(" · ");
+      field = context[index];
+      label = [index > 0 && value[0], field].filter(Boolean).join(" · ");
     }
-    const found = nextField(child, [...path, index], label);
+    const found = nextField(child, [...path, index], label, field, suggestion);
     if (found) return found;
   }
 }
 function showField() {
-  focusField = nextField(lastDocument);
+  focusField = null;
+  for (const suggestion of suggestions) {
+    focusField = nextField(lastDocument, [], "", "", suggestion);
+    if (focusField) break;
+  }
+  focusField ||= nextField(lastDocument);
   $("fill").hidden = $("chat-skip").hidden = !focusField;
   text($("fill"), focusField?.question || "");
-  bubble(focusField?.question || "이어서 수정할 내용을 알려 주세요.");
+  bubble(focusField?.question || "빈 곳을 찾지 못했어요. 수정할 내용을 알려 주세요.");
 }
 $("chat-skip").onclick = () => {
   skipped.add(focusField.key);
-  bubble("빈칸으로 남겨 둘게요.");
+  bubble("이 항목은 그대로 둘게요.");
   showField();
   $("chat-input").focus();
 };
@@ -155,6 +173,8 @@ let lastDocument = null;
 let generatedEditor = null;
 function resetChat() {
   skipped.clear();
+  supplied.clear();
+  suggestions = [];
   focusField = null;
   $("fill").hidden = $("chat-skip").hidden = true;
   text($("fill"), "");
@@ -251,19 +271,23 @@ async function requestAI(args, batch = null) {
     } else {
       if (!result.document) throw "invalid_response";
       text($("ai-progress"), "문서 만드는 중…");
-      const data = await invoke("docs_chat_render", {document:result.document});
+      const {data, start} = await invoke("docs_chat_render", {document:result.document});
       if (gen !== aiGen) return;
       const unchanged = generatedEditor && generatedEditor === editor && !(await editor.getDocumentState()).dirty;
       if (gen !== aiGen) return;
       if (!unchanged && !(await discard())) return;
       if (gen !== aiGen) return;
       $("ai-abort").disabled = true;
-      await load(data, "generated", null, gen, result.document.type === "report" && result.document.style === "b");
+      await load(data, "generated", null, gen, start);
       if (gen !== aiGen) return;
       lastDocument = result.document;
       generatedEditor = editor;
+      suggestions = result.questions || [];
+      for (const n of numbers(input)) supplied.add(n);
+      if (focusField) skipped.add(focusField.key);
+      if ($("ai").matches(":modal")) $("ai").close();
+      if (!$("ai").open) $("ai").show();
       showField();
-      $("ai").close();
       notify("AI 작성본을 열었어요. 이름·연락처·문서번호와 날짜를 확인하세요.");
       autoCheck(data, "ai");
     }
@@ -368,7 +392,10 @@ async function inspectDocument(previous) {
   const report = await invoke("docs_check", {data});
   if (run !== checkRun) return;
   const rows = showReport(report, state);
-  if (!previous) checkPanel.hidden = false;
+  if (!previous) {
+    $("ai").close();
+    checkPanel.hidden = false;
+  }
   return {run, rows};
 }
 async function goToItem(item, row, state) {
@@ -483,8 +510,9 @@ function prepareView(frame, message, timeout) {
 }
 
 // Keep the original editor and its Rust write target until loading succeeds.
-async function load(data, kind, source = null, generation = null, hasCover = false) {
+async function load(data, kind, source = null, generation = null, start = null) {
   const next = make("div", "surface staging");
+  if (generation !== null) next.classList.add("with-chat");
   $("workspace").append(next);
   let candidate;
   try {
@@ -501,15 +529,14 @@ async function load(data, kind, source = null, generation = null, hasCover = fal
   const frame = next.querySelector("iframe");
   // Settle the native zoom before positioning the caret or measuring ink.
   await prepareView(frame, "andomi-fit-width", 1500);
-  if (hasCover) {
-    // report_b keeps the cover in section 0. Position the caret before masking.
+  if (start) {
     try {
-      await candidate.focusTarget({kind:"body_paragraph", section:1, paragraph:0, charOffset:0, length:0});
+      await candidate.focusTarget({kind:"body_paragraph", ...start, charOffset:0, length:0});
     } catch { /* Keep the document usable if navigation fails. */ }
   }
-  if (kind === "generated" && (hasCover || writingMotion.checked)) {
-    const message = hasCover ? (writingMotion.checked ? "andomi-writing-body" : "andomi-show-body") : "andomi-writing";
-    await prepareView(frame, message, hasCover ? 6000 : 1000);
+  if (kind === "generated" && (start || writingMotion.checked)) {
+    const message = start ? (writingMotion.checked ? "andomi-writing-body" : "andomi-show-body") : "andomi-writing";
+    await prepareView(frame, message, start ? 6000 : 1000);
   }
   if (generation !== null && generation !== aiGen) {
     candidate.destroy();
@@ -522,10 +549,13 @@ async function load(data, kind, source = null, generation = null, hasCover = fal
   clearReport();
   editor?.destroy();
   surface?.remove();
-  if (generation === null) resetChat();
+  if (generation === null) {
+    $("ai").close();
+    resetChat();
+  }
   surface = next;
   editor = candidate;
-  next.classList.remove("staging");
+  next.classList.remove("staging", "with-chat");
   $("home").hidden = true;
   file = source && { name: source.name, format: source.format };
   modified = kind === "generated";
@@ -801,7 +831,15 @@ const actions = {
     $("format").value = file?.format || "hwpx";
     $("saveAs").showModal();
   },
-  ai: () => { $("ai").showModal(); $("chat-input").focus(); },
+  ai: () => {
+    if (!$("ai").open) {
+      if (lastDocument) {
+        checkPanel.hidden = true;
+        $("ai").show();
+      } else $("ai").showModal();
+    }
+    $("chat-input").focus();
+  },
   polish: operation(polish),
   polishAll: operation(polishAll),
   undo: operation(undo),

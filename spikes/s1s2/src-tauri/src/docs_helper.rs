@@ -464,11 +464,11 @@ fn document_error(code: &'static str) -> &'static str {
 }
 
 #[tauri::command]
-pub async fn docs_chat_render(win: WebviewWindow, document: Value) -> Result<String> {
+pub async fn docs_chat_render(win: WebviewWindow, document: Value) -> Result<Value> {
     blocking(&win, move |_| {
-        andomi_hwpdoc::skill::render_detailed(document.to_string().as_bytes())
+        andomi_hwpdoc::skill::render_with_start(document.to_string().as_bytes())
             .map_err(document_error)
-            .map(|bytes| STANDARD.encode(bytes))
+            .map(|(bytes, start)| json!({"data":STANDARD.encode(bytes),"start":start}))
     })
     .await
 }
@@ -526,23 +526,27 @@ pub async fn docs_ai_send(
     lock(&p.consent).current(epoch)?;
     let answer = reply?;
     if id == "chat" {
-        return match chat::parse(&answer) {
-            Ok(doc) => Ok(doc),
-            Err(code) => {
+        return chat::parse_or_retry(&answer, |code| {
+            let win = &win;
+            async move {
                 let error = document_error(code);
-                if error != "auc_json" || !win.state::<Settings>().get().ai_consent {
+                if !win.state::<Settings>().get().ai_consent {
                     return Err(error);
                 }
                 // Never feed the rejected answer back to the provider.
-                let retry = format!("{message}\n이전 형식 오류 {code}. 예시대로 필수 배열과 본문을 포함한 문서 JSON 하나만 다시 작성한다.");
+                let instruction =
+                    "예시대로 필수 배열과 본문을 포함한 문서 JSON 하나만 다시 작성한다.";
+                let retry = format!("{message}\n이전 형식 오류 {code}. {instruction}");
                 if retry.chars().count() > 16000 {
                     return Err(error);
                 }
                 let reply = send(retry).await;
                 lock(&p.consent).current(epoch)?;
-                chat::parse(&reply?).map_err(document_error)
+                reply
             }
-        };
+        })
+        .await
+        .map_err(document_error);
     }
     let markdown = template::clean_response(&answer);
     if markdown.is_empty() {

@@ -272,6 +272,10 @@ pub fn render(data: &[u8]) -> Result<Vec<u8>> {
 
 /// Same validation with fixed diagnostic codes for the local AI log.
 pub fn render_detailed(data: &[u8]) -> Result<Vec<u8>> {
+    render_with_start(data).map(|(bytes, _)| bytes)
+}
+
+pub fn render_with_start(data: &[u8]) -> Result<(Vec<u8>, V)> {
     if data.len() > MAX_JSON_BYTES {
         return Err(LARGE);
     }
@@ -285,7 +289,7 @@ pub fn render_detailed(data: &[u8]) -> Result<Vec<u8>> {
     build(&s, true)
 }
 
-fn build(s: &V, color: bool) -> Result<Vec<u8>> {
+fn build(s: &V, color: bool) -> Result<(Vec<u8>, V)> {
     let kind = string(&s["type"])?;
     let b = kind == "report" && s["style"] == "b";
     let template: &[u8] = match kind {
@@ -313,10 +317,11 @@ fn build(s: &V, color: bool) -> Result<Vec<u8>> {
     };
     let p = paras(&source);
     let mut xml = source.split_once(p[0]).unwrap().0.to_owned();
+    let mut start = V::Null;
     match kind {
         "gongmun" => gongmun::build(s, &p, &mut header, &mut xml)?,
         "yoji" => pages::yoji(s, &p, &mut xml)?,
-        _ => pages::report(s, &p, b, &mut cover, &mut xml)?,
+        _ => start = pages::report(s, &p, b, &mut cover, &mut xml)?,
     }
     xml.push_str(source.rsplit_once(p.last().unwrap()).unwrap().1);
     let mut sections = if b {
@@ -374,7 +379,7 @@ fn build(s: &V, color: bool) -> Result<Vec<u8>> {
     if bytes.len() > crate::MAX_BYTES {
         return Err(LARGE);
     }
-    Ok(bytes)
+    Ok((bytes, start))
 }
 
 #[cfg(test)]

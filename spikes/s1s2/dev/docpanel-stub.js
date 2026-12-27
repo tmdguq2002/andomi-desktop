@@ -62,25 +62,18 @@
     },
     docs_chat_render: ({document}) => {
       if (document.title === "blocked") throw "auc_privacy";
-      return stub.auc[document.style === "b" ? "report_b" : document.type];
+      const {data, start} = stub.chats[stub.chat];
+      if (JSON.stringify(document) !== JSON.stringify(stub.chats[stub.chat].document)) throw "invalid_input";
+      return {data, start};
     },
     docs_ai_send: async p => {
       if (!stub.agreed) throw "consent_required";
       stub.sent = (stub.sent || 0) + 1;
       await wait(sendDelay);
       if (p.templateId === "chat") {
-        const {previous, focus, input} = p.conversation;
-        if (focus) {
-          const document = structuredClone(previous);
-          document.sections[0].blocks[0].square = "결정 사항 " + input;
-          return {document};
-        }
-        const blocks = stub.askMore && !previous
-          ? [{square:"결정 사항 ○○"}, {dash:"장소 [확인]"},
-            {table:{header:["구분","성명","인원"], rows:[["기획부","○○○","○○명"]]}}]
-          : [{square:"추진"}];
-        return {document:{type:"report",style:stub.style ?? "b",title:input,dept:"기획부",
-          summary:"회의",sections:[{title:"결과",blocks}]}};
+        if (p.conversation.input === "blocked") throw "auc_privacy";
+        const {document, questions} = stub.chats[stub.chat];
+        return {document, questions};
       }
       if (p.templateId==="polish") return {replacement:"시설을 점검합니다."};
       throw "invalid_input";

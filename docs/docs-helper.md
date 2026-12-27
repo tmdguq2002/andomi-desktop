@@ -311,11 +311,13 @@ enum DocOp {
 
 ### 7.1 대화와 수정
 
-[AI와 문서 작성]에서 필요한 문서를 자유롭게 설명한다. Enter로 요청하고 Shift+Enter로 줄을 바꾼다. AI는 불분명한 핵심 정보만 한 번에 하나씩 묻는다. 정보가 충분하면 요지, 보고서 A·B형, 시행문 중 알맞은 형식의 JSON을 반환한다. 유형 선택, 고정 질문, 요약 확인, 전송 미리보기, 초안 검토 단계는 사용자 결정으로 제거했다.
+[AI와 문서 작성]에서 필요한 문서를 자유롭게 설명한다. Enter로 요청하고 Shift+Enter로 줄을 바꾼다. AI는 첫 요청에 요지, 보고서 A·B형, 시행문 중 알맞은 형식의 초안과 확인할 질문을 함께 반환한다. 보고서는 결재 표지를 유지하고 2쪽 본문부터 보여 준다. 요지와 시행문은 1쪽에서 시작한다.
+
+초안 오른쪽에서 질문에 바로 답하거나 [건너뛰기]를 누른다. 문서의 문자열 경로와 질문 문구를 검사해 최대 5개를 남기고, 잘못된 질문은 문서와 분리해 버린다. 이어서 빈 문자열, ○, [확인], [미정], 추후 확정과 요청에서 찾지 못한 숫자·날짜를 하나씩 확인한다. 성명·연락처·결재선·문서번호는 묻지 않는다. 물을 내용이 없으면 “빈 곳을 찾지 못했어요”를 표시한다. 유형 선택, 고정 질문, 요약 확인, 전송 미리보기, 초안 검토 단계는 사용자 결정으로 제거했다.
 
 작성 규칙은 auc-docs의 SKILL.md와 reference 네 파일에서 추려 Rust에 포함했다. 대외 회의·복수 안건은 B형, 그 외 내부 보고는 A형이 기본이다. 사실을 꾸미지 않고 미상은 ○○로 남긴다. R11 생성기가 JSON과 결과 문서의 개인정보를 검사한다. 실패하면 대화에 이유를 표시하고 열린 문서를 유지한다. 성공하면 Studio에 즉시 열며 작성 모션 설정을 따른다. 파일 저장은 사용자가 한다.
 
-같은 메뉴를 다시 열면 이어서 수정할 수 있다. 다음 요청에는 마지막으로 성공한 AI 작성본 JSON과 이후의 질의응답을 포함한다. 편집기에서 직접 바꾼 내용은 반영하지 않는다. 미저장 수동 편집이 있으면 교체 전에 묻는다. [새 대화]는 대화와 수정 기준을 지우고 열린 문서를 유지한다. [JSON 가져오기]는 외부 전송 없이 동작한다.
+같은 메뉴를 다시 열면 이어서 수정할 수 있다. 다음 요청에는 마지막으로 성공한 AI 작성본 JSON과 현재 질문의 경로·문구 및 사용자 입력을 포함한다. 편집기에서 직접 바꾼 내용은 반영하지 않는다. 미저장 수동 편집이 있으면 교체 전에 묻는다. [새 대화]는 대화와 수정 기준을 지우고 열린 문서를 유지한다. [JSON 가져오기]는 외부 전송 없이 동작한다.
 
 ### 7.2 최초 동의와 전송 범위
 
@@ -341,8 +343,8 @@ enum DocOp {
 | docpanel | `docs_file_close` | acceptOpen | true면 열기 확정, false면 새 문서로 전환 | no_file |
 | docpanel | `docs_file_save` | data, format, saveAs | {name, format} | cancelled, same_file, file_changed, save_failed |
 | docpanel | `docs_ai_consent` | agreed (false 조회, true 저장) | agreed, destination | storage_error |
-| docpanel | `docs_ai_send` | templateId, fields, selection 또는 conversation | question, document, candidates 또는 replacement | consent_required, auc_privacy, chat_limit, busy, invalid_response |
-| docpanel | `docs_chat_render` | document | Base64 HWPX | auc_json, auc_privacy |
+| docpanel | `docs_ai_send` | templateId, fields, selection 또는 conversation | {document, questions: [{path, question}]} 또는 replacement | consent_required, auc_privacy, chat_limit, busy, invalid_response |
+| docpanel | `docs_chat_render` | document | {data (Base64 HWPX), start (A형 {section:0, paragraph:1}, B형 {section:1, paragraph:0}, 그 외 null)} | auc_json, auc_privacy |
 | docpanel | `docs_ai_cancel()` | - | `ok` | - |
 | docpanel | `docs_close()` | - | docpanel을 닫고 열어 둔 파일 상태도 비운다 | - |
 

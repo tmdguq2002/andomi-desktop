@@ -352,3 +352,24 @@ nav, footer {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Reserve the same width during Studio's initial fit and after opening chat. */
+:root { --chat-width: clamp(320px, 32vw, 410px); }
+.surface.with-chat,
+body:has(#ai[open]:not(:modal)) .surface { width: calc(100% - var(--chat-width)); }
+#ai[open]:not(:modal) {
+  position: fixed;
+  inset: 42px 0 32px auto;
+  margin: 0;
+  width: var(--chat-width);
+  height: calc(100vh - 74px);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 0;
+  box-shadow: inset 1px 0 #d5dde8;
+}
+#ai:not(:modal) h2, #ai:not(:modal) .note { margin: 4px 0; }
+#ai:not(:modal) #chat-log { flex: 1; max-height: none; }
+#ai:not(:modal) .actions { gap: 5px; }
+#ai:not(:modal) button { padding: 5px 7px; }

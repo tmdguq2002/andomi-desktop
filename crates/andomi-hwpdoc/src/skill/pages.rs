@@ -114,7 +114,7 @@ fn heading(proto: &str, roman: char, title: &str, b: bool) -> String {
         .replace(&p, format!(r#"<hp:sz width="{total}"#))
         .into_owned()
 }
-fn intro(s: &V, p: &[&str], b: bool, cover: &mut String, out: &mut String) -> Result<()> {
+fn intro(s: &V, p: &[&str], b: bool, cover: &mut String, out: &mut String) -> Result<V> {
     if !b {
         *cover = p[0].into()
     }
@@ -152,7 +152,8 @@ fn intro(s: &V, p: &[&str], b: bool, cover: &mut String, out: &mut String) -> Re
                 tc.into()
             }
         }));
-        out.push_str(p[3])
+        out.push_str(p[3]);
+        Ok(serde_json::json!({"section":1,"paragraph":0}))
     } else {
         let title = string(&s["title"])?;
         set(cover, "결재제목", title);
@@ -170,9 +171,9 @@ fn intro(s: &V, p: &[&str], b: bool, cover: &mut String, out: &mut String) -> Re
                 1,
             )
         }));
-        out.push_str(p[2])
+        out.push_str(p[2]);
+        Ok(serde_json::json!({"section":0,"paragraph":1}))
     }
-    Ok(())
 }
 fn block_a(p: &[&str], v: &V, num: &mut usize) -> Result<String> {
     let line = |i: usize, prefix: &str, key: &str, id: &str, bold: &str| -> Result<String> {
@@ -271,7 +272,7 @@ pub(super) fn report(
     b: bool,
     cover: &mut String,
     out: &mut String,
-) -> Result<()> {
+) -> Result<V> {
     required(
         s,
         &[
@@ -285,7 +286,7 @@ pub(super) fn report(
     if sections.len() > 10 {
         return Err(BAD);
     }
-    intro(s, p, b, cover, out)?;
+    let start = intro(s, p, b, cover, out)?;
     let (end, photo) = if b {
         let ctrl = rx!(r"<hp:ctrl><hp:fieldEnd[^>]*/></hp:ctrl>")
             .find(p[40])
@@ -323,5 +324,5 @@ pub(super) fn report(
         }
     }
     append(out, &end);
-    Ok(())
+    Ok(start)
 }
