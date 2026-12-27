@@ -57,13 +57,14 @@
     <aside id="check" aria-label="제출 전 점검" hidden>
       <div class="row">
         <strong>제출 전 점검</strong>
-        <button data-action="check" data-doc>다시</button>
+        <button data-action="check" data-doc aria-label="다시 점검" title="다시 점검">↻</button>
         <button id="check-close" aria-label="점검 닫기">×</button>
       </div>
       <div id="check-results"></div>
       <small>무늬로 찾아 놓치거나 잘못 짚을 수 있어요. 점검은 이 PC에서만 해요.</small>
     </aside>
     <footer>
+      <button id="fill" data-action="ai" hidden></button>
       <span id="feedback" role="status"></span>
       <span id="ai-pending" hidden>
         <span class="working" id="ai-progress" role="status"></span>
@@ -100,7 +101,7 @@
           <button type="button" id="ai-reset">새 대화</button>
           <button type="button" data-cancel>닫기</button>
           <button type="submit" id="chat-send" class="primary">보내기</button>
-          <button type="submit" id="chat-skip" hidden>바로 작성</button>
+          <button type="button" id="chat-skip" hidden>건너뛰기</button>
         </div>
       </form>
     </dialog>

@@ -181,6 +181,7 @@ try {
     await page.goto(host + "/docpanel.html");
     await page.evaluate((d) => Object.assign(__docStub, d), {
       agreed: true,
+      askMore: true,
       batch,
       report,
       sample: sampleData,
@@ -212,7 +213,10 @@ try {
   }
   caption = "원하는 문서를 대화로 설명하세요";
   await type("시설 안전점검 결과 보고서를 써 줘", 3);
-  await page.waitForFunction(() => document.querySelector("#chat-log").textContent.includes("결정 사항"));
+  await visible("#fill:enabled");
+  caption = "초안에서 비어 있는 항목을 선택해 답하세요";
+  await shot(30, "#fill");
+  await click("#fill");
   await shot(45);
   await type("시설과 차량 모두 정상, 다음 달 재점검", 2);
   await page.waitForFunction(() => !document.querySelector("#ai").open);

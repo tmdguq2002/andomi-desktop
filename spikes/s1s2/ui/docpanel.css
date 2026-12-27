@@ -346,3 +346,9 @@ nav, footer {
   color: var(--blue);
   font-size: 13px;
 }
+#fill {
+  max-width: 45%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

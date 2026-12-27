@@ -69,9 +69,18 @@
       stub.sent = (stub.sent || 0) + 1;
       await wait(sendDelay);
       if (p.templateId === "chat") {
-        const {previous, turns, input} = p.conversation;
-        if (stub.askMore && !previous && turns.length === 3) return {question:"결정 사항은 무엇인가요?"};
-        return {document:{type:"report",style:stub.style ?? "b",title:input,dept:"기획부",summary:"회의",sections:[{title:"결과",blocks:[{square:"추진"}]}]}};
+        const {previous, focus, input} = p.conversation;
+        if (focus) {
+          const document = structuredClone(previous);
+          document.sections[0].blocks[0].square = "결정 사항 " + input;
+          return {document};
+        }
+        const blocks = stub.askMore && !previous
+          ? [{square:"결정 사항 ○○"}, {dash:"장소 [확인]"},
+            {table:{header:["구분","성명","인원"], rows:[["기획부","○○○","○○명"]]}}]
+          : [{square:"추진"}];
+        return {document:{type:"report",style:stub.style ?? "b",title:input,dept:"기획부",
+          summary:"회의",sections:[{title:"결과",blocks}]}};
       }
       if (p.templateId==="polish") return {replacement:"시설을 점검합니다."};
       throw "invalid_input";

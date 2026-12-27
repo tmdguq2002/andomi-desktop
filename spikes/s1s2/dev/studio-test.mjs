@@ -260,6 +260,7 @@ try {
     assert(content.includes(cell) && content.includes(`적힌 값 ${total.sum.written} · 더한 값 ${total.sum.added}`));
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
       document.documentElement.scrollHeight <= innerHeight && document.querySelector("#check").offsetWidth === 300));
+    assert.equal(await page.$eval('#check [aria-label="다시 점검"][title="다시 점검"]', b => b.textContent), "↻");
     await shot("check");
     const jump = async (item, msg) => {
       const rows = await page.$$("#check .check-item");
@@ -431,21 +432,12 @@ try {
       await page.type("#chat-input", input);
       await page.keyboard.press("Enter");
     };
-    await chat("회의 결과보고서 써 줘");
-    await chat("결과 공유");
-    await chat("내부 직원");
-    assert.equal(await page.$$eval("#chat-log p:not(.user)", els => els.length), 3);
-    assert.equal(await page.$eval("#chat-input", el => el.value), "");
     await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
     await click("#chat-motion");
     assert.equal(await page.$eval("#chat-motion", el => el.checked), true);
     await page.setViewport({width:1200,height:1180});
     await page.evaluate(() => { __docStub.auc.report_b = __docStub.chatB; __docStub.askMore = true; });
-    await chat("사업 추진 회의");
-    await page.waitForFunction(() => document.querySelector("#chat-log").textContent.includes("결정 사항"));
-    assert.deepEqual(await page.evaluate(() => __docStub.calls.at(-1).args.conversation.turns.map(t => t.input)),
-      ["회의 결과보고서 써 줘", "결과 공유", "내부 직원"]);
-    await chat("시범 운영 결정");
+    await chat("회의 결과보고서 써 줘");
     await click("#ask-yes");
     await page.waitForFunction(() => !document.querySelector("#ai").open);
     const writing = page.frames().find(f => f.url().startsWith(studio));
@@ -473,14 +465,25 @@ try {
     await page.setViewport({width:960,height:600});
     await page.emulateMediaFeatures([]);
     console.log("new report_b writing motion passed");
-    await menu("ai");
+    assert.match(await page.$eval("#fill", el => el.textContent), /결정 사항 ○○/);
+    await click("#fill");
     await click("#chat-motion");
+    await chat("시범 운영 결정");
+    await page.waitForFunction(() => !document.querySelector("#ai").open);
+    assert.deepEqual(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_ai_send").at(-1).args.conversation.focus.path),
+      ["sections", 0, "blocks", 0, "square"]);
+    await click("#fill");
+    assert.match(await page.$eval("#chat-log p:last-child", el => el.textContent), /장소 \[확인\]/);
+    await click("#chat-skip");
+    assert.match(await page.$eval("#chat-log p:last-child", el => el.textContent), /기획부 · 인원.*○○명/);
+    await click("#chat-skip");
+    assert(await page.$eval("#fill", el => el.hidden));
     await chat("제목 변경");
     await page.waitForFunction(() => !document.querySelector("#ai").open);
     const updated = page.frames().find(f => f.url().startsWith(studio));
     assert.equal(await visiblePage(updated), 2);
     assert.equal(await updated.$(".andomi-writing"), null);
-    assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_ai_send").at(-1).args.conversation.previous.title), "시범 운영 결정");
+    assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_ai_send").at(-1).args.conversation.previous.sections[0].blocks[0].square), "결정 사항 시범 운영 결정");
     assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_chat_render").at(-1).args.document.title), "제목 변경");
     await menu("ai");
     const original = await page.$(".surface iframe");
@@ -512,9 +515,8 @@ try {
       __docStub.style = "a";
       __docStub.auc.report = __docStub.chatA;
     });
-    await chat("내부 점검 계획");
     await click("#chat-motion");
-    await click("#chat-skip");
+    await chat("내부 점검 계획");
     await click("#ask-yes");
     await page.waitForFunction(() => !document.querySelector("#ai").open);
     const plain = page.frames().find(f => f.url().startsWith(studio));

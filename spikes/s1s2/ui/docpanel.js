@@ -113,17 +113,53 @@ $("ask").addEventListener("cancel", (e) => {
   settleAsk(false);
 });
 
-const questions = [
-  "이 문서를 어떤 목적으로 쓰시나요? (예: 결재 요청, 결과 공유)",
-  "누가 읽을 문서인가요? (예: 내부 직원, 외부 기관)",
-  "꼭 담을 핵심 내용은 무엇인가요?",
-];
+const skipped = new Set();
+let focusField = null;
+function nextField(value, path = [], context = "") {
+  if (typeof value === "string") {
+    if (!/○{2,}|\[[^\]\n]{0,14}확인\]/.test(value) ||
+        /성명|이름|연락처|전화|메일|담당자|@|○○○/.test(context + value)) return;
+    const key = JSON.stringify([path, value]);
+    if (skipped.has(key)) return;
+    const labels = {title:"제목", dept:"부서", date:"날짜", receiver:"수신처",
+      sender:"발신처", purpose:"목적", summary:"요약", subtitle:"부제"};
+    const label = labels[path.at(-1)] || context;
+    return {key, path, question:(label ? label + " · " : "") + "‘" + value + "’에 어떤 내용을 넣을까요?"};
+  }
+  if (!value || typeof value !== "object") return;
+  for (const [name, child] of Object.entries(value)) {
+    if (["doc_no", "approvers", "cooperators"].includes(name)) continue;
+    const index = Array.isArray(value) ? Number(name) : name;
+    let label = value.title || context;
+    if (name === "rows" && Array.isArray(value.header)) label = value.header;
+    if (path.at(-2) === "rows" && Array.isArray(context)) {
+      label = [index > 0 && value[0], context[index]].filter(Boolean).join(" · ");
+    }
+    const found = nextField(child, [...path, index], label);
+    if (found) return found;
+  }
+}
+function showField() {
+  focusField = nextField(lastDocument);
+  $("fill").hidden = $("chat-skip").hidden = !focusField;
+  text($("fill"), focusField?.question || "");
+  bubble(focusField?.question || "이어서 수정할 내용을 알려 주세요.");
+}
+$("chat-skip").onclick = () => {
+  skipped.add(focusField.key);
+  bubble("빈칸으로 남겨 둘게요.");
+  showField();
+  $("chat-input").focus();
+};
 let turns = [];
 let lastDocument = null;
 let generatedEditor = null;
 function resetChat() {
   turns = [];
-  $("chat-skip").hidden = true;
+  skipped.clear();
+  focusField = null;
+  $("fill").hidden = $("chat-skip").hidden = true;
+  text($("fill"), "");
   lastDocument = generatedEditor = null;
   $("chat-input").value = "";
   $("chat-log").replaceChildren();
@@ -149,20 +185,10 @@ function acceptInput(input) {
 $("ai-form").onsubmit = e => {
   e.preventDefault();
   if (busy || aiWaiting || !aiReady()) return;
-  const skip = e.submitter === $("chat-skip");
-  let input = $("chat-input").value.trim();
-  if (skip) input = (input ? input + "\n" : "") + "바로 작성해 주세요.";
+  const input = $("chat-input").value.trim();
   if (!input) return;
-  if (!lastDocument && turns.length < questions.length && !skip && !/바로\s*작성/.test(input)) {
-    const question = questions[turns.length];
-    acceptInput(input);
-    turns.push({input, question});
-    bubble(question);
-    $("chat-skip").hidden = false;
-    $("chat-input").focus();
-    return;
-  }
-  requestAI({templateId:"chat", fields:{}, conversation:{previous:lastDocument, turns, input}});
+  const focus = focusField && {path:focusField.path, question:focusField.question};
+  requestAI({templateId:"chat", fields:{}, conversation:{previous:lastDocument, turns, input, focus}});
 };
 
 function finishAI() {
@@ -239,11 +265,10 @@ async function requestAI(args, batch = null) {
       $("ai-abort").disabled = true;
       await load(data, "generated", null, gen, result.document.type === "report" && result.document.style === "b");
       if (gen !== aiGen) return;
-      $("chat-skip").hidden = true;
       lastDocument = result.document;
       generatedEditor = editor;
       turns = [];
-      bubble("편집기에 열었어요. 이어서 수정할 내용을 알려 주세요.");
+      showField();
       $("ai").close();
       notify("AI 작성본을 열었어요. 이름·연락처·문서번호와 날짜를 확인하세요.");
       autoCheck(data, "ai");
