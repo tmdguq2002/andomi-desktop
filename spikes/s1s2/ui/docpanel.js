@@ -201,8 +201,16 @@ function resetChat() {
   $("chat-input").value = "";
   $("chat-log").replaceChildren();
 }
+const log = $("chat-log");
+let followLatest = true;
+log.addEventListener("scroll", () => {
+  followLatest = log.scrollHeight - log.clientHeight - log.scrollTop <= 1;
+});
+new ResizeObserver(() => {
+  if (followLatest && log.clientHeight) log.scrollTop = log.scrollHeight;
+}).observe(log);
 function bubble(content, cls = "") {
-  const log = $("chat-log");
+  followLatest = true;
   log.append(make("p", cls, content));
   log.scrollTop = log.scrollHeight;
 }
@@ -854,8 +862,7 @@ const actions = {
     if (!$("ai").open) {
       if (lastDocument) {
         checkPanel.hidden = true;
-        $("ai").show();
-        resizeForChat(true);
+        return resizeForChat(true);
       } else $("ai").showModal();
     }
     $("chat-input").focus();
@@ -873,11 +880,20 @@ for (const dialog of document.querySelectorAll("dialog")) {
 async function resizeForChat(open) {
   const current = surface;
   const frame = current?.querySelector("iframe");
-  if (!frame || current.classList.contains("with-chat") === open) return;
+  const dialog = $("ai");
+  const documentAtClick = lastDocument;
+  const resize = frame && current.classList.contains("with-chat") !== open;
   // Studio recenters on iframe resize, so capture the position first.
-  await prepareView(frame, "andomi-remember-view", 300);
-  if (surface !== current || $("ai").open !== open) return;
-  current.classList.toggle("with-chat", open);
+  if (resize) await prepareView(frame, "andomi-remember-view", 300);
+  if (surface !== current || dialog.open) return;
+  if (open && lastDocument !== documentAtClick) return;
+  // Reserve space and show the question in the same layout update.
+  if (resize) current.classList.toggle("with-chat", open);
+  if (open) {
+    dialog.show();
+    $("chat-input").focus();
+  }
+  if (!resize) return;
   await new Promise(requestAnimationFrame);
   if (surface === current) await prepareView(frame, "andomi-refit-width", 1500);
 }

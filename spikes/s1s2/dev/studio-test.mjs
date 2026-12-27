@@ -494,7 +494,22 @@ try {
       });
       await checkZoom(frame);
       assert.equal(await visiblePage(frame), expected);
+      // Check the very first open layout, even if Studio replies before the next CDP call.
+      await page.evaluate(() => {
+        const dialog = document.querySelector("#ai");
+        window.chatSeparatedOnOpen = false;
+        const observer = new MutationObserver(() => {
+          if (!dialog.open) return;
+          observer.disconnect();
+          const doc = document.querySelector(".surface iframe").getBoundingClientRect();
+          const chat = dialog.getBoundingClientRect();
+          window.chatSeparatedOnOpen = doc.right <= chat.left || doc.bottom <= chat.top;
+        });
+        observer.observe(dialog, {attributeFilter:["open"]});
+      });
       await menu("ai");
+      await visible("#ai[open] #chat-input:enabled");
+      assert(await page.evaluate(() => window.chatSeparatedOnOpen));
     };
     await checkClosed(writing, 2);
     await shot("writing-end");
