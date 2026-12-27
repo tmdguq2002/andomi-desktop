@@ -87,6 +87,7 @@ function notify(msg, error = false) {
 
 // ---------- generic yes/no ----------
 function ask(title, body, yes, consent = false) {
+  $("ask-original").hidden = true;
   $("ai-consent").hidden = !consent;
   $("ai-safe").checked = false;
   $("ask-yes").disabled = consent;
@@ -106,6 +107,7 @@ function settleAsk(value) {
   askResolve = null;
   if (r) r(value);
 }
+$("ask-original").onclick = () => settleAsk("original");
 $("ask-no").onclick = () => settleAsk(false);
 $("ask-yes").onclick = () => settleAsk(true);
 $("ask").addEventListener("cancel", (e) => {
@@ -171,8 +173,31 @@ $("ai-form").onsubmit = e => {
   const input = $("chat-input").value.trim();
   if (input) send(input,true);
 };
-function send(input, typed = false) {
+function maskLikelyNames(input) {
+  const candidate = /((?:(?:담당자|참석자?)(?:는|은|가|이)?[ \t]*[:：]?|[,·\/])[ \t]*(?:[가-힣]{1,12}(?:팀|부|과|실|센터)[ \t]+)?)([김이박최정강조윤장임한오서신권황안송전고문손양명남심노하곽성차주우구민유류홍배백허지진][가-힣]{2})(?=이야|입니다|님|씨|을|를|$|[^가-힣])/g;
+  let lastEnd = -1;
+  return input.replace(candidate, (match, prefix, name, offset) => {
+    // A separator continues only the preceding name, optionally followed by a grade.
+    if (/^[,·\/]/.test(prefix) && (lastEnd < 0 ||
+        !/^[ \t]*(?:[(（][^()（）\r\n]*[)）][ \t]*)?$/.test(input.slice(lastEnd, offset)))) return match;
+    if (/^(이름은|이름을|이름이|이메일|연락처|정보는|정보를|안내문|작성자|정리해|공무원|전직원|요청서|확인해|신청서|명단을|명단은|명단에)$|(?:팀|부|과|실|센터|부서)$/.test(name)) return match;
+    lastEnd = offset + match.length;
+    return prefix + "○○";
+  });
+}
+async function send(input, typed = false) {
   if (busy || aiWaiting || !aiReady()) return;
+  if (typeof input === "string") {
+    const masked = maskLikelyNames(input);
+    if (masked !== input) {
+      const gen = aiGen;
+      const choice = ask("사람 이름이 포함된 것 같아요", `○○로 바꿔 보낼 내용을 확인해 주세요.\n\n${masked}`, "○○로 바꿔 보내기");
+      $("ask-original").hidden = false;
+      const answer = await choice;
+      if (!answer || gen !== aiGen) return;
+      if (answer === true) input = masked;
+    }
+  }
   if (typed) $("chat-input").value = "";
   requestAI({input,typed});
 }
@@ -395,7 +420,10 @@ async function requestAI(args, batch = null) {
     if (chat) {
       const code = codeOf(e);
       endStream();
-      const note = bubble(message(code), "error");
+      const phone = code === "auc_privacy" && /(?:^|\D)01[016789][-. ]?\d{3,4}[-. ]?\d{4}(?!\d)/.test(args.input);
+      const note = bubble(phone
+        ? "전화번호처럼 보이는 숫자가 있어요. 사업코드라면 ○○로 바꿔 보내고 한글에서 직접 채워 주세요."
+        : message(code), "error");
       if (draft || ["connection","stream_interrupted","ai_timeout"].includes(code)) {
         const retry = make("button", "", "다시 시도");
         retry.type = "button";

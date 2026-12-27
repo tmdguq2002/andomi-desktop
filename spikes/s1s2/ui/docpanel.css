@@ -173,6 +173,12 @@ dialog {
 dialog::backdrop {
   background: #16274055;
 }
+#ask:has(#ask-original:not([hidden])) #ask-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow: auto;
+}
 #ask,
 #saveAs {
   width: 430px;

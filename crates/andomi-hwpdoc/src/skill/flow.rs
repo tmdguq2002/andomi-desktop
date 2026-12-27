@@ -83,7 +83,8 @@ pub fn chat(s: &V, user: &V) -> Result<Vec<V>> {
     Ok(input)
 }
 pub fn accept(s: &V, user: &V, reply: &str) -> Result<V> {
-    let write = (reply.contains(WRITE) && !reply.contains('?')) || chat::parse(reply).is_ok();
+    let write =
+        (reply.contains(WRITE) && !reply.contains(['?', '？'])) || chat::parse(reply).is_ok();
     let reply = if write {
         String::new()
     } else {
@@ -104,9 +105,12 @@ pub fn accept(s: &V, user: &V, reply: &str) -> Result<V> {
     let messages = state["messages"].as_array().unwrap();
     let kinds = messages.len() == 2 && next == "ask" && reply.contains(['①', '②', '③']);
     let private =
-        rx!(r"(성함|성명|이름|전화번호|연락처|이메일)[^.?\n]{0,15}(알려|적어|입력|무엇|어떻게)")
+        rx!(r"(성함|성명|이름|전화번호|연락처|이메일)[^.?？\n]{0,15}(알려|적어|입력|무엇|어떻게)")
             .find_iter(&reply)
-            .any(|m| !rx!(r"(문서|행사|붙임)\s*$").is_match(&reply[..m.start()]));
+            .any(|m| {
+                !rx!(r"(문서|행사|붙임|부서|팀|기관|시설)\s*$").is_match(&reply[..m.start()])
+                    && !rx!(r"^[^,.?？!\n]{0,12}(않|마세요)").is_match(&reply[m.end()..])
+            });
     Ok(
         json!({"state":state,"reply":reply,"next":next,"kinds":kinds,"notice":if private{"privacy"}else{""}}),
     )
@@ -163,7 +167,10 @@ fn attachments(s: &V, doc: &mut V) -> Vec<V> {
         .map(|m| compact(&m["text"]))
         .collect();
     let mut dropped = vec![];
-    if let Some(a) = doc["attachments"].as_array_mut() {
+    if doc["type"] == "gongmun" && doc.get("attachments").is_none() {
+        doc["attachments"] = json!([]);
+    }
+    if let Some(a) = doc.get_mut("attachments").and_then(V::as_array_mut) {
         a.retain(|v| {
             let name = compact(v);
             let key = rx!(r"\d+부\.?$").replace(&name, "");

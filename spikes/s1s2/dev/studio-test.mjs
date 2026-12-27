@@ -612,6 +612,41 @@ try {
     await visible("#chat-log .error");
     assert.match(await page.$eval("#chat-log .error",el => el.textContent),/이름·전화·이메일/);
     await click("#ai-reset");
+    const chats = () => page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_chat").map(c => c.args.text));
+    for (const [input, action, expected] of [
+      ["담당자 홍길동 넣어줘", "#ask-no", null],
+      ["담당자는 홍길동이야", "#ask-yes", "담당자는 ○○이야"],
+      ["참석: 전략기획부 권민수(6급)", "#ask-yes", "참석: 전략기획부 ○○(6급)"],
+      ["참석자: 홍길동, 김철수, 이영희", "#ask-yes", "참석자: ○○, ○○, ○○"],
+      ["참석: 전략기획부 권민수(6급), 주차사업부 이영희(7급), 동안체육사업부 박준호(7급)",
+        "#ask-yes", "참석: 전략기획부 ○○(6급), 주차사업부 ○○(7급), 동안체육사업부 ○○(7급)"],
+      ["담당자 홍길동·김철수/이영희", "#ask-yes", "담당자 ○○·○○/○○"],
+      ["담당자 홍길동 넣어줘", "#ask-original", "담당자 홍길동 넣어줘"],
+      ["담당자 이름은 생략하고 참석 명단은 나중에", null],
+      ["사업코드 010-2027-0001", null],
+    ]) {
+      const before = await chats();
+      await page.evaluate(() => { __docStub.failNext.docs_chat = "auc_privacy"; });
+      await sendText(input);
+      if (action) {
+        await visible("#ask-original");
+        assert.deepEqual(await chats(), before);
+        if (action === "#ask-yes") {
+          const preview = await page.$eval("#ask-text", el => el.innerText);
+          assert.equal(preview.split("\n\n").at(-1), expected);
+        }
+        await click(action);
+      }
+      if (expected === null) {
+        assert.deepEqual(await chats(), before);
+        assert.equal(await page.$eval("#chat-input", el => el.value), input);
+      } else {
+        await visible("#chat-log .error");
+        assert.deepEqual(await chats(), [...before, expected ?? input]);
+        if (input.includes("010-")) assert.match(await page.$eval("#chat-log .error", el => el.textContent), /전화번호처럼.*○○/);
+      }
+      await click("#ai-reset");
+    }
     const delayed = structuredClone(flows.gongmun);
     const blocks = delayed.draft.events.filter(e => e.event.kind === "block");
     blocks[0].after = 2100;

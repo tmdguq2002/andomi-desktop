@@ -677,3 +677,43 @@ fn assistant_privacy_scope() {
         assert_eq!(flow::draft(&forged, &user, None), Err(PRIVATE));
     }
 }
+
+#[test]
+fn summary_priority() {
+    assert!(flow::instructions("").contains("묻지 말라고 했더라도"));
+}
+#[test]
+fn fullwidth_question() {
+    let result = flow::accept(&V::Null, &json!("자료"), "맞나요？ [[작성]]").unwrap();
+    assert_eq!(result["next"], "ask");
+    assert_eq!(result["reply"], "맞나요？");
+}
+#[test]
+fn privacy_notice_context() {
+    for reply in [
+        "작성 부서 이름을 알려 주세요",
+        "팀 이름을 알려 주세요",
+        "기관 이름을 알려 주세요",
+        "시설 이름을 알려 주세요",
+        "담당자 이름은 알려 주지 않으셔도 됩니다",
+        "이름을 적어 넣지 마세요",
+    ] {
+        assert_eq!(
+            flow::accept(&V::Null, &json!("자료"), reply).unwrap()["notice"],
+            ""
+        );
+    }
+}
+#[test]
+fn missing_attachments() {
+    let state = flow::accept(&V::Null, &json!("공문"), "[[작성]]").unwrap();
+    let finish = |reply| flow::finish(&state["state"], &V::Null, reply, false, sample_data);
+    assert_eq!(
+        finish(r#"{"title":"요청","body":["내용"]}"#).unwrap()["document"]["attachments"],
+        json!([])
+    );
+    assert_eq!(
+        finish(r#"{"title":"요청","body":["내용"],"attachments":"잘못된 목록"}"#),
+        Err("auc_json_list")
+    );
+}
