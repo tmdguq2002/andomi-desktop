@@ -7,7 +7,10 @@ use crate::{
     trial_ai::{self, AiState},
 };
 use andomi_docfmt::{template, DocError, LoadedRules, RulesSource};
-use andomi_hwpdoc::{skill::chat, Format};
+use andomi_hwpdoc::{
+    skill::{chat, flow, stream},
+    Format,
+};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -463,17 +466,158 @@ fn document_error(code: &'static str) -> &'static str {
     }
 }
 
-#[tauri::command]
-pub async fn docs_chat_render(win: WebviewWindow, document: Value) -> Result<Value> {
-    blocking(&win, move |_| {
+use trial_ai::Kind;
+#[derive(Clone)]
+struct Session {
+    app: AppHandle,
+    epoch: u64,
+    provider: trial_ai::Provider,
+}
+impl Session {
+    fn begin(win: &WebviewWindow) -> Result<Self> {
+        let p = authorize(win)?;
+        let epoch = lock(&p.consent).epoch;
+        let session = Self {
+            app: win.app_handle().clone(),
+            epoch,
+            provider: win.state::<AiState>().provider(),
+        };
+        session.check()?;
+        Ok(session)
+    }
+    fn check(&self) -> Result<()> {
+        if !self.app.state::<Settings>().get().ai_consent {
+            return Err("consent_required");
+        }
+        if self.app.state::<AiState>().provider() != self.provider {
+            return Err("cancelled");
+        }
+        lock(&panel(&self.app).consent).current(self.epoch)
+    }
+    async fn send(
+        &self,
+        prompt: &flow::Prompt,
+        kind: Kind,
+        retry: Option<&'static str>,
+        on_text: impl FnMut(&str) + Send + 'static,
+    ) -> Result<String> {
+        self.check()?;
+        let today = jiff::Timestamp::now()
+            .in_tz("Asia/Seoul")
+            .map_err(|_| "invalid_input")?
+            .date()
+            .to_string();
+        let input = prompt.input(&today, retry)?;
+        let guard = self.clone();
         let start = std::time::Instant::now();
-        let result = andomi_hwpdoc::skill::render_with_start(document.to_string().as_bytes())
-            .map_err(document_error)
-            .map(|(bytes, start)| json!({"data":STANDARD.encode(bytes),"start":start}));
+        let answer = trial_ai::document(
+            self.app.clone(),
+            input,
+            prompt.instructions.clone(),
+            kind,
+            on_text,
+            move || guard.check().is_ok(),
+        )
+        .await;
+        crate::ai_http::timing(
+            if retry.is_some() {
+                "format_retry"
+            } else {
+                match kind {
+                    Kind::Ask => "flow_ask",
+                    Kind::Revise => "revise_ai",
+                    _ => "draft_ai",
+                }
+            },
+            start,
+        );
+        self.check()?;
+        answer
+    }
+}
+#[tauri::command]
+pub async fn docs_flow_step(win: WebviewWindow, state: Value, action: Value) -> Result<Value> {
+    authorize(&win)?;
+    let mut ask = match flow::plan(state, action)? {
+        flow::Plan::Local(turn) => return Ok(turn),
+        flow::Plan::Ask(q) => q,
+    };
+    let session = Session::begin(&win)?;
+    let mut retry = None;
+    for attempt in 0.. {
+        let reply = session.send(&ask.prompt, Kind::Ask, retry, |_| {}).await?;
+        match ask.accept(&reply) {
+            Err(code) if ask.retry(code, attempt) => {
+                document_error(code);
+                retry = Some(code)
+            }
+            result => return result.map_err(document_error),
+        }
+    }
+    unreachable!()
+}
+
+#[tauri::command]
+pub async fn docs_draft(
+    win: WebviewWindow,
+    id: String,
+    state: Value,
+    revise: Value,
+) -> Result<Value> {
+    authorize(&win)?;
+    uuid::Uuid::parse_str(&id).map_err(|_| "invalid_input")?;
+    let prompt = flow::draft(&state, &revise)?;
+    let session = Session::begin(&win)?;
+    let kind = if revise.is_null() {
+        Kind::Draft
+    } else {
+        Kind::Revise
+    };
+    let sequence = std::sync::Arc::new(Mutex::new(stream::Events::default()));
+    let guard = session.clone();
+    use stream::Update;
+    let publish = move |update: Update<'_>, start: std::time::Instant| {
+        for event in lock(&sequence).update(&id, update) {
+            if guard.check().is_err() {
+                break;
+            }
+            if event["stage"] == "writing" {
+                crate::ai_http::timing("draft_first_block", start)
+            }
+            emit(&guard.app, "docs://draft", event);
+        }
+    };
+    let mut retry = None;
+    loop {
+        session.check()?;
+        let sent = std::time::Instant::now();
+        if retry.is_none() {
+            publish(Update::Thinking, sent)
+        }
+        let send_event = publish.clone();
+        let answer = session
+            .send(&prompt, kind, retry, move |delta| {
+                send_event(Update::Text(delta), sent)
+            })
+            .await?;
+        publish(Update::Rendering, sent);
+        let start = std::time::Instant::now();
+        let s = state.clone();
+        let result = blocking(&win, move |_| {
+            flow::finish(s, &answer, |b| STANDARD.encode(b))
+        })
+        .await;
         crate::ai_http::timing("hwpx", start);
-        result
-    })
-    .await
+        session.check()?;
+        match result {
+            Err(code) if code.starts_with("auc_json") && retry.is_none() => {
+                document_error(code);
+                retry = Some(code);
+                publish(Update::Restart, sent)
+            }
+            result => return result.map_err(document_error),
+        }
+    }
 }
 
 #[tauri::command]
@@ -487,74 +631,25 @@ pub async fn docs_ai_send(
     template_id: String,
     fields: HashMap<String, String>,
     selection: Option<String>,
-    conversation: Option<Value>,
 ) -> Result<Value> {
-    let p = authorize(&win)?;
-    if !win.state::<Settings>().get().ai_consent {
-        return Err("consent_required");
+    let session = Session::begin(&win)?;
+    if template_id != "polish" {
+        return Err("invalid_input");
     }
-    let provider = win.state::<AiState>().provider();
-    let id = template_id.as_str();
-    let message = match id {
-        "chat" => {
-            let history = conversation.ok_or("invalid_input")?;
-            chat::check(&history)?;
-            let today = jiff::Timestamp::now()
-                .in_tz("Asia/Seoul")
-                .map_err(|_| "invalid_input")?
-                .date();
-            let prompt = format!("{}오늘(한국): {today}\n자료: {history}", chat::RULES);
-            if prompt.chars().count() > 16000 {
-                return Err("chat_limit");
-            }
-            prompt
-        }
-        "polish" => {
-            let prompt =
-                template::render(id, &fields, selection.as_deref()).map_err(DocError::code)?;
-            chat::check(&Value::String(prompt.clone()))?;
-            prompt
-        }
-        _ => return Err("invalid_input"),
-    };
-    let epoch = lock(&p.consent).epoch;
-    let send = |prompt| {
-        let app = win.app_handle().clone();
-        trial_ai::document(app.clone(), prompt, move || {
-            app.state::<AiState>().provider() == provider
-                && lock(&panel(&app).consent).current(epoch).is_ok()
-        })
-    };
-    let started = std::time::Instant::now();
-    let reply = send(message.clone()).await;
-    crate::ai_http::timing("document_ai", started);
-    lock(&p.consent).current(epoch)?;
-    let answer = reply?;
-    if id == "chat" {
-        return chat::parse_or_retry(&answer, |code| {
-            let win = &win;
-            async move {
-                let error = document_error(code);
-                if !win.state::<Settings>().get().ai_consent {
-                    return Err(error);
-                }
-                // Never feed the rejected answer back to the provider.
-                let instruction =
-                    "예시대로 필수 배열과 본문, questions 배열(질문이 없으면 [])을 포함한 문서 JSON 하나만 다시 작성한다.";
-                let retry = format!("{message}\n이전 형식 오류 {code}. {instruction}");
-                if retry.chars().count() > 16000 {
-                    return Err(error);
-                }
-                let started = std::time::Instant::now();
-                let reply = send(retry).await;
-                crate::ai_http::timing("format_retry", started);
-                lock(&p.consent).current(epoch)?;
-                reply
-            }
-        })
-        .await
-        .map_err(document_error);
-    }
+    let message =
+        template::render("polish", &fields, selection.as_deref()).map_err(DocError::code)?;
+    chat::check(&Value::String(message.clone()))?;
+    let guard = session.clone();
+    let answer = trial_ai::document(
+        session.app.clone(),
+        message,
+        String::new(),
+        Kind::Polish,
+        |_| {},
+        move || guard.check().is_ok(),
+    )
+    .await?;
+    session.check()?;
     let markdown = template::clean_response(&answer);
     if markdown.is_empty() {
         return Err("invalid_response");

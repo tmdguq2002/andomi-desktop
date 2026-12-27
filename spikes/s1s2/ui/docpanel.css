@@ -346,12 +346,6 @@ nav, footer {
   color: var(--blue);
   font-size: 13px;
 }
-#fill {
-  max-width: 45%;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
 /* Reserve the same width during Studio's initial fit and after opening chat. */
 :root { --chat-width: clamp(320px, 32vw, 410px); }
@@ -412,3 +406,31 @@ nav, footer {
   #ai:not(:modal) #ai-form .note { display: none; }
   #ai:not(:modal) button { padding-block: 3px; }
 }
+
+#ai:modal {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+}
+#ai:modal :is(h2, p.note, .actions) { margin: 0; }
+#ai:modal #chat-log { flex-shrink: 3; min-height: 0; }
+#ai:modal:has(#turn:not([hidden])) #chat-log { max-height: 12vh; }
+#ai:modal textarea { height: 58px; }
+#ai:modal #ai-form .note { display: none; }
+#turn { overflow: auto; min-height: 100px; padding: 8px; background: #f1f5fc; overflow-wrap: anywhere; }
+#turn small, #turn blockquote { display: block; margin: 5px 0; }
+#turn button { margin: 5px 6px 0 0; padding: 6px 9px; }
+#turn table { width: 100%; font-size: 14px; border-collapse: collapse; }
+#turn th, #turn td { padding: 5px; border-bottom: 1px solid #d5dde8; text-align: left; white-space: pre-line; }
+#turn th { width: 8em; }
+#turn .primary { position: sticky; bottom: 0; }
+#ai:not(:modal) .working::before { display: none; }
+#ai:not(:modal) #motion-note { font-size: 10px; }
+#ai:not(:modal) #motion-note[hidden] { display: none; }
+@media (max-height: 620px) {
+  #ai:modal { padding: 10px 16px; gap: 5px; }
+  #ai:modal textarea { height: 42px; }
+}
+#ai:not(:modal) #ai-pending:not([hidden]) { display: flex; align-items: center; justify-content: space-between; }
+#ai-abort { flex: none; }

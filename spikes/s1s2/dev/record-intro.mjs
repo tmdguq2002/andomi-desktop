@@ -176,20 +176,18 @@ try {
   report.items[1].count = 2;
   report.items[1].after = "명";
   Object.assign(report.items[0], { after: "", before: "참석 ○○명 [확인] ○○ • 안전성 향상이 " });
+  const flow = json("flow-report");
+  flow.events.find(e => e.event.kind === "block").after = 950;
   const docs = async (sampleData) => {
     await page.setViewport({ width: 1280, height: 646 });
     await page.goto(host + "/docpanel.html");
     await page.evaluate((d) => Object.assign(__docStub, d), {
       agreed: true,
-      chat: "b",
+      flow,
       batch,
       report,
       sample: sampleData,
       pickOpen: "시설 안전점검 보고서.hwpx",
-      chats: Object.fromEntries(["b", "answered"].map(name => {
-        const bundle = json("chat-" + name);
-        return [name, {...bundle, data: Buffer.from(bundle.data).toString("base64")}];
-      })),
     });
     await page.waitForFunction(() => !document.body.inert);
     if (sampleData) await click("#home [data-action=open]");
@@ -209,26 +207,35 @@ try {
     await page.keyboard.press("Enter");
   }
   caption = "원하는 문서를 대화로 설명하세요";
-  await type("시설 안전점검 결과 보고서를 써 줘", 3);
-  await visible("#ai[open] #chat-input:enabled");
-  caption = "초안 옆에 나타난 질문에 바로 답하세요";
-  await shot(45, "#chat-log p:last-child");
-  await page.evaluate(() => { __docStub.chat = "answered"; });
-  await type("시범 운영 결정", 2);
-  await visible("#ai[open] #chat-input:enabled");
-  const frame = page.frames().find((f) => f.url().startsWith(studio));
-  await frame.waitForSelector(".andomi-writing span", { visible: true });
-  caption = "표지 다음 쪽부터 본문이 채워집니다";
+  await type(flow.steps[0].action.text, 2);
+  caption = "먼저 문서 종류를 확인하세요";
+  await visible("#turn .recommended:enabled");
+  await shot(38, "#turn .recommended");
+  await click("#turn .recommended");
+  await visible("#chat-skip:enabled");
+  caption = "질문에 답하거나 제안한 내용을 선택하세요";
+  await type(flow.steps[2].action.text, 2);
+  await visible("#turn .primary:enabled");
+  caption = "요약을 확인하고 작성을 시작하세요";
+  await shot(55, "#turn .primary");
+  await click("#turn .primary");
+  await page.waitForSelector(".draft-pen");
+  caption = "확인한 내용부터 문서에 채워집니다";
   const offset = shots.length;
-  while ((await frame.$(".andomi-writing")) && shots.length - offset < 90) await shot(1);
+  while ((await page.$(".draft-pen:not(.idle)")) && shots.length - offset < 30) await shot(1);
+  await visible("#draft-sheet table");
+  await shot(1);
+  await page.waitForSelector("#ai[open] #chat-input:enabled", {visible:true, timeout:20000});
+  caption = "완성한 문서와 한글에서 채울 칸을 확인하세요";
   const motion = shots.slice(offset);
   console.log("motion", motion.length);
   motion.forEach((s, i) => {
-    s.frames = Math.floor(((i + 1) * 150) / motion.length) - Math.floor((i * 150) / motion.length);
-    s.hero = i === Math.floor(motion.length * 0.76);
+    s.frames = Math.floor(((i + 1) * 110) / motion.length) - Math.floor((i * 110) / motion.length);
+    s.hero = i === Math.floor(motion.length * 0.45);
   });
   const hold = (seconds) => seconds * 30 - shots.reduce((a, s) => a + s.frames, 0);
   await sleep(200);
+  if (hold(22) <= 0) throw Error("draft scene exceeded 22s");
   await shot(hold(22));
   start("다듬기");
   await docs(

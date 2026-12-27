@@ -106,13 +106,20 @@ if (self !== top && location.origin === "http://studio.localhost") {
     });
     return result;
   }
-  proto.fillText = paint;
-  proto.clearRect = clear;
+  let safety;
+  function capture() {
+    if (proto.fillText !== fillText && proto.fillText !== paint) return;
+    if (proto.clearRect !== clearRect && proto.clearRect !== clear) return;
+    proto.fillText = paint;
+    proto.clearRect = clear;
+    clearTimeout(safety);
+    safety = setTimeout(release, 15000);
+  }
   function release() {
     if (proto.fillText === paint) proto.fillText = fillText;
     if (proto.clearRect === clear) proto.clearRect = clearRect;
   }
-  setTimeout(release, 15000);
+  capture();
 
   // Split at line breaks and cell gaps. Leave table rules, fills and
   // pictures in place. Work in backing pixels until positioning the caret.
@@ -135,7 +142,9 @@ if (self !== top && location.origin === "http://studio.localhost") {
   function writing(port, bodyPage) {
     let tries = 0, stopped = false, mask, shownAt;
     const events = ["scroll","resize","pointerdown","keydown","wheel","beforeinput","compositionstart"];
-    function stop() {
+    const opened = performance.now();
+    function stop(event) {
+      if (["scroll","resize"].includes(event?.type) && performance.now() - (shownAt ?? opened) < 300) return;
       if (stopped) return;
       if (shownAt != null) console.info("stage=motion ms=" + Math.round(performance.now() - shownAt));
       if (!mask) port.postMessage(false);
@@ -211,9 +220,14 @@ if (self !== top && location.origin === "http://studio.localhost") {
           ctx.fillRect(g.left-left,g.top-top,g.right-g.left,g.bottom-g.top);
         }
         // Balance whole runs across simultaneous carets.
-        const lanes = Array.from({length:Math.min(runs.length,Math.ceil(glyphs.length/110))}, () => {
+        const lanes = Array.from({length:Math.min(runs.length,Math.min(6,Math.max(3,Math.ceil(glyphs.length/45))))}, (_, index) => {
           const pen = document.createElement("span");
           pen.style.cssText = "position:absolute;width:2px;background:#7533eb;pointer-events:none";
+          const arrow = document.createElement("i");
+          const color = ["#1865ce","#d34b20","#008272","#b42d73","#956500","#404aad"][index];
+          arrow.style.cssText = `position:absolute;left:2px;top:85%;width:13px;height:17px;background:${color};
+            clip-path:polygon(0 0,100% 60%,57% 63%,82% 94%,62% 100%,38% 69%,6% 92%)`;
+          pen.append(arrow);
           mask.append(pen);
           return {pen, letters:[], shown:0};
         });
@@ -222,7 +236,7 @@ if (self !== top && location.origin === "http://studio.localhost") {
           lane.letters.push(...run);
         }
         const longest = Math.max(...lanes.map(l => l.letters.length));
-        const duration = Math.min(1900,Math.max(1350,longest*11));
+        const duration = Math.min(3600,Math.max(2200,longest*24));
         let begin;
         function draw(now) {
           if (stopped) return;
@@ -282,6 +296,8 @@ if (self !== top && location.origin === "http://studio.localhost") {
       if (!fit) return port.postMessage(false);
       const box = document.querySelector("#scroll-container");
       const refit = event.data === "andomi-refit-width";
+      // A long draft can outlive the initial 15s hook while the editor is blank.
+      if (!refit) capture();
       const anchor = refit && savedView;
       savedView = null;
       fit.click();

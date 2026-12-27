@@ -38,13 +38,15 @@ impl Provider {
         c: &reqwest::blocking::Client,
         key: &str,
         message: &str,
+        instructions: &str,
         limits: Limits,
     ) -> reqwest::blocking::RequestBuilder {
         if self == Self::Exaone {
-            return c
-                .post(ENDPOINT)
-                .bearer_auth(key)
-                .json(&request_payload(message, limits));
+            return c.post(ENDPOINT).bearer_auth(key).json(&request_payload(
+                message,
+                instructions,
+                limits,
+            ));
         }
         let (url, model) = match self {
             Self::Openai => ("https://api.openai.com/v1/chat/completions", "gpt-4.1-mini"),
@@ -55,10 +57,14 @@ impl Provider {
             Self::Claude => ("https://api.anthropic.com/v1/messages", "claude-haiku-4-5"),
             _ => unreachable!(),
         };
-        let request = c.post(url).json(&json!({
+        let mut body = json!({
             "model": model, "max_tokens": limits.tokens,
-            "messages": [{"role":"user","content":message}]
-        }));
+            "messages": messages(message,if self==Self::Claude{""}else{instructions})
+        });
+        if self == Self::Claude && !instructions.is_empty() {
+            body["system"] = json!(instructions)
+        }
+        let request = c.post(url).json(&body);
         if self == Self::Claude {
             request
                 .header("x-api-key", key)
@@ -484,6 +490,7 @@ fn verify_online(provider: Provider, key: &str) -> Result<(), &'static str> {
             &client(VERIFY).map_err(crate::ai_http::transport)?,
             key,
             PROMPT,
+            "",
             VERIFY,
         )
         .send()
@@ -586,13 +593,23 @@ pub(crate) fn open_browser(_destination: &str) -> Reply {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) enum Kind {
+    Standard,
+    Ask,
+    Draft,
+    Revise,
+    Polish,
+}
+#[derive(Clone, Copy)]
 struct Limits {
+    kind: Kind,
     chars: usize,
     tokens: u32,
     bytes: usize,
     seconds: u64,
 }
 const CHAT: Limits = Limits {
+    kind: Kind::Standard,
     chars: 2000,
     tokens: 2048,
     bytes: MAX_REPLY,
@@ -600,6 +617,7 @@ const CHAT: Limits = Limits {
 };
 /// Authentication only. No completed answer required.
 const VERIFY: Limits = Limits {
+    kind: Kind::Standard,
     chars: 2000,
     tokens: 16,
     bytes: MAX_REPLY,
@@ -607,12 +625,14 @@ const VERIFY: Limits = Limits {
 };
 /// Schedule extraction includes instructions and the user input.
 const EXTRACT: Limits = Limits {
+    kind: Kind::Standard,
     chars: 3200,
     tokens: 2048,
     bytes: MAX_REPLY,
     seconds: 45,
 };
 const DOCUMENT: Limits = Limits {
+    kind: Kind::Draft,
     chars: 16000,
     tokens: 4096,
     bytes: 128 * 1024,
@@ -622,16 +642,17 @@ const DOCUMENT: Limits = Limits {
 
 #[cfg(test)]
 fn payload(message: &str) -> Value {
-    request_payload(message, CHAT)
+    request_payload(message, "", CHAT)
 }
-fn request_payload(message: &str, limits: Limits) -> Value {
-    let rules = andomi_hwpdoc::skill::chat::RULES;
-    let messages = match message.strip_prefix(rules) {
-        Some(data) if limits.chars == DOCUMENT.chars => {
-            json!([{"role":"system","content":rules},{"role":"user","content":data}])
-        }
-        _ => json!([{"role":"user","content":message}]),
-    };
+fn messages(message: &str, instructions: &str) -> Value {
+    if instructions.is_empty() {
+        json!([{"role":"user","content":message}])
+    } else {
+        json!([{"role":"system","content":instructions},{"role":"user","content":message}])
+    }
+}
+fn request_payload(message: &str, instructions: &str, limits: Limits) -> Value {
+    let messages = messages(message, instructions);
     json!({
         "model":"k-exaone", "stream":false, "reasoning_effort":"low", "max_tokens":limits.tokens,
         "messages":messages
@@ -743,13 +764,33 @@ fn client(limits: Limits) -> reqwest::Result<reqwest::blocking::Client> {
         .build()
 }
 
-fn probe(
-    ai: &AiState,
-    generation: u64,
-    message: &str,
+struct Call {
+    message: String,
+    instructions: String,
     limits: Limits,
-    active: impl Fn() -> bool,
-) -> Chat {
+    on_text: Box<dyn FnMut(&str) + Send>,
+}
+impl Call {
+    fn plain(message: String, limits: Limits) -> Self {
+        Self {
+            message,
+            limits,
+            instructions: String::new(),
+            on_text: Box::new(|_| {}),
+        }
+    }
+}
+fn probe(ai: &AiState, generation: u64, call: Call, active: impl Fn() -> bool) -> Chat {
+    let Call {
+        message,
+        instructions,
+        limits,
+        mut on_text,
+    } = call;
+    let message = &message;
+    if message.chars().count() + instructions.chars().count() > limits.chars {
+        return Err("chat_limit");
+    }
     let (provider, request) = {
         let session = ai.session.lock().map_err(|_| "storage_error")?;
         if generation != session.generation {
@@ -759,25 +800,35 @@ fn probe(
         validate_input(message, key, limits)?;
         if session.provider.account() {
             drop(session);
-            return crate::account::send(message, limits.bytes, limits.seconds, || {
-                active() && ai.session.lock().is_ok_and(|s| s.generation == generation)
-            });
+            return crate::account::send(
+                crate::account::Request {
+                    message,
+                    instructions: &instructions,
+                    max: limits.bytes,
+                    idle_seconds: limits.seconds,
+                    ask: matches!(limits.kind, Kind::Ask),
+                    on_text: &mut on_text,
+                },
+                || active() && ai.session.lock().is_ok_and(|s| s.generation == generation),
+            );
         }
         let client = client(limits).map_err(crate::ai_http::transport)?;
         (
             session.provider,
-            session.provider.request(&client, key, message, limits),
+            session
+                .provider
+                .request(&client, key, message, &instructions, limits),
         )
     };
     if !active() {
         return Err("cancelled");
     }
-    let again = (limits.chars != DOCUMENT.chars)
+    let again = matches!(limits.kind, Kind::Standard)
         .then(|| request.try_clone())
         .flatten();
     let started = std::time::Instant::now();
     let mut response = crate::ai_http::send(request)?;
-    if limits.chars == DOCUMENT.chars {
+    if !matches!(limits.kind, Kind::Standard) {
         crate::ai_http::timing("key_headers", started);
     }
     let header = response
@@ -831,8 +882,7 @@ async fn send(
         win.app_handle().clone(),
         &state,
         confirmed,
-        message,
-        CHAT,
+        Call::plain(message, CHAT),
         || true,
     )
     .await
@@ -841,29 +891,47 @@ async fn send(
 pub(crate) async fn document(
     handle: tauri::AppHandle,
     message: String,
+    instructions: String,
+    kind: Kind,
+    on_text: impl FnMut(&str) + Send + 'static,
     active: impl Fn() -> bool + Send + 'static,
 ) -> Chat {
     let state = handle.state::<AiState>();
-    transmit(handle.clone(), &state, true, message, DOCUMENT, active).await
+    let limits = match kind {
+        Kind::Ask => Limits {
+            kind,
+            chars: 16000,
+            tokens: 2048,
+            bytes: 16384,
+            seconds: 120,
+        },
+        _ => Limits { kind, ..DOCUMENT },
+    };
+    transmit(
+        handle.clone(),
+        &state,
+        true,
+        Call {
+            message,
+            instructions,
+            limits,
+            on_text: Box::new(on_text),
+        },
+        active,
+    )
+    .await
 }
 
 async fn transmit(
     handle: tauri::AppHandle,
     state: &AiState,
     confirmed: bool,
-    message: String,
-    limits: Limits,
+    call: Call,
     active: impl Fn() -> bool + Send + 'static,
 ) -> Chat {
     let generation = state.begin(confirmed).map_err(|f| f.report(&handle))?;
     let result = tauri::async_runtime::spawn_blocking(move || {
-        probe(
-            &handle.state::<AiState>(),
-            generation,
-            &message,
-            limits,
-            active,
-        )
+        probe(&handle.state::<AiState>(), generation, call, active)
     })
     .await
     .unwrap_or(Err("connection"));
@@ -890,9 +958,13 @@ pub async fn exaone_schedule(
         .map_err(|_| "invalid_input")?;
     let prompt = assist::extraction_prompt(&message, &now);
     let handle = win.app_handle().clone();
-    let text = transmit(handle.clone(), &state, true, prompt, EXTRACT, move || {
-        handle.state::<AiState>().provider() == provider
-    })
+    let text = transmit(
+        handle.clone(),
+        &state,
+        true,
+        Call::plain(prompt, EXTRACT),
+        move || handle.state::<AiState>().provider() == provider,
+    )
     .await?;
     assist::parse_draft(&text, now.date()).ok_or("schedule_unclear")
 }
@@ -943,7 +1015,7 @@ mod tests {
             Err("invalid_input")
         );
         assert_eq!(validate_input(&message, "key", CHAT), Err("invalid_input"));
-        assert_eq!(request_payload(&message, DOCUMENT)["max_tokens"], 4096);
+        assert_eq!(request_payload(&message, "", DOCUMENT)["max_tokens"], 4096);
         assert_eq!(DOCUMENT.seconds, 300);
         assert_eq!(DOCUMENT.bytes, 131072);
     }
@@ -1085,7 +1157,7 @@ mod tests {
         ] {
             assert_eq!(verdict(status), out);
         }
-        assert_eq!(request_payload(PROMPT, VERIFY)["max_tokens"], 16);
+        assert_eq!(request_payload(PROMPT, "", VERIFY)["max_tokens"], 16);
     }
 
     #[test]

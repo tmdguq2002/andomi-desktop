@@ -156,7 +156,7 @@ fn entry(bytes: &[u8], name: &str) -> String {
 }
 #[test]
 fn red_blanks() {
-    assert!(chat::RULES.contains("자료에 없는 숫자·이름·날짜") && chat::RULES.contains("○○"));
+    assert!(prompts::write("yoji", "").contains("○○"));
     let plain = json!({"type":"yoji","title":"제목","blocks":[{"circle":"완료"}]});
     assert_eq!(build(&plain, false), build(&plain, true));
     for spec in [
@@ -267,58 +267,395 @@ fn red_blanks() {
     }
 }
 
+fn step(s: V, a: V, reply: V) -> V {
+    match flow::plan(s, a).unwrap() {
+        flow::Plan::Local(v) => {
+            assert!(reply.is_null());
+            v
+        }
+        flow::Plan::Ask(q) => q.accept(&reply.to_string()).unwrap(),
+    }
+}
+// Keep the library dependency-free for the test fixture's wire encoding.
+fn sample_data(bytes: Vec<u8>) -> String {
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for b in bytes.chunks(3) {
+        let mut buf = [0; 4];
+        buf[1..=b.len()].copy_from_slice(b);
+        let n = u32::from_be_bytes(buf);
+        for i in 0..4 {
+            out.push(if i > b.len() {
+                '='
+            } else {
+                alphabet[((n >> (18 - 6 * i)) & 63) as usize] as char
+            })
+        }
+    }
+    out
+}
+fn blocks(reply: &str, n: usize) -> Vec<V> {
+    let mut scanner = stream::BlockStream::default();
+    reply
+        .chars()
+        .collect::<Vec<_>>()
+        .chunks(n)
+        .flat_map(|c| scanner.push(&c.iter().collect::<String>()))
+        .collect()
+}
 #[test]
-fn chat_studio_samples() {
-    let mut b = json!({"type":"report","style":"b","title":"시설 점검 회의 결과보고","dept":"기획팀","summary":"시설 점검 추진 방안을 논의함","sections":[{"title":"회의 결과","blocks":[{"square":"결정 사항 ○○"},{"dash":"장소 [확인]"},{"table":{"header":["구분","성명","인원"],"rows":[["기획부","○○○","○○명"]]}}]}],
-        "questions":[{"path":["sections",0,"blocks",0,"square"],"question":"결정 사항 ○○에 무엇을 넣을까요?"}]});
-    let first = b.to_string();
-    b.as_object_mut().unwrap().remove("questions");
-    b["sections"][0]["blocks"][0]["square"] = json!("결정 사항 시범 운영 결정");
-    let answered = b.to_string();
-    b["title"] = json!("제목 변경");
-    let second = json!({"section":1,"paragraph":0});
-    let a = r#"설명
-```json
-{"type":"report","title":"1차 시설 점검 계획","dept":"기획팀","purpose":"점검하고자 함.","date":"","subtitle":"",
- "sections":[{"title":"담당자 회의","blocks":[{"circle":"참석 17명"},
- {"dash":"14:00 예산 10,000천원"},{"dash":"시설 8개소"},
- {"dash":"장소: ○○○"},{"dash":"○까지 메일로 제출"},{"dash":"추후 확정"}]}]}
-```"#;
-    let yoji = r#"{"type":"yoji","title":"계획","dept":"","date":"2026. 12. 28.","blocks":["장소 [미정]"]}"#;
-    let gongmun = r#"{"type":"gongmun","title":"안내","receiver":"기획팀","sender":"공사","date":"","body":["안내합니다."]}"#;
-    for (name, reply, start) in [
-        ("b", first, second.clone()),
-        ("answered", answered, second.clone()),
-        ("updated", b.to_string(), second),
-        ("a", a.into(), json!({"section":0,"paragraph":1})),
-        ("yoji", yoji.into(), V::Null),
-        ("gongmun", gongmun.into(), V::Null),
-    ] {
-        let mut bundle = if name == "b" {
-            use std::{
-                future::{ready, Future},
-                pin::pin,
-                task::{Context, Poll, Waker},
-            };
-            let retry = chat::parse_or_retry(r#"{"question":"목적은?"}"#, |code| {
-                assert_eq!(code, "auc_json_type");
-                ready(Ok(reply))
-            });
-            let Poll::Ready(result) = pin!(retry).poll(&mut Context::from_waker(Waker::noop()))
-            else {
-                panic!("fixture must complete immediately");
-            };
-            result.unwrap()
-        } else {
-            chat::parse(&reply).unwrap()
+fn flow_studio_samples() {
+    for name in ["gongmun", "yoji", "report", "report_b", "fast", "retry"] {
+        let kind = match name {
+            "fast" | "retry" => "yoji",
+            "report_b" => "report",
+            k => k,
         };
-        let (bytes, actual) = render_with_start(bundle["document"].to_string().as_bytes()).unwrap();
-        assert_eq!(actual, start);
-        bundle["start"] = actual;
-        bundle["data"] = json!(bytes);
+        let mut doc = match kind {
+            "gongmun" => {
+                json!({"type":kind,"title":"풋살장 안전사고 발생 관련 안전점검 실시 요청","dept":"안전감사팀","sender":"안양도시공사사장","receiver":"수신자참조","receivers":["종합운동장사업부장","동안체육사업부장"],"attachments":["안전점검표"],"body":[{"text":"풋살장 이용 중 안전사고가 발생하였습니다."},{"text":"각 부서에서는 안전점검을 실시하여 주시기 바랍니다.","sub":[{"text":"제출 기한: ○○"}]}]})
+            }
+            "report" => {
+                json!({"type":kind,"style":"a","title":"풋살장 안전점검 추진계획 및 향후 일정","dept":"안전감사팀","purpose":"안전사고를 예방하고자 함.","sections":[{"title":"안전점검 추진계획","blocks":[{"circle":"풋살장 안전시설 전수 점검"},{"dash":"시설별 담당 부서에서 현장 확인"},{"dash":"점검 기한: ○○"},{"table":{"header":["부서","직급"],"rows":[["기획부","6급"]]}}]}]})
+            }
+            _ => {
+                json!({"type":kind,"title":"풋살장 안전사고 예방을 위한 시설 점검 계획","dept":"안전감사팀","date":"○○","blocks":[{"circle":"점검대상 : 풋살장 내 안전시설"},{"dash":"위험 요인 확인 및 안전 조치"},{"note":"점검 기한 : ○○"}]})
+            }
+        };
+        if name == "report_b" {
+            doc["style"] = json!("b");
+            doc["summary"] = json!("풋살장 안전점검 협의회 결과보고임");
+            doc.as_object_mut().unwrap().remove("purpose");
+            doc["sections"][0]["blocks"][0] = json!({"square":"풋살장 안전시설 전수 점검"})
+        }
+        let mut steps = vec![];
+        let mut state = V::Null;
+        let mut push = |action: V, reply: V| {
+            let result = step(state.take(), action.clone(), reply);
+            state = result["state"].clone();
+            steps.push(json!({"action":action,"result":result}));
+        };
+        let label = match kind {
+            "gongmun" => "공문",
+            "report" => "보고서",
+            _ => "요지",
+        };
+        let source = if name == "fast" {
+            "질문하지 말고 풋살장 점검 요지 써 줘".into()
+        } else {
+            format!("풋살장 안전점검 요청 {label} 써 줘")
+        };
+        push(json!({"kind":"start","text":source}), V::Null);
+        if name != "fast" {
+            let summary = json!({"summary":{"type":kind,"style":doc["style"],"title":doc["title"],"dept":doc["dept"],"shape":label,"shape_reason":"시설 안전점검 요청에 맞춘 구성입니다.","receiver":doc["receiver"],"receivers":doc["receivers"],"sender":doc["sender"],"attachments":doc["attachments"],"items":[{"heading":"풋살장 안전사고 발생 경위와 점검 대상","gist":"안전사고 예방"},{"heading":"부서별 시설 안전점검 방법 및 조치 계획","gist":"시설 전수 점검"}],"unknown":["점검 기한"]}});
+            push(
+                json!({"kind":"answer","text":kind}),
+                json!({"ask":{"topic":"dept","question":"어느 부서에서 작성하나요?","why":"부서명을 표시해요.","draft":"안전감사팀"}}),
+            );
+            push(
+                json!({"kind":"answer","text":"안전감사팀"}),
+                summary.clone(),
+            );
+            if kind == "gongmun" {
+                push(json!({"kind":"answer","text":"안전점검표"}), summary)
+            }
+            push(json!({"kind":"confirm"}), V::Null);
+        }
+        flow::draft(&state, &V::Null).unwrap();
+        let reply = doc.to_string();
+        let list = blocks(&reply, 1);
+        assert!(list.len() >= 4);
+        assert_eq!(list, blocks(&reply, 7));
+        assert_eq!(list, blocks(&reply, reply.len()));
+        let mut seq = stream::Events::default();
+        let mut events = vec![];
+        use stream::Update;
+        let mut emit = |update| {
+            for event in seq.update("00000000-0000-4000-8000-000000000001", update) {
+                let after = if event["kind"] == "block" { 30 } else { 0 };
+                events.push(json!({"after":after,"event":event}));
+            }
+        };
+        emit(Update::Thinking);
+        if name == "retry" {
+            let broken = r#"{"type":"yoji","title":"초안","blocks":[{"circle":"점검대상 : 풋살장 내 안전시설"},{"photo":false}]}"#;
+            emit(Update::Text(broken));
+            emit(Update::Rendering);
+            let code = flow::finish(state.clone(), broken, sample_data).unwrap_err();
+            assert!(code.starts_with("auc_json"));
+            emit(Update::Restart);
+        }
+        emit(Update::Text(&reply));
+        emit(Update::Rendering);
+        let draft = flow::finish(state, &reply, sample_data).unwrap();
+        assert_eq!(
+            draft["start"],
+            match name {
+                "report" => json!({"section":0,"paragraph":1}),
+                "report_b" => json!({"section":1,"paragraph":0}),
+                _ => V::Null,
+            }
+        );
         crate::tests::keep(
-            &format!("chat-{name}.json"),
-            &serde_json::to_vec(&bundle).unwrap(),
+            &format!("flow-{name}.json"),
+            &serde_json::to_vec(&json!({"steps":steps,"events":events,"draft":draft})).unwrap(),
         );
     }
+}
+fn start_flow(input: &str) -> V {
+    step(V::Null, json!({"kind":"start","text":input}), V::Null)
+}
+fn ask_flow(s: &V, action: V) -> flow::Ask {
+    let flow::Plan::Ask(q) = flow::plan(s.clone(), action).unwrap() else {
+        panic!("expected question prompt")
+    };
+    q
+}
+#[test]
+fn first_type_and_fast() {
+    let first = start_flow("바로 공문 써 줘");
+    assert_eq!(first["turn"]["topic"], "type");
+    assert_eq!(first["turn"]["options"][1]["recommended"], true);
+    assert_eq!(first["state"]["fast"], false);
+    assert_eq!(start_flow("질문하지 말고 공문")["turn"]["kind"], "ready");
+    let ambiguous = start_flow("질문 없이 공문 보고서");
+    assert!(ambiguous["turn"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|o| o["recommended"] == false));
+    let s = &ambiguous["state"];
+    assert_eq!(
+        step(s.clone(), json!({"kind":"answer","text":"글쎄"}), V::Null),
+        ambiguous
+    );
+    assert_eq!(
+        step(s.clone(), json!({"kind":"answer","text":"요지"}), V::Null)["turn"]["kind"],
+        "ready"
+    );
+    for (key, v) in [
+        ("v", json!(2)),
+        ("phase", json!("invalid")),
+        ("type", json!("unknown")),
+        ("qa", json!(vec![V::Null; 25])),
+    ] {
+        let mut bad = s.clone();
+        bad[key] = v;
+        assert!(matches!(
+            flow::plan(bad, json!({"kind":"fast"})),
+            Err("invalid_input")
+        ));
+    }
+}
+fn letter_summary() -> V {
+    json!({"summary":{"type":"gongmun","title":"시설 점검","sender":"안양도시공사사장","receiver":"기획부","attachments":["점검표 2부","새 양식"]}})
+}
+fn letter_question() -> V {
+    step(
+        start_flow("점검표 붙임 공문")["state"].take(),
+        json!({"kind":"answer","text":"gongmun"}),
+        letter_summary(),
+    )
+}
+#[test]
+fn mandatory_attachment() {
+    let q = letter_question();
+    assert_eq!(q["turn"]["topic"], "attachments");
+    assert!(q["turn"]["question"]
+        .as_str()
+        .unwrap()
+        .contains("문서 이름"));
+    let s = step(
+        q["state"].clone(),
+        json!({"kind":"answer","text":"점검 표"}),
+        letter_summary(),
+    );
+    assert_eq!(s["turn"]["summary"]["dropped"], json!(["새 양식"]));
+    assert_eq!(s["turn"]["summary"]["attachments"], json!(["점검표 2부"]));
+    assert!(matches!(
+        flow::draft(&s["state"], &V::Null),
+        Err("invalid_input")
+    ));
+    let edit = ask_flow(&s["state"], json!({"kind":"change","text":"제목 수정"}));
+    assert_eq!(edit.prompt.data["change"], "제목 수정");
+}
+#[test]
+fn pinned_document() {
+    let s = step(
+        letter_question()["state"].take(),
+        json!({"kind":"answer","text":"점검표"}),
+        letter_summary(),
+    );
+    let state = step(
+        s["state"].clone(),
+        json!({"kind":"answer","text":" 네! "}),
+        V::Null,
+    )["state"]
+        .take();
+    let reply = r#"{"type":"gongmun","body":["점검 바랍니다."],"title":"다름","receiver":"바뀜","attachments":["추가"]}"#;
+    let result = flow::finish(state, reply, sample_data).unwrap();
+    for k in ["title", "receiver", "attachments"] {
+        assert_eq!(result["document"][k], s["turn"]["summary"][k])
+    }
+    let fast = start_flow("질문 없이 공문")["state"].take();
+    assert_eq!(
+        flow::finish(fast, reply, sample_data).unwrap()["document"]["attachments"],
+        json!([])
+    );
+    let s = step(
+        start_flow("보고서")["state"].take(),
+        json!({"kind":"answer","text":"report"}),
+        json!({"summary":{"type":"report","style":"b","title":"점검 계획","dept":"기획부"}}),
+    );
+    let state = step(s["state"].clone(), json!({"kind":"confirm"}), V::Null)["state"].take();
+    let b = json!({"type":"report","style":"b","title":[["점검",true],[" 계획",false]],"sections":[{"blocks":["내용"]}]});
+    assert_eq!(
+        flow::finish(state, &b.to_string(), sample_data).unwrap()["document"]["title"],
+        b["title"]
+    );
+}
+#[test]
+fn ask_validation_and_limit() {
+    let s = step(
+        start_flow("요지")["state"].take(),
+        json!({"kind":"answer","text":"yoji"}),
+        json!({"ask":{"topic":"date","question":"보고일은 언제인가요?"}}),
+    )["state"]
+        .take();
+    assert!(matches!(
+        flow::plan(s.clone(), json!({"kind":"answer","text":"010-1234-5678"})),
+        Err(PRIVATE)
+    ));
+    let mut ask = ask_flow(&s, json!({"kind":"skip"}));
+    for bad in [
+        json!({"ask":{"topic":"facts","question":"언제? 어디?"}}),
+        json!({"ask":{"topic":"none","question":"무엇?"}}),
+        json!({"ask":{"topic":"date","question":"날짜?"}}),
+        json!({"ask":{},"summary":{}}),
+    ] {
+        let code = ask.accept(&bad.to_string()).unwrap_err();
+        assert!(ask.retry(code, 0));
+        assert!(!ask.retry(code, 1));
+        assert_eq!(code, BAD);
+    }
+    let code = ask
+        .accept(r#"{"ask":{"topic":"facts","question":"전화번호는?"}}"#)
+        .unwrap_err();
+    assert!(ask.retry(code, 0) && ask.retry(code, 1));
+    assert_eq!(ask.prompt.data["must_summarize"], true);
+    let sum = ask
+        .accept(r#"{"summary":{"type":"yoji","title":"요약"}}"#)
+        .unwrap();
+    let state = step(sum["state"].clone(), json!({"kind":"confirm"}), V::Null)["state"].take();
+    let done = flow::finish(state, r#"{"blocks":["일시 : ○○"]}"#, sample_data).unwrap();
+    assert_eq!(done["notes"]["fill"][0], "날짜");
+    let mut state = start_flow("공문")["state"].take();
+    for i in 0..10 {
+        let a = json!({"kind":"answer","text":if i==0{"gongmun"}else{"확정"}});
+        state = step(
+            state,
+            a,
+            json!({"ask":{"topic":"facts","question":format!("세부 내용 {i}?")}}),
+        )["state"]
+            .take();
+    }
+    let ask = ask_flow(&state, json!({"kind":"answer","text":"확정"}));
+    assert_eq!(ask.prompt.data["must_summarize"], true);
+    assert_eq!(
+        ask.accept(&letter_summary().to_string()).unwrap()["turn"]["topic"],
+        "attachments"
+    );
+}
+#[test]
+fn scoped_prompts() {
+    for (kind,keys) in [("gongmun","receiver facts title dept attachments tone emphasis approvers box cooperators disclosure via"),("yoji","facts title date dept layout emphasis label"),("report","purpose facts outline dept approvers table emphasis photo disclosure agenda summary subtitle title_emphasis")]{
+ let q=prompts::ask(kind);let d=prompts::write(kind,"");
+ for key in keys.split_whitespace(){assert!(q.contains(&format!("{key} |")))}
+ for other in ["gongmun","yoji","report"]{assert_eq!(d.contains(&format!(r#""type": "{other}""#)),kind==other)}
+ }
+}
+#[test]
+fn preview_splits_and_privacy() {
+    let raw = r#"설명 ```json {"type":"yoji","title":"가\n\"\uac00","blocks":[{"circle":"첫째"},{"content":"별칭"},{"table":{"header":["성명"],"rows":[["홍길동"]]}},{"dash":"끝"}]}"#;
+    let list = blocks(raw, 1);
+    assert_eq!(list.len(), 2);
+    assert_eq!(list, blocks(raw, 7));
+    assert_eq!(list, blocks(raw, raw.len()));
+    assert_eq!(chat::parse(raw), Err(PRIVATE));
+    let safe = raw.replace("홍길동", "○○○");
+    assert_eq!(blocks(&safe, 1).len(), 4);
+    assert!(chat::parse(&safe).is_ok());
+    let partial = safe.split("rows").next().unwrap();
+    assert_eq!(blocks(partial, 1).len(), 2);
+    assert!(chat::parse(partial).is_err());
+    assert_eq!(blocks(&safe.replace("첫째", "010-1234-5678"), 1).len(), 1);
+}
+
+#[test]
+fn preview_nested_order_and_restart() {
+    use stream::Update;
+    let mut events = stream::Events::default();
+    let text = r#"{"body":[{"text":"상위","sub":[{"text":"하위"},{"text":"010-1234-5678"},{"text":"숨김"}]},{"text":"다음"}]}"#;
+    let first = events.update("id", Update::Text(text));
+    assert_eq!(first.len(), 3);
+    assert_eq!(first[0]["stage"], "writing");
+    assert_eq!(first[1]["path"], json!(["body", 0]));
+    assert_eq!(first[2]["path"], json!(["body", 0, "sub", 0]));
+    assert_eq!(first[2]["level"], 1);
+    assert_eq!(events.update("id", Update::Restart)[0]["seq"], 3);
+    let retry = events.update("id", Update::Text(r#"{"title":"다시"}"#));
+    assert_eq!(retry[1]["seq"], 5);
+    assert_eq!(retry[1]["id"], "id");
+    assert!(blocks(&text.replace("상위", "010-1234-5678"), 1).is_empty());
+}
+
+#[test]
+fn revision_contract_and_input_budget() {
+    let s = start_flow("질문 없이 요지")["state"].take();
+    let doc = json!({"type":"yoji","title":"원본","blocks":[{"circle":"개요"}]});
+    let mut rev = json!({"previous":doc,"input":"제목 변경"});
+    assert!(matches!(flow::draft(&s, &rev), Err("invalid_input")));
+    let done = flow::finish(s, &doc.to_string(), sample_data).unwrap()["state"].take();
+    assert!(matches!(flow::draft(&done, &V::Null), Err("invalid_input")));
+    let prompt = flow::draft(&done, &rev).unwrap();
+    assert_eq!(prompt.data, rev);
+    let result = flow::finish(
+        done.clone(),
+        r#"{"type":"yoji","title":"새 제목","blocks":["본문"]}"#,
+        sample_data,
+    )
+    .unwrap();
+    assert_eq!(result["document"]["title"], "새 제목");
+    rev["input"] = json!("010-1234-5678");
+    assert!(matches!(flow::draft(&done, &rev), Err(PRIVATE)));
+    rev["input"] = json!("가".repeat(16000));
+    assert_eq!(
+        flow::draft(&done, &rev).unwrap().input("2026-12-27", None),
+        Err("chat_limit")
+    );
+}
+
+#[test]
+fn fast_after_attachment_answer_keeps_user_files_and_reports_removals() {
+    let attachment = step(
+        start_flow("시설 점검 공문")["state"].take(),
+        json!({"kind":"answer","text":"gongmun"}),
+        letter_summary(),
+    );
+    assert_eq!(attachment["turn"]["topic"], "attachments");
+    let tone = step(
+        attachment["state"].clone(),
+        json!({"kind":"answer","text":"안전점검표"}),
+        json!({"ask":{"topic":"tone","question":"정중하게 요청할까요?"}}),
+    );
+    let state = step(tone["state"].clone(), json!({"kind":"fast"}), V::Null)["state"].take();
+    flow::draft(&state, &V::Null).unwrap();
+    let reply = json!({"type":"gongmun","title":"시설 점검","body":["점검 바랍니다."],
+        "attachments":["안전점검표 2부","현장사진"]});
+    let result = flow::finish(state, &reply.to_string(), |bytes| entry(&bytes, SEC)).unwrap();
+    assert_eq!(result["document"]["attachments"], json!(["안전점검표 2부"]));
+    let xml = result["data"].as_str().unwrap();
+    assert!(xml.contains("안전점검표 2부") && !xml.contains("현장사진"));
+    let decided = result["notes"]["decided"].to_string();
+    assert!(decided.contains("현장사진") && !decided.contains("안전점검표"));
 }

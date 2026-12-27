@@ -16,9 +16,12 @@ macro_rules! rx {
 }
 mod blank;
 pub mod chat;
+pub mod flow;
 mod gongmun;
 mod pages;
 mod privacy;
+mod prompts;
+pub mod stream;
 mod table;
 type Result<T> = std::result::Result<T, &'static str>;
 pub const MAX_JSON_BYTES: usize = 256 * 1024;

@@ -57,13 +57,16 @@ pub fn verify() -> Result<()> {
     siwc::verify()
 }
 
-pub fn send(
-    message: &str,
-    max: usize,
-    idle_seconds: u64,
-    active: impl Fn() -> bool,
-) -> Result<String> {
-    siwc::send(message, max, idle_seconds, active)
+pub(crate) struct Request<'a> {
+    pub message: &'a str,
+    pub instructions: &'a str,
+    pub max: usize,
+    pub idle_seconds: u64,
+    pub ask: bool,
+    pub on_text: &'a mut dyn FnMut(&str),
+}
+pub(crate) fn send(request: Request<'_>, active: impl Fn() -> bool) -> Result<String> {
+    siwc::send(request, active)
 }
 
 #[tauri::command]

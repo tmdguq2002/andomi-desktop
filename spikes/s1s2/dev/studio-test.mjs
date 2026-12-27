@@ -171,7 +171,7 @@ try {
       el.contentWindow.postMessage("andomi-writing", "http://studio.localhost", [port2]);
     }, read(samples + "/example.hwpx").toString("base64"));
     await frame.waitForSelector(".andomi-writing", {visible:true, timeout:2500});
-    await checkCarets(2);
+    await checkCarets(3);
     await frame.evaluate(() => window.dispatchEvent(new Event("wheel")));
     await page.setViewport({width:960,height:600});
     assert.equal(await frame.$(".andomi-writing"), null);
@@ -196,10 +196,6 @@ try {
     await page.emulateMediaFeatures([]);
     await page.evaluate((fixture) => Object.assign(window.__docStub, fixture), {
       auc,
-      chats:Object.fromEntries(["a","b","answered","updated","yoji","gongmun"].map(name => {
-        const bundle = JSON.parse(read(samples + "/chat-" + name + ".json"));
-        return [name, {...bundle, data:Buffer.from(bundle.data).toString("base64")}];
-      })),
       blank: read(samples + "/blank.hwpx").toString("base64"),
       sample: read(samples + "/editor.hwpx").toString("base64"),
       facts: JSON.parse(read(samples + "/editor.json")),
@@ -313,7 +309,7 @@ try {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
     assert.equal(await page.$eval("#check-open", el => el.textContent), "점검");
     console.log("check panel, navigation, edit, save, clear and stale reply passed", shared ? "shared" : "stub");
-    const fixtures = await page.evaluate(() => ({chats:__docStub.chats,auc:__docStub.auc, blank:__docStub.blank, facts:__docStub.facts}));
+    const fixtures = await page.evaluate(() => ({auc:__docStub.auc, blank:__docStub.blank, facts:__docStub.facts}));
     await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
     await page.reload();
     await page.evaluate(data => Object.assign(__docStub, data), {
@@ -433,11 +429,6 @@ try {
     await click("#ask-no");
     assert.equal(await page.evaluate(() => __docStub.closed || 0), 0);
     await menu("ai");
-    const chat = async input => {
-      await visible("#chat-input:enabled");
-      await page.type("#chat-input", input);
-      await page.keyboard.press("Enter");
-    };
     await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
     // The dialog can move as chat bubbles reflow. Target the checkbox by
     // keyboard so a stale pointer coordinate cannot silently miss the toggle.
@@ -446,26 +437,6 @@ try {
       await checkbox.press("Space");
       assert.equal(await checkbox.evaluate(el => el.checked), expected);
     };
-    await toggleMotion(true);
-    await page.setViewport({width:1100,height:728});
-    await page.evaluate(() => { __docStub.chat = "b"; __docStub.setDelay(0, 1500); });
-    await chat("회의 결과보고서 써 줘");
-    await page.waitForSelector(".staging[inert] iframe");
-    assert.equal(await page.$eval("#ai-pending", el => el.hidden), false);
-    await click("#ask-yes");
-    await visible("#ai[open] #chat-input:enabled");
-    await page.evaluate(() => __docStub.setDelay(0, 30));
-    const questionVisible = () => page.evaluate(() =>
-      ((doc, chat) => doc.right <= chat.left || doc.bottom <= chat.top)(
-        document.querySelector(".surface iframe").getBoundingClientRect(),
-        document.querySelector("#ai").getBoundingClientRect()) &&
-      ["#chat-log p:last-child", "#chat-input:enabled"].every(selector => {
-        const el = document.querySelector(selector);
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
-      }));
-    const writing = page.frames().find(f => f.url().startsWith(studio));
     const visiblePage = frame => frame.evaluate(() => {
       const view = document.querySelector("#scroll-container").getBoundingClientRect();
       const pages = [...document.querySelectorAll(".document-page-canvas")];
@@ -476,13 +447,138 @@ try {
       if (!visible || Math.abs(visible.getBoundingClientRect().top - view.top) > 16) return 0;
       return 1 + Math.floor(visible.offsetTop / visible.offsetHeight);
     });
-    assert.equal(await visiblePage(writing), 2);
-    await checkZoom(writing);
-    await writing.waitForSelector(".andomi-writing span", {visible:true, timeout:2000});
-    assert.equal(await visiblePage(writing), 2);
-    await checkCarets(1);
-    await writing.waitForSelector(".andomi-writing", {hidden:true, timeout:6000});
-    assert.equal(await visiblePage(writing), 2);
+    const flows = Object.fromEntries(["gongmun","report","report_b","yoji","fast","retry"].map(name =>
+      [name,JSON.parse(read(samples + "/flow-" + name + ".json"))]));
+    const setup = async (flow,delay = 100) => page.evaluate((flow,delay) => {
+      __docStub.flow = flow;
+      __docStub.setDelay(0,delay);
+    },flow,delay);
+    const draftCount = () => page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_draft").length);
+    const sendText = async value => {
+      await visible("#chat-input:enabled");
+      await page.focus("#chat-input");
+      await page.keyboard.sendCharacter(value);
+      await page.keyboard.press("Enter");
+    };
+    const hit = selector => page.$eval(selector, el => {
+      const r = el.getBoundingClientRect();
+      return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2) === el;
+    });
+    const summary = async (flow,delay) => {
+      const before = await draftCount();
+      await setup(flow,delay);
+      await sendText(flow.steps[0].action.text);
+      await page.waitForSelector("#turn .recommended:enabled",{visible:true,timeout:2500});
+      assert.equal(await page.$eval("#turn strong",el => el.textContent),"어떤 문서로 만들까요?");
+      assert(await page.$eval(".recommended",el => el === document.activeElement));
+      await click(".recommended");
+      await visible("#chat-skip:enabled");
+      assert.equal(await page.$$eval("#turn strong",els => els.length),1);
+      for (const [width,height,deviceScaleFactor] of [[960,600,1],[960,600,1.5],[1100,728,1]]) {
+        await page.setViewport({width,height,deviceScaleFactor});
+        assert(await hit("#turn strong") && await hit("#chat-input"));
+      }
+      await click("#turn button");
+      if (flow.draft.document.type === "gongmun") {
+        await visible("#chat-skip:enabled");
+        assert.match(await page.$eval("#turn strong",el => el.textContent),/첨부/);
+        await sendText(flow.steps[3].action.text);
+      }
+      await visible("#turn .primary:enabled");
+      assert.equal(await page.$eval("#turn strong",el => el.textContent),"이렇게 쓰겠습니다");
+      assert.equal(await draftCount(),before);
+    };
+    const confirm = async () => {
+      await click("#turn .primary:enabled");
+      await click("#ask[open] #ask-yes");
+      await visible("#draft-sheet");
+    };
+    const complete = async (expected,writing = false) => {
+      await visible("#ai[open] #chat-input:enabled");
+      assert.equal(await page.$("#draft-sheet"),null);
+      assert.equal(await page.$("#turn strong"),null);
+      assert.match(await page.$eval("#chat-log p:last-child",el => el.textContent),/한글에서 채울 칸/);
+      const frame = await (await visible(".surface:not(.staging) iframe")).contentFrame();
+      assert.equal(await visiblePage(frame),expected);
+      await checkZoom(frame);
+      if (!writing) assert.equal(await frame.$(".andomi-writing"),null);
+      return frame;
+    };
+    // Exercise alternative actions against the same Rust states without generating a file.
+    await summary(flows.gongmun);
+    for (const [kind,label] of [["change","제목 변경"],["skip","모름"],["fast","바로 만들기"]]) {
+      if (kind !== "change") {
+        await click("#ai-reset");
+        await sendText(flows.gongmun.steps[0].action.text);
+        await click("#turn .recommended:enabled");
+        await visible("#chat-skip:enabled");
+      }
+      await page.evaluate(() => { __docStub.failNext.docs_flow_step = "auc_privacy"; });
+      if (kind === "change") await sendText(label);
+      else await click(kind === "skip" ? "#chat-skip" : "#turn button:last-child");
+      await visible("#chat-input:enabled");
+      assert.deepEqual(await page.evaluate(() => __docStub.calls.at(-1).args.action),
+        kind === "change" ? {kind,text:label} : {kind});
+      assert.match(await page.$eval("#chat-log p:last-child",el => el.textContent),/이름·전화·이메일/);
+    }
+    await click("#ai-reset");
+    const delayed = structuredClone(flows.gongmun);
+    delayed.events.find(e => e.event.kind === "block").after = 2000;
+    await summary(delayed,700);
+    await click("#turn .primary");
+    await click("#ask-no");
+    assert.equal(await draftCount(),0);
+    await toggleMotion(true);
+    await page.evaluate(() => {
+      document.querySelector("#ask-yes").addEventListener("click", () => {
+        window.confirmedAt = performance.now();
+      }, {once:true});
+    });
+    await confirm();
+    const growth = await page.evaluate(async () => {
+      const snapshot = () => [...document.querySelectorAll(".draft-pen")].map(p => {
+        const r = document.createRange();
+        r.selectNodeContents(p.previousElementSibling);
+        const end = r.getBoundingClientRect().right;
+        const rect = p.getBoundingClientRect();
+        return {y:rect.top,gap:Math.abs(end-rect.left),length:p.parentNode.textContent.length,node:p.parentNode};
+      });
+      await new Promise(r => setTimeout(r,70));
+      const first = snapshot();
+      const latency = performance.now()-window.confirmedAt;
+      await new Promise(r => setTimeout(r,300));
+      return [new Set(first.filter(p => p.gap <= 3 && p.length && p.node.textContent.length > p.length).map(p => p.y)).size,
+        latency];
+    });
+    assert(growth[0] >= 3 && growth[1] < 700, "U4: " + growth);
+    await page.evaluate(() => {
+      const id = __docStub.calls.find(c => c.cmd === "docs_draft").args.id;
+      const block = {kind:"block",role:"box",runs:[["무시",false]],path:["fake"]};
+      for (const [key,seq] of [["other",300],[id,0],[id,-1]]) __docStub.emit("docs://draft",{...block,id:key,seq});
+      window.late = () => __docStub.emit("docs://draft",{...block,id,seq:999});
+    });
+    await page.waitForFunction(() => document.querySelector("#draft-sheet .text")?.textContent.includes("풋살장 이용"),{timeout:3500});
+    assert.equal(await page.$("#draft-sheet .box"),null);
+    await complete(1);
+    await page.evaluate(() => late());
+    assert.equal(await page.$("#draft-sheet"),null);
+    await setup({...flows.gongmun,events:[]});
+    await sendText("제목 변경");
+    await visible("#draft-sheet");
+    await complete(1,true);
+    assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_draft").at(-1).args.revise.input),"제목 변경");
+    console.log("questions, summary, discard, preview, event ordering and revision passed");
+
+    await click("#ai-reset");
+    await summary({...flows.report_b,events:[]});
+    // At 1100×728 only the title fits above the fold. Include three body runs.
+    await page.setViewport({width:960,height:950});
+    await confirm();
+    const writing = await complete(2,true);
+    const pens = await writing.$$eval(".andomi-writing span",els => els.length);
+    assert(pens >= 3,"U10: " + pens);
+    await checkCarets(pens);
+    await writing.waitForSelector(".andomi-writing",{hidden:true,timeout:6000});
     const checkClosed = async (frame, expected) => {
       await frame.evaluate(() => {
         window.fitDone = false;
@@ -520,129 +616,57 @@ try {
     assert(await page.$eval("#check", el => el.hidden));
     assert.equal(await page.$eval("#check-open", el => el.textContent), "점검 " + (report.fix + report.review));
     assert((await page.$eval("#feedback", el => el.textContent)).includes("빨간 ○○ " + report.unfilled + "곳"));
-    // Approximate the maximized client area after taskbar and title bar.
     for (const [width,height] of [[1092,540],[910,440]]) {
       await page.setViewport({width,height});
-      assert(await questionVisible());
-      assert.equal(await page.$eval(".surface", el => el.clientHeight), height - 62 - 90);
+      assert(await hit("#chat-input"));
+      assert.equal(await page.$eval(".surface",el => el.clientHeight),height - 62 - 90);
     }
-    await page.setViewport({width:960,height:600});
-    await page.emulateMediaFeatures([]);
-    console.log("new report_b writing motion passed");
-    assert.equal(await page.$eval("#chat-log p:last-child", el => el.textContent), "결정 사항 ○○에 무엇을 넣을까요?");
-    assert(await questionVisible());
-    await page.evaluate(() => { __docStub.chat = "answered"; });
     await toggleMotion(false);
-    await chat("시범 운영 결정");
-    await visible("#ai[open] #chat-input:enabled");
-    assert.deepEqual(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_ai_send").at(-1).args.conversation.focus.path),
-      ["sections", 0, "blocks", 0, "square"]);
-    assert.match(await page.$eval("#chat-log p:last-child", el => el.textContent), /장소 \[확인\]/);
-    await click("#chat-skip");
-    assert.match(await page.$eval("#chat-log p:last-child", el => el.textContent), /기획부 · 인원.*○○명/);
-    await click("#chat-skip");
-    assert(await page.$eval("#fill", el => el.hidden));
-    await page.setViewport({width:1880,height:980});
-    await page.evaluate(() => { __docStub.chat = "updated"; });
-    await chat("제목 변경");
-    await visible("#ai[open] #chat-input:enabled");
-    const updated = page.frames().find(f => f.url().startsWith(studio));
-    assert.equal(await updated.evaluate(() => window.__showBody), true);
-    assert.equal(await visiblePage(updated), 2);
-    assert.equal(await updated.$(".andomi-writing"), null);
-    await checkZoom(updated);
-    await checkClosed(updated, 2);
-    assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_ai_send").at(-1).args.conversation.previous.sections[0].blocks[0].square), "결정 사항 시범 운영 결정");
-    assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_chat_render").at(-1).args.document.title), "제목 변경");
-    await menu("ai");
-    const original = await page.$(".surface iframe");
-    await chat("blocked");
-    await visible("#chat-log .error");
-    assert.match(await page.$eval("#chat-log .error", el => el.textContent), /개인정보/);
-    assert.ok(await original.evaluate(el => el.isConnected));
-    assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_ai_consent" && c.args.agreed).length), 1);
-    await page.evaluate(() => { __docStub.failNext.docs_ai_send = "auc_json"; });
-    await chat("회의 보고서");
-    await page.waitForFunction(() => document.querySelector("#chat-input").value === "회의 보고서" &&
-      document.querySelector("#chat-log p:last-child").textContent.includes("문서 서식"));
-    assert.ok(await original.evaluate(el => el.isConnected));
-    await page.$eval("#chat-input", el => { el.value = ""; });
-    await page.evaluate(() => { __docStub.failNext.docs_ai_send = "ai_timeout"; });
-    await chat("시간 초과 시험");
-    await page.waitForFunction(() => document.querySelector("#chat-input").value === "시간 초과 시험" &&
-      document.querySelector("#chat-log p:last-child").textContent.includes("시간이 초과"));
-    assert.equal(await page.$(".staging"), null);
-    assert.ok(await original.evaluate(el => el.isConnected));
-    await page.$eval("#chat-input", el => { el.value = ""; });
-    await page.evaluate(() => __docStub.setDelay(0, 350));
-    await chat("취소 시험");
-    await page.waitForFunction(() => __docStub.sent === 6);
-    assert.equal(await page.$eval("#chat-input", el => el.value), "");
-    await click("#ai-abort");
-    assert.equal(await page.$(".staging"), null);
-    await new Promise(resolve => setTimeout(resolve, 450));
-    assert.ok(await original.evaluate(el => el.isConnected));
-    assert.equal(await page.$eval("#chat-input", el => el.value), "");
-    await page.keyboard.press("Escape");
-    console.log("chat question, generation, follow-up, privacy block and cancellation passed");
-    await menu("ai");
-    await page.evaluate(() => __docStub.setDelay(0, 400));
-    await chat("잠금 시험");
-    await page.waitForFunction(() => __docStub.sent === 7);
-    await page.evaluate(() => __docStub.emit("docs://cleared"));
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    assert.equal(await page.evaluate(() => document.querySelector("dialog[open]") === null), true);
-    assert.equal(await page.evaluate(() => document.querySelector("#chat-log").textContent), "");
-    await menu("ai");
-    await page.evaluate(() => {
-      __docStub.chat = "a";
-    });
-    await page.setViewport({width:960,height:600,deviceScaleFactor:1});
-    await toggleMotion(true);
-    await chat("내부 점검 계획 오후 2시 예산 1000만원");
-    await click("#ask-yes");
-    await visible("#ai[open] #chat-input:enabled");
-    const plain = page.frames().find(f => f.url().startsWith(studio));
-    assert.deepEqual({page:await visiblePage(plain), question:await questionVisible()}, {page:2, question:true});
-    await plain.waitForSelector(".andomi-writing span", {visible:true, timeout:2000});
-    await plain.waitForSelector(".andomi-writing", {hidden:true, timeout:6000});
-    assert.equal(await visiblePage(plain), 2);
-    await checkZoom(plain);
-    await checkClosed(plain, 2);
-    const expectQuestions = async patterns => {
-      for (const pattern of patterns) {
-        assert(await questionVisible());
-        assert.match(await page.$eval("#chat-log p:last-child", el => el.textContent), pattern);
-        await click("#chat-skip");
+    for (const name of ["report","yoji","retry","fast"]) {
+      await click("#ai-reset");
+      const flow = flows[name];
+      if (name === "fast") {
+        await setup(flow,500);
+        await sendText(flow.steps[0].action.text);
+        await click("#ask-yes");
+      } else {
+        await summary(flow,500);
+        if (name === "retry") await page.evaluate(() => {
+          const send = __docStub.emit;
+          __docStub.emit = (name,e) => {
+            send(name,e);
+            if (e?.kind === "restart") window.kept = document.querySelector("#draft-sheet .circle")?.textContent;
+          };
+        });
+        await confirm();
       }
-      assert.match(await page.$eval("#chat-log p:last-child", el => el.textContent), /빈 곳을 찾지 못했어요/);
-    };
-    await expectQuestions([/장소: ○○○/, /○까지 메일/, /추후 확정/, /^(?!.*(?:14:00|10,000|1차)).*17명.*8개소.*맞나요/]);
-    // Chromium can shrink a cross-origin frame to 640 CSS px at emulated
-    // 150% DPI. Test the 960px fit above and repeat navigation at high DPI.
-    await page.setViewport({width:960,height:600,deviceScaleFactor:1.5});
-    for (const [name, motion, expected] of [
-      ["a",true,2], ["a",false,2], ["yoji",false,1], ["gongmun",false,1],
-      ["yoji",true,1], ["gongmun",true,1],
-    ]) {
-      await page.evaluate(({name,motion}) => {
-        __docStub.chat = name;
-        document.querySelector("#chat-motion").checked = motion;
-      }, {name,motion});
-      await chat("다시 작성");
-      await visible("#ai[open] #chat-input:enabled");
-      const frame = page.frames().find(f => f.url().startsWith(studio));
-      assert.equal(await visiblePage(frame), expected, name);
-      if (motion) {
-        await frame.waitForSelector(".andomi-writing span", {visible:true, timeout:2000});
-        await frame.waitForSelector(".andomi-writing", {hidden:true, timeout:6000});
-      } else assert.equal(await frame.$(".andomi-writing"), null);
-      assert.equal(await visiblePage(frame), expected, name);
-      assert(await questionVisible());
-      console.log("Studio", name, "motion", motion, "page", expected);
-      await expectQuestions(name === "yoji" && !motion ? [/미정/, /부서.*빈칸/, /2026.*맞나요/] : []);
+      await visible("#draft-sheet :is(.circle,.dash)");
+      assert.equal(await page.$(".draft-pen"),null);
+      await complete(name === "report" ? 2 : 1);
+      if (name === "retry") assert.match(await page.evaluate(() => window.kept),/점검대상/);
     }
-    await page.setViewport({width:960,height:600,deviceScaleFactor:1});
+    await click("#ai-reset");
+    await summary(flows.yoji,0);
+    await page.evaluate(() => { window.previous = document.querySelector(".surface iframe"); });
+    for (const outcome of ["error","cancel","clear"]) {
+      await page.evaluate(outcome => {
+        __docStub.draftError = outcome === "error" ? "stream_interrupted" : null;
+        __docStub.holdDraft = new Promise(resolve => { window.resumeDraft = resolve; });
+      },outcome);
+      await confirm();
+      await page.waitForFunction(() => document.querySelector("#ai-progress").textContent.includes("확인한 내용"));
+      if (outcome === "cancel") await click("#ai-abort:enabled");
+      if (outcome === "clear") await page.evaluate(() => __docStub.emit("docs://cleared"));
+      await page.evaluate(() => resumeDraft());
+      await page.waitForSelector("#draft-sheet",{hidden:true});
+      assert(await page.evaluate(() => previous.isConnected),outcome);
+      if (outcome !== "clear") await visible("#turn .primary:enabled");
+    }
+    await new Promise(r => setTimeout(r,450));
+    assert(await page.evaluate(() => previous.isConnected));
+    assert.equal(await page.$eval("#chat-log",el => el.textContent),"");
+    assert.equal(await page.$("#ai[open]"),null);
+    assert.equal(await page.$("#turn strong"),null);
     await page.evaluate(() => __docStub.emit("docs://close"));
     await (await visible("#ask[open] #ask-yes:enabled")).press("Enter");
     await page.waitForFunction(() => __docStub.closed === 1);

@@ -1,3 +1,4 @@
+import * as sheet from "./draft-sheet.js";
 // Document content (conversation, responses, file names) lives
 // only in the DOM and in local variables: no web storage, no logging,
 // rendered as text. Full paths never reach this page.
@@ -16,7 +17,7 @@ const errors = {
   target_unsupported: "서식이 한 가지인 본문 문단 하나에 커서를 놓거나 문단 전체를 선택하세요. ○○가 있으면 먼저 채워 주세요.",
   studio: "편집기를 열지 못했어요. 오프라인 번들과 문서 형식을 확인하세요.",
   too_large: "한 번에 처리하기에 너무 커요. 나눠서 해 주세요.",
-  auc_privacy: "개인정보 검사에 걸렸어요. 이름·전화·이메일을 자리표시로 바꿔 주세요.",
+  auc_privacy: "이름·전화·이메일은 받지 않아요. 한글에서 직접 채우시면 됩니다.",
   auc_json: "AI 답변이 문서 서식과 맞지 않아 편집기를 그대로 두었어요. 요청에 요지·보고서·시행문 중 하나를 지정해 다시 보내세요.",
   auc_pages: "요지가 한 장을 넘어요. 내용을 줄이거나 사진 칸을 빼 주세요.",
   invalid_file: "열 수 없는 파일이에요. 암호나 배포용 문서인지 확인해 주세요.",
@@ -113,10 +114,6 @@ $("ask").addEventListener("cancel", (e) => {
   settleAsk(false);
 });
 
-const skipped = new Set();
-let focusField = null;
-let pendingFields = [];
-const supplied = new Set();
 function numbers(value) {
   return value.replace(/(\d),(?=\d{3}\b)/g, "$1")
     .replace(/(오전|오후)?\s*(\d{1,2})시(?:\s*(\d{1,2})분)?/g, (_, period, h, m) =>
@@ -127,76 +124,17 @@ function numbers(value) {
     .replace(/\d+\s*차/g, "")
     .match(/\d+(?:[.:]\d+)*/g)?.filter(n => n !== String(new Date().getFullYear())) || [];
 }
-function questionsFor(doc, suggestions) {
-  const blanks = [], inferred = [], checks = [];
-  function visit(value, path = [], context = "", column = "") {
-    if (typeof value === "string") {
-      const personal = /성명|이름|연락처|전화|이메일|전자우편|담당자|작성자|기안자|@/;
-      if (personal.test(column) || /메일/.test(column) || personal.test(value) ||
-          /^메일\s*[:：]/.test(value)) return;
-      const key = JSON.stringify([path, value]);
-      if (skipped.has(key)) return;
-      const name = path.at(-1);
-      if (!value.trim() && (["subtitle", "label", "when"].includes(name) ||
-          (name === "date" && doc.type !== "yoji"))) return;
-      const suggestion = suggestions.find(q => JSON.stringify(q.path) === JSON.stringify(path));
-      const labels = {title:"제목", dept:"부서", date:"날짜", receiver:"수신처",
-        sender:"발신처", purpose:"목적", summary:"요약", subtitle:"부제"};
-      const label = labels[path.at(-1)] || context;
-      const subject = (label ? label + " · " : "") + (value.trim() ? "‘" + value + "’" : "빈칸");
-      if (!value.trim() || /○|\[[^\]\n]{0,14}(확인|미정)\]|추후\s*확정/.test(value))
-        blanks.push({keys:[key], path, question:suggestion?.question || subject + "에 어떤 내용을 넣을까요?"});
-      else if (numbers(value).some(n => !supplied.has(n)))
-        checks.push({key, subject});
-      else if (suggestion)
-        inferred.push({keys:[key], path, question:suggestion.question});
-      return;
-    }
-    if (!value || typeof value !== "object") return;
-    for (const [name, child] of Object.entries(value)) {
-      if (["type", "style", "doc_no", "approvers", "cooperators"].includes(name)) continue;
-      const index = Array.isArray(value) ? Number(name) : name;
-      let label = value.title || context;
-      let field = "";
-      if (name === "rows" && Array.isArray(value.header)) label = value.header;
-      if (path.at(-2) === "rows" && Array.isArray(context)) {
-        field = context[index];
-        label = [index > 0 && value[0], field].filter(Boolean).join(" · ");
-      }
-      visit(child, [...path, index], label, field);
-    }
-  }
-  visit(doc);
-  const fields = [...blanks, ...inferred];
-  // A combined confirmation is a general edit, with no single focus path.
-  if (checks.length) {
-    const batch = checks.slice(0, 5);
-    fields.push({keys:batch.map(c => c.key),
-      question:batch.map(c => c.subject).join(" / ") + " — 요청에 없던 값이에요. 맞나요?"});
-  }
-  return fields.slice(0, 5);
-}
-function showField() {
-  focusField = pendingFields.shift();
-  $("fill").hidden = $("chat-skip").hidden = !focusField;
-  text($("fill"), focusField?.question || "");
-  bubble(focusField?.question || "빈 곳을 찾지 못했어요. 수정할 내용을 알려 주세요.");
-}
-$("chat-skip").onclick = () => {
-  focusField.keys.forEach(key => skipped.add(key));
-  bubble("이 항목은 그대로 둘게요.");
-  showField();
-  $("chat-input").focus();
-};
-let lastDocument = null;
-let generatedEditor = null;
+let flow = null, lastDocument = null, generatedEditor = null;
+const revisionNumbers = new Set();
+let draft = null;
+const turn = $("turn");
+const placeholder = $("chat-input").placeholder;
 function resetChat() {
-  skipped.clear();
-  supplied.clear();
-  pendingFields = [];
-  focusField = null;
-  $("fill").hidden = $("chat-skip").hidden = true;
-  text($("fill"), "");
+  flow = null;
+  revisionNumbers.clear();
+  turn.replaceChildren();
+  turn.hidden = $("chat-skip").hidden = true;
+  $("chat-input").placeholder = placeholder;
   lastDocument = generatedEditor = null;
   $("chat-input").value = "";
   $("chat-log").replaceChildren();
@@ -216,6 +154,10 @@ function bubble(content, cls = "") {
 }
 $("ai-reset").onclick = () => {
   resetChat();
+  if (!$("ai").matches(":modal")) {
+    $("ai").close();
+    $("ai").showModal();
+  }
   $("chat-input").focus();
 };
 $("chat-input").onkeydown = e => {
@@ -232,12 +174,150 @@ $("ai-form").onsubmit = e => {
   if (busy || aiWaiting || !aiReady()) return;
   const input = $("chat-input").value.trim();
   if (!input) return;
-  const focus = focusField?.path ? {path:focusField.path, question:focusField.question} : null;
-  requestAI({templateId:"chat", fields:{}, conversation:{previous:lastDocument, input, focus}});
+  const kind = !flow ? "start" : flow.phase === "confirm" ? "change" : "answer";
+  send({kind,text:input});
 };
+$("chat-skip").onclick = () => send({kind:"skip"},"모름");
+function send(action,label = action.text) {
+  if (!busy && !aiWaiting && aiReady()) requestAI({action,label});
+}
+function showTurn(t) {
+  turn.replaceChildren();
+  turn.hidden = false;
+  turn.scrollTop = 0;
+  $("chat-skip").hidden = t.kind !== "question" || t.topic === "type";
+  function button(label,action,primary = false) {
+    const b = make("button",primary ? "primary" : "",label);
+    b.onclick = () => send(action,t.draft && action.text === t.draft ? t.draft : label);
+    turn.append(b);
+    return b;
+  }
+  if (t.kind === "question") {
+    $("chat-input").placeholder = "답을 입력하세요";
+    turn.append(make("strong","",t.question),make("small","",t.why));
+    if (t.draft) turn.append(make("blockquote","",t.draft));
+    for (const option of t.options) {
+      const b = button(option.label + (option.recommended ? " · 추천" : ""),{kind:"answer",text:option.value});
+      if (option.recommended) b.className = "recommended";
+    }
+    if (t.draft) button("이대로",{kind:"answer",text:t.draft});
+    button("바로 만들기",{kind:"fast"});
+    return;
+  }
+  $("chat-input").placeholder = "바꿀 내용을 입력하세요";
+  const s = t.summary;
+  const table = make("table");
+  turn.append(make("strong","","이렇게 쓰겠습니다"), table);
+  function row(name,value) {
+    if (!value?.length) return;
+    table.insertRow().append(make("th","",name),make("td","",Array.isArray(value) ? value.join("\n") : value));
+  }
+  row("모양",[s.style && s.style.toUpperCase()+"형",s.shape,s.shape_reason].filter(Boolean));
+  row("제목",s.title);
+  row("부서",s.dept);
+  row("발신",s.sender);
+  row("수신",[s.receiver,...s.receivers].filter(Boolean));
+  row("항목 요지",s.items.map(i => [i.heading,i.gist].filter(Boolean).join(" · ")));
+  row("붙임",s.attachments.length ? s.attachments : "없음");
+  row("결재선",s.approvers.join(" → "));
+  row("협조",s.cooperators);
+  row("모르는 것",s.unknown);
+  row("기본값",s.assumed);
+  row("말씀하신 적이 없어 뺐어요",s.dropped);
+  button("이대로 만들기",{kind:"confirm"},true);
+}
+function deliver(notes) {
+  const supplied = new Set([flow.source,...flow.qa.map(q => q.answer)].flatMap(numbers));
+  const extra = new Set();
+  function visit(value) {
+    if (typeof value === "string") {
+      for (const n of numbers(value)) if (!supplied.has(n) && !revisionNumbers.has(n)) extra.add(n);
+    } else if (value && typeof value === "object") {
+      for (const child of Object.values(value)) visit(child);
+    }
+  }
+  visit(lastDocument);
+  const lists = [["제가 정한 부분",notes.decided],["한글에서 채울 칸",notes.fill]];
+  if (flow.fast) lists.reverse();
+  lists.push(["확인할 값",[...extra]]);
+  bubble(lists.filter(([,values]) => values.length).map(([title,values]) =>
+    title + "\n• " + values.join("\n• ")).join("\n\n") || "문서를 만들었어요.");
+}
+
+const stages = {thinking:"확인한 내용으로 쓰는 중…", writing:"본문을 쓰는 중…", rendering:"한글 문서로 만드는 중…"};
+function progress() {
+  text($("ai-progress"),draft.stage + " " + Math.floor((performance.now()-draft.started)/1000) + "초");
+}
+function onDraft({payload:e}) {
+  if (!draft || !draft.id || e.id !== draft.id || e.seq <= draft.seq) return;
+  draft.seq = e.seq;
+  if (e.kind === "stage") draft.stage = stages[e.stage];
+  if (e.kind === "block") {
+    draft.streamed = true;
+    sheet.block(e);
+  }
+  if (e.kind === "restart") sheet.restart();
+  progress();
+}
+async function advance({action,label},gen) {
+  const revise = lastDocument ? {previous:lastDocument,input:action.text} : null;
+  const result = revise ? {state:flow} : await invoke("docs_flow_step",{state:flow,action});
+  if (gen !== aiGen) return;
+  if (!revise && result.turn.kind !== "ready") {
+    flow = result.state;
+    acceptInput(label);
+    showTurn(result.turn);
+    return;
+  }
+  if (action.kind === "start" && !(await consentForAI(gen))) return;
+  const unchanged = generatedEditor && generatedEditor === editor && !(await editor.getDocumentState()).dirty;
+  if (gen !== aiGen) return;
+  if (!unchanged && !(await discard())) return;
+  if (gen !== aiGen) return;
+  const id = crypto.randomUUID();
+  draft = {id,seq:-1,started:performance.now(),stage:stages.thinking,streamed:false,timer:setInterval(progress,1000)};
+  progress();
+  if ($("ai").matches(":modal")) {
+    $("ai").close();
+    $("ai").show();
+  }
+  turn.hidden = $("chat-skip").hidden = true;
+  pendingStudio = stageStudio(true);
+  sheet.open(revise ? null : result.state.summary);
+  updateControls();
+  const done = await invoke("docs_draft",{id,state:result.state,revise});
+  if (gen !== aiGen) return;
+  draft.id = null;
+  draft.stage = "편집기에 문서를 여는 중…";
+  progress();
+  $("ai-abort").disabled = true;
+  await load(done.data,"generated",null,gen,done.start,sheet.finish(),revise || !draft.streamed);
+  if (gen !== aiGen) return;
+  flow = done.state;
+  lastDocument = done.document;
+  generatedEditor = editor;
+  turn.replaceChildren();
+  acceptInput(label);
+  $("chat-input").placeholder = "수정할 내용을 입력하세요";
+  if (revise) for (const n of numbers(revise.input)) revisionNumbers.add(n);
+  deliver(done.notes);
+  notify("AI 작성본을 열었어요. 이름·연락처·문서번호와 날짜를 확인하세요.");
+  autoCheck(done.data,"ai");
+}
 
 let pendingStudio;
 function finishAI() {
+  if (draft) {
+    clearInterval(draft.timer);
+    draft = null;
+    sheet.close();
+    if (!lastDocument) {
+      $("ai").close();
+      $("ai").showModal();
+      turn.hidden = !turn.childElementCount;
+      $("chat-skip").hidden = flow?.phase !== "ask";
+    }
+  }
   if (pendingStudio) {
     pendingStudio.next.remove();
     pendingStudio.ready.then(candidate => candidate?.destroy());
@@ -264,78 +344,52 @@ $("ai").oncancel = e => {
   }
 };
 
+async function consentForAI(gen) {
+  const consent = await invoke("docs_ai_consent", {agreed:false});
+  if (gen !== aiGen) return;
+  if (!consent.agreed) {
+    const ok = await ask("AI 사용 전에 한 번만 확인해 주세요",
+      "일정과 공문서 대화, AI 작성본, 요청한 문단을 " + consent.destination +
+      "에 전송합니다. 동의는 이 PC에 저장되며 이후 공문서 요청은 바로 전송됩니다.", "동의하고 계속", true);
+    if (!ok || gen !== aiGen) return;
+    if (!(await invoke("docs_ai_consent", {agreed:true})).agreed) throw "consent_required";
+  }
+  return gen === aiGen;
+}
+
 async function requestAI(args, batch = null) {
   if (aiWaiting || !aiReady()) return;
   const gen = ++aiGen;
-  const chat = args.templateId === "chat";
+  const chat = !!args.action;
   const panel = chat ? $("ai") : document.querySelector("footer");
-  const input = args.conversation?.input;
   aiWaiting = true;
   panel.append($("ai-pending"));
-  text($("ai-progress"), chat ? "AI가 초안을 작성하는 중…" : "문단 다듬는 중…");
+  text($("ai-progress"), chat ? "다음 단계를 준비하는 중…" : "문단 다듬는 중…");
   $("ai-pending").hidden = false;
   $("ai-pending").scrollIntoView({block:"nearest"});
   updateControls();
   notify("");
   try {
-    const consent = await invoke("docs_ai_consent", {agreed:false});
-    if (gen !== aiGen) return;
-    if (!consent.agreed) {
-      const ok = await ask("AI 사용 전에 한 번만 확인해 주세요",
-        "일정과 공문서 대화, AI 작성본, 요청한 문단을 " + consent.destination +
-        "에 전송합니다. 동의는 이 PC에 저장되며 이후 공문서 요청은 바로 전송됩니다.", "동의하고 계속", true);
-      if (!ok || gen !== aiGen) return;
-      if (!(await invoke("docs_ai_consent", {agreed:true})).agreed) throw "consent_required";
-    }
-    if (gen !== aiGen) return;
+    // The first step runs locally. Ask for consent only when AI may be used.
+    if (args.action?.kind !== "start" && !(await consentForAI(gen))) return;
     if (batch) return await collectChanges(batch, gen);
-    if (chat) {
-      acceptInput(input);
-      pendingStudio = stageStudio(true);
-      $("ai-pending").scrollIntoView({block:"nearest"});
-    }
+    if (chat) return await advance(args,gen);
     const result = await invoke("docs_ai_send", args);
     if (gen !== aiGen) return;
-    if (!chat) {
-      if (!proposal || !result.replacement) throw "invalid_response";
-      proposal.command.replacement = result.replacement;
-      $("review").hidden = true;
-      text($("apply"), "바꾸기");
-      showChanges(proposal.text, result.replacement);
-    } else {
-      if (!result.document) throw "invalid_response";
-      text($("ai-progress"), "문서 만드는 중…");
-      const {data, start} = await invoke("docs_chat_render", {document:result.document});
-      if (gen !== aiGen) return;
-      const unchanged = generatedEditor && generatedEditor === editor && !(await editor.getDocumentState()).dirty;
-      if (gen !== aiGen) return;
-      if (!unchanged && !(await discard())) return;
-      if (gen !== aiGen) return;
-      $("ai-abort").disabled = true;
-      text($("ai-progress"), "편집기에 문서를 여는 중…");
-      await load(data, "generated", null, gen, start);
-      if (gen !== aiGen) return;
-      lastDocument = result.document;
-      generatedEditor = editor;
-      for (const n of numbers(input)) supplied.add(n);
-      if (focusField) focusField.keys.forEach(key => skipped.add(key));
-      pendingFields = questionsFor(lastDocument, result.questions || []);
-      if ($("ai").matches(":modal")) $("ai").close();
-      if (!$("ai").open) $("ai").show();
-      showField();
-      notify("AI 작성본을 열었어요. 이름·연락처·문서번호와 날짜를 확인하세요.");
-      autoCheck(data, "ai");
-    }
+    if (!proposal || !result.replacement) throw "invalid_response";
+    proposal.command.replacement = result.replacement;
+    $("review").hidden = true;
+    text($("apply"), "바꾸기");
+    showChanges(proposal.text, result.replacement);
   } catch (e) {
     if (gen !== aiGen) return;
     if (chat) {
-      if (["auc_json", "ai_timeout"].includes(codeOf(e))) $("chat-input").value = input;
       bubble(message(codeOf(e)), "error");
     } else notify(message(codeOf(e)), true);
   } finally {
     if (gen === aiGen) {
       finishAI();
-      if (chat && $("ai").open) $("chat-input").focus();
+      if (chat && $("ai").open) (turn.querySelector(".recommended") || $("chat-input")).focus();
     }
   }
 }
@@ -472,14 +526,17 @@ function updateControls() {
   });
   $("undo").disabled = blocked || !receipt;
   $("chat-send").disabled = blocked || !aiReady();
-  $("chat-input").disabled = $("ai-reset").disabled = $("chat-skip").disabled = blocked;
+  $("chat-input").disabled = $("ai-reset").disabled = blocked;
+  $("chat-skip").disabled = blocked || !aiReady();
   for (const el of document.querySelectorAll("#ai [data-cancel]")) el.disabled = blocked;
   for (const id of ["ai-form", "workspace"]) $(id).setAttribute("aria-busy", String(aiWaiting));
   $("ai-key-note").hidden = aiReady();
   $("save-file").disabled = blocked;
   $("apply").disabled = blocked || !proposal || (proposal.changes ? !proposal.changes.some(c => c.include) : proposal.text === proposal.command.replacement);
   $("filename").textContent = editor ? (modified ? "● " : "") + (file?.name || "새 문서.hwpx") : "";
-  $("workspace").inert = blocked;
+  $("workspace").inert = blocked && !draft;
+  if (surface) surface.inert = blocked;
+  for (const b of turn.querySelectorAll("button")) b.disabled = blocked || !aiReady();
   checkPanel.inert = blocked;
 }
 function operation(fn) {
@@ -522,8 +579,10 @@ writingMotion.checked = !matchMedia("(prefers-reduced-motion: reduce)").matches;
 try {
   const saved = localStorage.getItem("writing-motion");
   if (saved !== null) writingMotion.checked = saved === "true";
+  else $("motion-note").hidden = writingMotion.checked;
 } catch { /* Per-window preference when storage is disabled. */ }
 writingMotion.onchange = () => {
+  $("motion-note").hidden = true;
   try { localStorage.setItem("writing-motion", String(writingMotion.checked)); } catch {}
 };
 
@@ -563,7 +622,7 @@ function stageStudio(chat) {
 }
 
 // Keep the original editor and its Rust write target until loading succeeds.
-async function load(data, kind, source = null, generation = null, start = null) {
+async function load(data, kind, source = null, generation = null, start = null, finished = null, animate = true) {
   const started = performance.now();
   const staged = generation !== null ? pendingStudio : null;
   if (staged) pendingStudio = null;
@@ -576,7 +635,7 @@ async function load(data, kind, source = null, generation = null, start = null) 
   }
   try {
     if (!candidate || (generation !== null && generation !== aiGen)) throw "studio";
-    next.inert = false;
+    next.inert = generation !== null;
     await candidate.loadFile(decode(data), source?.name || "새 문서.hwpx", { skipUnsavedGuard: true });
     if (generation !== null && generation !== aiGen) throw "cancelled";
     await invoke("docs_file_close", { acceptOpen: !!source });
@@ -593,8 +652,10 @@ async function load(data, kind, source = null, generation = null, start = null) 
       await candidate.focusTarget({kind:"body_paragraph", ...start, charOffset:0, length:0});
     } catch { /* Keep the document usable if navigation fails. */ }
   }
-  if (kind === "generated" && (start || writingMotion.checked)) {
-    const message = start ? (writingMotion.checked ? "andomi-writing-body" : "andomi-show-body") : "andomi-writing";
+  await finished;
+  const motion = animate && writingMotion.checked;
+  if (kind === "generated" && (start || motion)) {
+    const message = start ? (motion ? "andomi-writing-body" : "andomi-show-body") : "andomi-writing";
     await prepareView(frame, message, start ? 6000 : 1000);
   }
   if (generation !== null && generation !== aiGen) {
@@ -965,6 +1026,7 @@ function clearAll() {
 async function start() {
   document.body.inert = true;
   await listen("docs://cleared", clearAll);
+  await listen("docs://draft",onDraft);
   await listen("docs://close", nativeClose);
   await listen("docs://status", (e) => {
     status = e.payload;

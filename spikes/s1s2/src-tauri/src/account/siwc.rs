@@ -451,18 +451,25 @@ pub(super) fn action(action: &str) -> Result<()> {
     a.tokens = Some(t);
     store.save(&a)
 }
-pub(super) fn send(
-    message: &str,
-    max: usize,
-    idle_seconds: u64,
-    active: impl Fn() -> bool,
-) -> Result<String> {
-    infer(message, max, idle_seconds.max(120), active, None)
+use super::Request;
+pub(super) fn send(request: Request<'_>, active: impl Fn() -> bool) -> Result<String> {
+    infer(request, active, None)
 }
 
 pub(super) fn diagnose() -> [&'static str; 3] {
     let mut step = 0;
-    let result = infer(crate::trial_ai::PROMPT, 8192, 120, || true, Some(&mut step));
+    let result = infer(
+        Request {
+            message: crate::trial_ai::PROMPT,
+            instructions: "",
+            max: 8192,
+            idle_seconds: 120,
+            ask: false,
+            on_text: &mut |_| {},
+        },
+        || true,
+        Some(&mut step),
+    );
     let mut report = ["skipped"; 3];
     report[..step].fill("ok");
     report[step] = result.err().unwrap_or("ok");
@@ -489,14 +496,14 @@ struct ModelChoice {
     client: String,
     slug: String,
     selected: Instant,
+    levels: Option<Vec<String>>,
+    rejected: bool,
 }
 
 static MODEL: std::sync::Mutex<Option<ModelChoice>> = std::sync::Mutex::new(None);
 
 fn infer(
-    message: &str,
-    max: usize,
-    idle_seconds: u64,
+    request: Request<'_>,
     active: impl Fn() -> bool,
     mut diagnosis: Option<&mut usize>,
 ) -> Result<String> {
@@ -504,7 +511,7 @@ fn infer(
     let (store, mut a) = Store::open()?;
     // Use the blocking client's per-read idle timeout for generation.
     // A request-level deadline would also cut off an active SSE stream.
-    let http = client(idle_seconds)?;
+    let http = client(request.idle_seconds.max(120))?;
     let t = a.tokens.as_mut().ok_or(LOGIN)?;
     ai_http::timing("account", setup);
     if diagnosis.is_some() || t.expires_at <= now() + 60 {
@@ -539,7 +546,7 @@ fn infer(
             && m.client == a.client
             && m.selected.elapsed() < Duration::from_secs(300)
     });
-    let model = if let Some(choice) = cached {
+    let mut model = if let Some(choice) = cached {
         ai_http::timing("models_cached", lookup);
         choice
     } else {
@@ -562,6 +569,16 @@ fn infer(
             client: a.client,
             slug: model.to_owned(),
             selected: Instant::now(),
+            rejected: false,
+            levels: catalog["models"]
+                .as_array()
+                .and_then(|a| a.iter().find(|m| m["slug"] == model))
+                .and_then(|m| m["supported_reasoning_levels"].as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().or(v["effort"].as_str()).map(str::to_owned))
+                        .collect()
+                }),
         }
     };
     if let Some(step) = diagnosis {
@@ -570,17 +587,74 @@ fn infer(
     if !active() {
         return Err("cancelled");
     }
+    let result = responses(
+        &http,
+        &format!("{API}/responses"),
+        token,
+        &mut model,
+        request,
+        active,
+    );
+    if result.is_ok() {
+        *MODEL.lock().unwrap() = Some(model)
+    }
+    result
+}
+fn responses(
+    http: &Client,
+    url: &str,
+    token: &str,
+    model: &mut ModelChoice,
+    request: Request<'_>,
+    active: impl Fn() -> bool,
+) -> Result<String> {
     let sent = Instant::now();
-    let r = ai_http::send(
-        http.post(format!("{API}/responses"))
-            .bearer_auth(token)
-            .json(&json!({
-            "model":model.slug,"input":[{"role":"user","content":message}],"stream":true,"store":false
-            })),
-    ).and_then(checked_status).inspect_err(|_| ai_http::timing("response_failed", sent))?;
+    let mut body = json!({"model":model.slug,"input":[{"role":"user","content":request.message}],"stream":true,"store":false});
+    if !request.instructions.is_empty() {
+        body["instructions"] = json!(request.instructions);
+        if !model.rejected {
+            let effort = match &model.levels {
+                None => Some("low"),
+                Some(levels) => ["none", "minimal", "low"]
+                    .into_iter()
+                    .find(|e| (request.ask || *e == "low") && levels.iter().any(|s| s == e)),
+            };
+            if let Some(e) = effort {
+                body["reasoning"] = json!({"effort":e})
+            }
+        }
+    }
+    let r = loop {
+        if !active() {
+            return Err("cancelled");
+        }
+        let r = ai_http::send(http.post(url).bearer_auth(token).json(&body))
+            .inspect_err(|_| ai_http::timing("response_failed", sent))?;
+        let status = r.status().as_u16();
+        if status == 200 {
+            break r;
+        }
+        let code = ai_http::error_body(r);
+        if status == 400
+            && body.get("reasoning").is_some()
+            && matches!(
+                code.as_str(),
+                "subscription_sharing_unsupported_capability"
+                    | "unsupported_value"
+                    | "unsupported_parameter"
+            )
+        {
+            body.as_object_mut().unwrap().remove("reasoning");
+            model.rejected = true;
+            ai_http::timing("effort_rejected", sent);
+            continue;
+        }
+        ai_http::timing("response_failed", sent);
+        return Err(failure(&code, status));
+    };
     let id = ai_http::request_id(&r);
     ai_http::timing("headers", sent);
-    let result = stream(r, max, &id).inspect_err(|error| {
+    let result = stream(r, request.max, &id, active, request.on_text).inspect_err(|error| {
         if matches!(
             *error,
             "ai_timeout"
@@ -593,16 +667,23 @@ fn infer(
         }
     });
     ai_http::timing("response_total", sent);
-    if result.is_ok() {
-        *MODEL.lock().unwrap() = Some(model);
-    }
+
     result
 }
-fn stream(input: impl Read, max: usize, id: &str) -> Result<String> {
+fn stream(
+    input: impl Read,
+    max: usize,
+    id: &str,
+    active: impl Fn() -> bool,
+    on_text: &mut dyn FnMut(&str),
+) -> Result<String> {
     let mut waiting = Instant::now();
     let mut first = Some(waiting);
     let mut out = String::new();
     for line in BufReader::new(input.take(16 * 1024 * 1024)).lines() {
+        if !active() {
+            return Err("cancelled");
+        }
         let line = line.map_err(ai_http::interrupted).inspect_err(|error| {
             if *error == "ai_timeout" {
                 ai_http::timing(
@@ -634,9 +715,17 @@ fn stream(input: impl Read, max: usize, id: &str) -> Result<String> {
                 if let Some(start) = first.take() {
                     ai_http::timing("headers_to_delta", start);
                 }
-                out.push_str(v["delta"].as_str().ok_or(BAD)?);
+                let delta = v["delta"].as_str().ok_or(BAD)?;
+                out.push_str(delta);
                 if out.len() > max {
                     return Err(BAD);
+                }
+                if !active() {
+                    return Err("cancelled");
+                }
+                on_text(delta);
+                if !active() {
+                    return Err("cancelled");
                 }
             }
             Some("response.completed") => {
@@ -726,7 +815,7 @@ mod tests {
                 .build()
                 .unwrap();
             let r = ai_http::send(http.get(format!("http://{addr}"))).unwrap();
-            let result = stream(r, 8, "");
+            let result = stream(r, 8, "", || true, &mut |_| {});
             drop(tx);
             server.join().unwrap();
             assert_eq!(
@@ -739,11 +828,137 @@ mod tests {
     #[test]
     fn only_complete_streams() {
         let text = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n";
-        assert_eq!(stream(text.as_bytes(), 5, ""), Err("stream_interrupted"));
+        assert_eq!(
+            stream(text.as_bytes(), 5, "", || true, &mut |_| {}),
+            Err("stream_interrupted")
+        );
         let failed=text.to_owned()+"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}}\n";
-        assert_eq!(stream(failed.as_bytes(), 5, ""), Err("gpt_limit"));
+        assert_eq!(
+            stream(failed.as_bytes(), 5, "", || true, &mut |_| {}),
+            Err("gpt_limit")
+        );
         let done = text.to_owned() + "data: {\"type\":\"response.completed\"}\n";
-        assert_eq!(stream(done.as_bytes(), 5, ""), Ok("ok".into()));
-        assert_eq!(stream(done.as_bytes(), 1, ""), Err(BAD));
+        assert_eq!(
+            stream(done.as_bytes(), 5, "", || true, &mut |_| {}),
+            Ok("ok".into())
+        );
+        assert_eq!(
+            stream(done.as_bytes(), 1, "", || true, &mut |_| {}),
+            Err(BAD)
+        );
+    }
+    #[test]
+    fn response_wire_retry_and_cancellation() {
+        use std::sync::mpsc;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/responses", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            for (i, status) in [400, 200, 200, 401, 429, 200].into_iter().enumerate() {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut input = BufReader::new(&socket);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert!(input.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap()
+                    }
+                }
+                let mut bytes = vec![0; length];
+                input.read_exact(&mut bytes).unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["instructions"], "rules");
+                assert_eq!(body["input"], json!([{"role":"user","content":"data"}]));
+                assert_eq!(body["stream"], true);
+                assert_eq!(body["store"], false);
+                assert!(body.get("max_output_tokens").is_none());
+                if i == 0 {
+                    assert_eq!(body["reasoning"]["effort"], "minimal")
+                } else if i <= 2 {
+                    assert!(body.get("reasoning").is_none())
+                } else {
+                    assert_eq!(body["reasoning"]["effort"], "low")
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 {status} Test\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                if status != 200 {
+                    socket
+                        .write_all(br#"{"error":{"code":"unsupported_value"}}"#)
+                        .unwrap();
+                    continue;
+                }
+                for delta in ["a", "b"] {
+                    writeln!(
+                        socket,
+                        "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"{delta}\"}}\n"
+                    )
+                    .unwrap();
+                    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), delta);
+                    if i == 5 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if i != 5 {
+                    socket
+                        .write_all(b"data: {\"type\":\"response.completed\"}\n")
+                        .unwrap()
+                }
+            }
+        });
+        let http = ai_http::builder(Duration::from_secs(5))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let mut model = ModelChoice {
+            subject: String::new(),
+            client: String::new(),
+            slug: "mini".into(),
+            levels: Some(vec!["low".into(), "minimal".into()]),
+            selected: Instant::now(),
+            rejected: false,
+        };
+        for (i, want) in [
+            Ok("ab"),
+            Ok("ab"),
+            Err(LOGIN),
+            Err("gpt_limit"),
+            Err("cancelled"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i == 2 {
+                model.rejected = false
+            }
+            let active = std::cell::Cell::new(true);
+            let result = responses(
+                &http,
+                &url,
+                "test",
+                &mut model,
+                Request {
+                    message: "data",
+                    instructions: "rules",
+                    max: 16,
+                    idle_seconds: 5,
+                    ask: i < 2,
+                    on_text: &mut |delta| {
+                        tx.send(delta.to_owned()).unwrap();
+                        active.set(i != 4)
+                    },
+                },
+                || active.get(),
+            );
+            assert_eq!(result, want.map(str::to_owned));
+        }
+        worker.join().unwrap();
     }
 }

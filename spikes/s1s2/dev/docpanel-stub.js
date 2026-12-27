@@ -30,6 +30,12 @@
     for (const k of got) if (!allowed.includes(k)) throw "stub_contract:" + k;
     for (const k of required) if (!(k in (args || {}))) throw "stub_contract_missing:" + k;
   };
+  function same(a,b) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+    return Array.isArray(a) === Array.isArray(b) && Object.keys(a).length === Object.keys(b).length &&
+      Object.keys(a).every(k => Object.hasOwn(b,k) && same(a[k],b[k]));
+  }
   const handlers = {
     docs_status: a => (keys(a, []), {...stub.status}),
 
@@ -60,21 +66,39 @@
       if (agreed) stub.agreed = true;
       return {agreed:!!stub.agreed, destination:"AI"};
     },
-    docs_chat_render: ({document}) => {
-      if (document.title === "blocked") throw "auc_privacy";
-      const {data, start} = stub.chats[stub.chat];
-      if (JSON.stringify(document) !== JSON.stringify(stub.chats[stub.chat].document)) throw "invalid_input";
-      return {data, start};
+    docs_flow_step: args => {
+      keys(args,["state","action"]);
+      const steps = stub.flow.steps;
+      const index = steps.findIndex((step,i) =>
+        same(args.state,i ? steps[i-1].result.state : null) && same(args.action,step.action));
+      if (index < 0) throw "stub_contract";
+      return structuredClone(steps[index].result);
+    },
+    docs_draft: async args => {
+      keys(args,["id","state","revise"]);
+      const {id,state,revise} = args;
+      const {steps,events,draft} = stub.flow;
+      if (!stub.agreed) throw "consent_required";
+      if (!/^[a-f0-9-]{36}$/.test(id)) throw "stub_contract";
+      if (revise !== null) {
+        keys(revise,["previous","input"]);
+        if (!same(state,draft.state) || !same(revise.previous,draft.document) || !revise.input) throw "stub_contract";
+      } else if (!same(state,steps.at(-1).result.state) || state.phase !== "draft") throw "stub_contract";
+      const {draftError,holdDraft} = stub;
+      if (holdDraft) await holdDraft;
+      for (const {after,event} of events) {
+        if (after) await wait(after);
+        stub.emit("docs://draft",{...event,id});
+      }
+      await wait(sendDelay);
+      if (draftError) throw draftError;
+      return structuredClone(draft);
     },
     docs_ai_send: async p => {
       if (!stub.agreed) throw "consent_required";
       stub.sent = (stub.sent || 0) + 1;
       await wait(sendDelay);
-      if (p.templateId === "chat") {
-        if (p.conversation.input === "blocked") throw "auc_privacy";
-        const {document, questions} = stub.chats[stub.chat];
-        return {document, questions};
-      }
+      keys(p,["templateId","fields","selection"]);
       if (p.templateId==="polish") return {replacement:"시설을 점검합니다."};
       throw "invalid_input";
     },

@@ -6,6 +6,7 @@
     <title>안도미 · 공문서 도우미</title>
     <link rel="stylesheet" href="docpanel.css" />
     <link rel="stylesheet" href="progress.css">
+    <link rel="stylesheet" href="draft-sheet.css">
     <script src="docpanel.js" type="module"></script>
   </head>
   <body>
@@ -64,7 +65,6 @@
       <small>무늬로 찾아 놓치거나 잘못 짚을 수 있어요. 점검은 이 PC에서만 해요.</small>
     </aside>
     <footer>
-      <button id="fill" data-action="ai" hidden></button>
       <span id="feedback" role="status"></span>
       <span id="ai-pending" hidden>
         <span class="working" id="ai-progress" role="status"></span>
@@ -91,8 +91,9 @@
         AI 대화를 쓰려면 말풍선 &gt; 설정에서 AI를 연결해 주세요.
       </p>
       <p class="note">요지·공문·보고서에 담을 내용을 알려 주세요. 개인정보·내부 문서·인증 정보는 입력하지 마세요.</p>
-      <label><input type="checkbox" id="chat-motion"> 작성 모션 보기</label>
+      <label><input type="checkbox" id="chat-motion"> 작성 모션 보기 <small id="motion-note" hidden>Windows 애니메이션 효과가 꺼져 있어 꺼 두었어요</small></label>
       <div id="chat-log" role="log" aria-label="문서 작성 대화"></div>
+      <div id="turn" aria-live="polite" hidden></div>
       <form id="ai-form" autocomplete="off">
         <textarea id="chat-input" aria-label="작성 또는 수정 요청" rows="3" maxlength="6000"
           placeholder="어제 회의 결과보고서를 만들어 줘. 안건은… (Shift+Enter로 줄 바꿈)"></textarea>
@@ -101,7 +102,7 @@
           <button type="button" id="ai-reset">새 대화</button>
           <button type="button" data-cancel>닫기</button>
           <button type="submit" id="chat-send" class="primary">보내기</button>
-          <button type="button" id="chat-skip" hidden>건너뛰기</button>
+          <button type="button" id="chat-skip" hidden>모름</button>
         </div>
       </form>
     </dialog>
