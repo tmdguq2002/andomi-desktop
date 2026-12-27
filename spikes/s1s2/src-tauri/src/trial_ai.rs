@@ -616,7 +616,8 @@ const DOCUMENT: Limits = Limits {
     chars: 16000,
     tokens: 4096,
     bytes: 128 * 1024,
-    seconds: 90,
+    // Long drafts can be silent during reasoning, including before headers.
+    seconds: 300,
 };
 
 #[cfg(test)]
@@ -758,7 +759,7 @@ fn probe(
         validate_input(message, key, limits)?;
         if session.provider.account() {
             drop(session);
-            return crate::account::send(message, limits.bytes, || {
+            return crate::account::send(message, limits.bytes, limits.seconds, || {
                 active() && ai.session.lock().is_ok_and(|s| s.generation == generation)
             });
         }
@@ -774,7 +775,11 @@ fn probe(
     let again = (limits.chars != DOCUMENT.chars)
         .then(|| request.try_clone())
         .flatten();
-    let mut response = request.send().map_err(crate::ai_http::transport)?;
+    let started = std::time::Instant::now();
+    let mut response = crate::ai_http::send(request)?;
+    if limits.chars == DOCUMENT.chars {
+        crate::ai_http::timing("key_headers", started);
+    }
     let header = response
         .headers()
         .get(reqwest::header::RETRY_AFTER)
@@ -798,8 +803,13 @@ fn probe(
         return Err(error);
     }
     let id = crate::ai_http::request_id(&response);
-    check_reply(provider, response, limits)
-        .inspect_err(|error| crate::ai_http::log(status, error, &id))
+    let body = std::time::Instant::now();
+    check_reply(provider, response, limits).inspect_err(|error| {
+        if *error == "ai_timeout" {
+            crate::ai_http::timing("key_body_timeout", body);
+        }
+        crate::ai_http::log(status, error, &id)
+    })
 }
 
 /// A 429 whose `Retry-After` asks for at most 5 seconds is sent once more:
@@ -934,7 +944,7 @@ mod tests {
         );
         assert_eq!(validate_input(&message, "key", CHAT), Err("invalid_input"));
         assert_eq!(request_payload(&message, DOCUMENT)["max_tokens"], 4096);
-        assert_eq!(DOCUMENT.seconds, 90);
+        assert_eq!(DOCUMENT.seconds, 300);
         assert_eq!(DOCUMENT.bytes, 131072);
     }
 

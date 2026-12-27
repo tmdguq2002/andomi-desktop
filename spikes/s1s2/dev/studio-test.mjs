@@ -22,6 +22,7 @@ try {
   await page.setViewport({ width: 960, height: 600 });
   page.on("pageerror", (e) => errors.push(String(e)));
   page.on("console", (m) => {
+    if (/^stage=(studio_ready|studio|motion) ms=\d+$/.test(m.text())) console.log(m.text());
     if (m.type() === "error") errors.push(m.text().slice(0, 160));
   });
   await page.setRequestInterception(true);
@@ -106,8 +107,8 @@ try {
     // Each purple caret should have newly revealed ink on its left.
     const gaps = [];
     for (let n = 0; n < 6; n++) {
-      // The compact viewport shows fewer letters over the same three seconds.
-      if (n) await new Promise(resolve => setTimeout(resolve, pens === 1 ? 350 : 160));
+      // Sample six frames within the shortest animation.
+      if (n) await new Promise(resolve => setTimeout(resolve, pens === 1 ? 95 : 60));
       const name = n === 0 ? "start" : n === 3 ? "middle" : null;
       const path = name && process.env.STUDIO_SHOTS
         ? process.env.STUDIO_SHOTS + (pens === 1 ? "/writing-" : "/parallel-") + name + ".png"
@@ -447,10 +448,13 @@ try {
     };
     await toggleMotion(true);
     await page.setViewport({width:1100,height:728});
-    await page.evaluate(() => { __docStub.chat = "b"; });
+    await page.evaluate(() => { __docStub.chat = "b"; __docStub.setDelay(0, 1500); });
     await chat("회의 결과보고서 써 줘");
+    await page.waitForSelector(".staging[inert] iframe");
+    assert.equal(await page.$eval("#ai-pending", el => el.hidden), false);
     await click("#ask-yes");
     await visible("#ai[open] #chat-input:enabled");
+    await page.evaluate(() => __docStub.setDelay(0, 30));
     const questionVisible = () => page.evaluate(() =>
       ((doc, chat) => doc.right <= chat.left || doc.bottom <= chat.top)(
         document.querySelector(".surface iframe").getBoundingClientRect(),
@@ -516,6 +520,12 @@ try {
     assert(await page.$eval("#check", el => el.hidden));
     assert.equal(await page.$eval("#check-open", el => el.textContent), "점검 " + (report.fix + report.review));
     assert((await page.$eval("#feedback", el => el.textContent)).includes("빨간 ○○ " + report.unfilled + "곳"));
+    // Approximate the maximized client area after taskbar and title bar.
+    for (const [width,height] of [[1092,540],[910,440]]) {
+      await page.setViewport({width,height});
+      assert(await questionVisible());
+      assert.equal(await page.$eval(".surface", el => el.clientHeight), height - 62 - 90);
+    }
     await page.setViewport({width:960,height:600});
     await page.emulateMediaFeatures([]);
     console.log("new report_b writing motion passed");
@@ -557,11 +567,19 @@ try {
       document.querySelector("#chat-log p:last-child").textContent.includes("문서 서식"));
     assert.ok(await original.evaluate(el => el.isConnected));
     await page.$eval("#chat-input", el => { el.value = ""; });
+    await page.evaluate(() => { __docStub.failNext.docs_ai_send = "ai_timeout"; });
+    await chat("시간 초과 시험");
+    await page.waitForFunction(() => document.querySelector("#chat-input").value === "시간 초과 시험" &&
+      document.querySelector("#chat-log p:last-child").textContent.includes("시간이 초과"));
+    assert.equal(await page.$(".staging"), null);
+    assert.ok(await original.evaluate(el => el.isConnected));
+    await page.$eval("#chat-input", el => { el.value = ""; });
     await page.evaluate(() => __docStub.setDelay(0, 350));
     await chat("취소 시험");
     await page.waitForFunction(() => __docStub.sent === 6);
     assert.equal(await page.$eval("#chat-input", el => el.value), "");
     await click("#ai-abort");
+    assert.equal(await page.$(".staging"), null);
     await new Promise(resolve => setTimeout(resolve, 450));
     assert.ok(await original.evaluate(el => el.isConnected));
     assert.equal(await page.$eval("#chat-input", el => el.value), "");

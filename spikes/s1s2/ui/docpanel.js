@@ -37,7 +37,7 @@ const errors = {
   authentication: "AI 서비스 인증에 실패했어요. 발급받은 키를 확인하세요.",
   rate_limit: "요청이 잠시 많습니다. 몇 초 뒤 다시 시도하세요.",
   connection: "AI 서버에 접속하지 못했습니다. 인터넷, 프록시, 보안 프로그램 설정을 확인하세요.",
-  ai_timeout: "AI 응답을 기다리다 시간이 지났습니다. 잠시 후 다시 시도하세요.",
+  ai_timeout: "AI 응답 시간이 초과됐어요. 연결을 확인하고 다시 시도하세요.",
   stream_interrupted: "답변을 받는 도중 연결이 끊겼습니다. 다시 요청하세요.",
   ai_unavailable: "AI 서비스가 일시적으로 요청을 처리할 수 없습니다. 잠시 후 다시 시도하세요.",
   ai_rejected: "AI 서비스가 요청을 거절했습니다. 입력 내용과 앱 버전을 확인하세요.",
@@ -236,7 +236,13 @@ $("ai-form").onsubmit = e => {
   requestAI({templateId:"chat", fields:{}, conversation:{previous:lastDocument, input, focus}});
 };
 
+let pendingStudio;
 function finishAI() {
+  if (pendingStudio) {
+    pendingStudio.next.remove();
+    pendingStudio.ready.then(candidate => candidate?.destroy());
+    pendingStudio = null;
+  }
   aiWaiting = false;
   $("ai-pending").hidden = true;
   $("ai-abort").disabled = false;
@@ -266,7 +272,7 @@ async function requestAI(args, batch = null) {
   const input = args.conversation?.input;
   aiWaiting = true;
   panel.append($("ai-pending"));
-  text($("ai-progress"), chat ? "생각하는 중…" : "문단 다듬는 중…");
+  text($("ai-progress"), chat ? "AI가 초안을 작성하는 중…" : "문단 다듬는 중…");
   $("ai-pending").hidden = false;
   $("ai-pending").scrollIntoView({block:"nearest"});
   updateControls();
@@ -285,6 +291,7 @@ async function requestAI(args, batch = null) {
     if (batch) return await collectChanges(batch, gen);
     if (chat) {
       acceptInput(input);
+      pendingStudio = stageStudio(true);
       $("ai-pending").scrollIntoView({block:"nearest"});
     }
     const result = await invoke("docs_ai_send", args);
@@ -305,6 +312,7 @@ async function requestAI(args, batch = null) {
       if (!unchanged && !(await discard())) return;
       if (gen !== aiGen) return;
       $("ai-abort").disabled = true;
+      text($("ai-progress"), "편집기에 문서를 여는 중…");
       await load(data, "generated", null, gen, start);
       if (gen !== aiGen) return;
       lastDocument = result.document;
@@ -321,7 +329,7 @@ async function requestAI(args, batch = null) {
   } catch (e) {
     if (gen !== aiGen) return;
     if (chat) {
-      if (codeOf(e) === "auc_json") $("chat-input").value = input;
+      if (["auc_json", "ai_timeout"].includes(codeOf(e))) $("chat-input").value = input;
       bubble(message(codeOf(e)), "error");
     } else notify(message(codeOf(e)), true);
   } finally {
@@ -536,15 +544,39 @@ function prepareView(frame, message, timeout) {
   });
 }
 
+// Start only a blank editor while AI is working. The document stays in the
+// current editor until the reply has passed validation and discard checks.
+function stageStudio(chat) {
+  const next = make("div", "surface staging");
+  if (chat) next.classList.add("with-chat");
+  next.inert = true;
+  $("workspace").append(next);
+  const started = performance.now();
+  const ready = import("./studio-host.js")
+    .then(({connectStudio}) => next.isConnected ? connectStudio(next) : null)
+    .then(candidate => {
+      if (chat && candidate) console.info("stage=studio_ready ms=" + Math.round(performance.now() - started));
+      return candidate;
+    })
+    .catch(() => null);
+  return {next, ready};
+}
+
 // Keep the original editor and its Rust write target until loading succeeds.
 async function load(data, kind, source = null, generation = null, start = null) {
-  const next = make("div", "surface staging");
-  if (generation !== null) next.classList.add("with-chat");
-  $("workspace").append(next);
-  let candidate;
+  const started = performance.now();
+  const staged = generation !== null ? pendingStudio : null;
+  if (staged) pendingStudio = null;
+  let {next, ready} = staged ?? stageStudio(generation !== null);
+  let candidate = await ready;
+  if (!candidate && staged && generation === aiGen) {
+    next.remove();
+    ({next, ready} = stageStudio(true));
+    candidate = await ready;
+  }
   try {
-    const { connectStudio } = await import("./studio-host.js");
-    candidate = await connectStudio(next);
+    if (!candidate || (generation !== null && generation !== aiGen)) throw "studio";
+    next.inert = false;
     await candidate.loadFile(decode(data), source?.name || "새 문서.hwpx", { skipUnsavedGuard: true });
     if (generation !== null && generation !== aiGen) throw "cancelled";
     await invoke("docs_file_close", { acceptOpen: !!source });
@@ -583,6 +615,7 @@ async function load(data, kind, source = null, generation = null, start = null) 
   surface = next;
   editor = candidate;
   next.classList.remove("staging");
+  if (generation !== null) console.info("stage=studio ms=" + Math.round(performance.now() - started));
   $("home").hidden = true;
   file = source && { name: source.name, format: source.format };
   modified = kind === "generated";

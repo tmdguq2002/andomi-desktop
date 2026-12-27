@@ -172,6 +172,9 @@ fn failure(code: &str, status: u16) -> &'static str {
 }
 fn checked(r: reqwest::Result<Response>) -> Result<Response> {
     let r = r.map_err(ai_http::transport)?;
+    checked_status(r)
+}
+fn checked_status(r: Response) -> Result<Response> {
     let status = r.status().as_u16();
     if status == 200 {
         return Ok(r);
@@ -361,6 +364,7 @@ pub(super) fn verify() -> Result<()> {
 }
 pub(super) fn action(action: &str) -> Result<()> {
     let (store, mut a) = Store::open()?;
+    *MODEL.lock().unwrap() = None;
     if action == "logout" {
         if let Some(t) = a.tokens.take() {
             let revoked = client(15).and_then(|http| {
@@ -447,13 +451,18 @@ pub(super) fn action(action: &str) -> Result<()> {
     a.tokens = Some(t);
     store.save(&a)
 }
-pub(super) fn send(message: &str, max: usize, active: impl Fn() -> bool) -> Result<String> {
-    infer(message, max, active, None)
+pub(super) fn send(
+    message: &str,
+    max: usize,
+    idle_seconds: u64,
+    active: impl Fn() -> bool,
+) -> Result<String> {
+    infer(message, max, idle_seconds.max(120), active, None)
 }
 
 pub(super) fn diagnose() -> [&'static str; 3] {
     let mut step = 0;
-    let result = infer(crate::trial_ai::PROMPT, 8192, || true, Some(&mut step));
+    let result = infer(crate::trial_ai::PROMPT, 8192, 120, || true, Some(&mut step));
     let mut report = ["skipped"; 3];
     report[..step].fill("ok");
     report[step] = result.err().unwrap_or("ok");
@@ -475,18 +484,34 @@ fn select_model(catalog: &Value) -> Result<&str> {
         .ok_or("gpt_no_models")
 }
 
+struct ModelChoice {
+    subject: String,
+    client: String,
+    slug: String,
+    selected: Instant,
+}
+
+static MODEL: std::sync::Mutex<Option<ModelChoice>> = std::sync::Mutex::new(None);
+
 fn infer(
     message: &str,
     max: usize,
+    idle_seconds: u64,
     active: impl Fn() -> bool,
     mut diagnosis: Option<&mut usize>,
 ) -> Result<String> {
+    let setup = Instant::now();
     let (store, mut a) = Store::open()?;
-    let http = client(120)?;
+    // Use the blocking client's per-read idle timeout for generation.
+    // A request-level deadline would also cut off an active SSE stream.
+    let http = client(idle_seconds)?;
     let t = a.tokens.as_mut().ok_or(LOGIN)?;
+    ai_http::timing("account", setup);
     if diagnosis.is_some() || t.expires_at <= now() + 60 {
+        let refresh = Instant::now();
+        *MODEL.lock().unwrap() = None;
         *t = grant(
-            &http,
+            &client(120)?,
             &[
                 ("grant_type", "refresh_token"),
                 ("client_id", &a.client),
@@ -494,8 +519,10 @@ fn infer(
                 ("resource", API),
             ],
             Some(t),
-        )?;
+        )
+        .inspect_err(|_| ai_http::timing("refresh_failed", refresh))?;
         store.save(&a)?;
+        ai_http::timing("refresh", refresh);
     }
     let token = &a.tokens.as_ref().ok_or(LOGIN)?.access_token;
     if !active() {
@@ -504,26 +531,56 @@ fn infer(
     if let Some(step) = diagnosis.as_deref_mut() {
         *step = 1;
     }
-    let response = checked(http.get(format!("{API}/models")).bearer_auth(token).send())?;
-    let id = ai_http::request_id(&response);
-    let catalog: Value = parse_json(response).inspect_err(|error| ai_http::log(200, error, &id))?;
-    let model = select_model(&catalog).inspect_err(|error| ai_http::log(200, error, &id))?;
+    // Store serializes requests. Restore the choice only after a complete response.
+    let lookup = Instant::now();
+    let cached = MODEL.lock().unwrap().take().filter(|m| {
+        diagnosis.is_none()
+            && m.subject == a.subject
+            && m.client == a.client
+            && m.selected.elapsed() < Duration::from_secs(300)
+    });
+    let model = if let Some(choice) = cached {
+        ai_http::timing("models_cached", lookup);
+        choice
+    } else {
+        let response = ai_http::send(
+            http.get(format!("{API}/models"))
+                .bearer_auth(token)
+                .timeout(Duration::from_secs(120)),
+        )
+        .and_then(checked_status)
+        .inspect_err(|_| ai_http::timing("models_failed", lookup))?;
+        let id = ai_http::request_id(&response);
+        let catalog: Value = parse_json(response).inspect_err(|error| {
+            ai_http::timing("models_body_failed", lookup);
+            ai_http::log(200, error, &id)
+        })?;
+        let model = select_model(&catalog).inspect_err(|error| ai_http::log(200, error, &id))?;
+        ai_http::timing("models", lookup);
+        ModelChoice {
+            subject: a.subject,
+            client: a.client,
+            slug: model.to_owned(),
+            selected: Instant::now(),
+        }
+    };
     if let Some(step) = diagnosis {
         *step = 2;
     }
     if !active() {
         return Err("cancelled");
     }
-    let r = checked(
+    let sent = Instant::now();
+    let r = ai_http::send(
         http.post(format!("{API}/responses"))
             .bearer_auth(token)
             .json(&json!({
-            "model":model,"input":[{"role":"user","content":message}],"stream":true,"store":false
-            }))
-            .send(),
-    )?;
+            "model":model.slug,"input":[{"role":"user","content":message}],"stream":true,"store":false
+            })),
+    ).and_then(checked_status).inspect_err(|_| ai_http::timing("response_failed", sent))?;
     let id = ai_http::request_id(&r);
-    stream(r, max, &id).inspect_err(|error| {
+    ai_http::timing("headers", sent);
+    let result = stream(r, max, &id).inspect_err(|error| {
         if matches!(
             *error,
             "ai_timeout"
@@ -534,12 +591,31 @@ fn infer(
         ) {
             ai_http::log(200, error, &id)
         }
-    })
+    });
+    ai_http::timing("response_total", sent);
+    if result.is_ok() {
+        *MODEL.lock().unwrap() = Some(model);
+    }
+    result
 }
 fn stream(input: impl Read, max: usize, id: &str) -> Result<String> {
+    let mut waiting = Instant::now();
+    let mut first = Some(waiting);
     let mut out = String::new();
     for line in BufReader::new(input.take(16 * 1024 * 1024)).lines() {
-        let line = line.map_err(ai_http::interrupted)?;
+        let line = line.map_err(ai_http::interrupted).inspect_err(|error| {
+            if *error == "ai_timeout" {
+                ai_http::timing(
+                    if first.is_some() {
+                        "before_delta_timeout"
+                    } else {
+                        "stream_timeout"
+                    },
+                    waiting,
+                );
+            }
+        })?;
+        waiting = Instant::now();
         let Some(data) = line.strip_prefix("data:") else {
             continue;
         };
@@ -555,6 +631,9 @@ fn stream(input: impl Read, max: usize, id: &str) -> Result<String> {
         })?;
         match v["type"].as_str() {
             Some("response.output_text.delta") => {
+                if let Some(start) = first.take() {
+                    ai_http::timing("headers_to_delta", start);
+                }
                 out.push_str(v["delta"].as_str().ok_or(BAD)?);
                 if out.len() > max {
                     return Err(BAD);
@@ -617,6 +696,46 @@ mod tests {
             "ai_unavailable"
         );
     }
+    #[test]
+    fn progress_keeps_slow_drafts_alive_but_silence_times_out() {
+        // Scale 90/120/300 seconds to milliseconds. The first text arrives
+        // after the entire idle budget, with only progress events before it.
+        for silent in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut buf = [0; 2048];
+                assert!(socket.read(&mut buf).unwrap() > 0);
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+                for event in ["created", "in_progress", "reasoning_summary_text.delta"] {
+                    std::thread::sleep(Duration::from_millis(140));
+                    writeln!(socket, "data: {{\"type\":\"response.{event}\"}}\n").unwrap();
+                }
+                if silent {
+                    let _ = rx.recv_timeout(Duration::from_secs(3));
+                } else {
+                    socket.write_all(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\"}\n\n").unwrap();
+                }
+            });
+            let http = ai_http::builder(Duration::from_millis(300))
+                .no_proxy()
+                .build()
+                .unwrap();
+            let r = ai_http::send(http.get(format!("http://{addr}"))).unwrap();
+            let result = stream(r, 8, "");
+            drop(tx);
+            server.join().unwrap();
+            assert_eq!(
+                result.as_deref(),
+                if silent { Err(&"ai_timeout") } else { Ok("ok") }
+            );
+        }
+    }
+
     #[test]
     fn only_complete_streams() {
         let text = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n";

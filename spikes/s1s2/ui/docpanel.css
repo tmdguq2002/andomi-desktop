@@ -13,7 +13,7 @@ body {
   margin: 0;
   height: 100vh;
   display: grid;
-  grid-template-rows: 42px minmax(0, 1fr) 32px;
+  grid-template-rows: 36px minmax(0, 1fr) 26px;
   overflow: hidden;
 }
 nav,
@@ -52,7 +52,7 @@ button:hover:enabled {
 details div {
   position: absolute;
   z-index: 5;
-  top: 39px;
+  top: 35px;
   left: 0;
   background: white;
   padding: 6px;
@@ -358,10 +358,10 @@ nav, footer {
 .surface.with-chat { width: calc(100% - var(--chat-width)); }
 #ai[open]:not(:modal) {
   position: fixed;
-  inset: 42px 0 32px auto;
+  inset: 36px 0 26px auto;
   margin: 0;
   width: var(--chat-width);
-  height: calc(100vh - 74px);
+  height: calc(100vh - 62px);
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -381,7 +381,7 @@ nav, footer {
     height: calc(100% - var(--chat-height));
   }
   #ai[open]:not(:modal) {
-    inset: auto 0 32px;
+    inset: auto 0 26px;
     width: 100%;
     max-width: none;
     height: var(--chat-height);

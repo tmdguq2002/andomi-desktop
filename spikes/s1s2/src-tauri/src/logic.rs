@@ -205,7 +205,7 @@ pub fn docpanel(screen: &Screen) -> Rect {
     let work = screen.work;
     let margin = px(16.0, s).min(work.w / 8).min(work.h / 8).max(0);
     let w = px(1100.0, s).min(work.w - 2 * margin).max(1);
-    let h = px(760.0, s).min(work.h - 2 * margin).max(1);
+    let h = px(1040.0, s).min(work.h - 2 * margin).max(1);
     Rect::new(work.x + (work.w - w) / 2, work.y + (work.h - h) / 2, w, h)
 }
 
@@ -384,12 +384,28 @@ mod tests {
                 assert!(inside(m.work, docpanel(&m)), "{scale}");
             }
         }
-        // 1366×768 at 125 %: 760 logical (950 px) is taller than the work area.
+        let tall = Rect::new(0, 0, 1920, 1200);
+        assert_eq!(
+            docpanel(&Screen {
+                bounds: tall,
+                work: tall,
+                scale: 1.
+            })
+            .h,
+            1040
+        );
         let small = Screen {
             bounds: Rect::new(0, 0, 1366, 768),
             work: Rect::new(0, 0, 1366, 728),
             scale: 1.25,
         };
+        assert!(inside(
+            small.work,
+            docpanel(&Screen {
+                scale: 1.5,
+                ..small
+            })
+        ));
         let r = docpanel(&small);
         assert!(inside(small.work, r));
         assert_eq!(

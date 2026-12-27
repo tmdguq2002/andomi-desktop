@@ -162,8 +162,8 @@ fn open(app: &AppHandle) -> Result<&'static str> {
     );
     let win = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("docpanel.html".into()))
         .title("안도미 · 공문서 도우미")
-        .inner_size(1100., 760.)
-        .min_inner_size(960., 600.)
+        .inner_size(1100., 1040.)
+        .min_inner_size(760., 380.)
         .visible(false)
         .initialization_script(init)
         .initialization_script_for_all_frames(include_str!("docs_helper/studio-init.js"))
@@ -466,9 +466,12 @@ fn document_error(code: &'static str) -> &'static str {
 #[tauri::command]
 pub async fn docs_chat_render(win: WebviewWindow, document: Value) -> Result<Value> {
     blocking(&win, move |_| {
-        andomi_hwpdoc::skill::render_with_start(document.to_string().as_bytes())
+        let start = std::time::Instant::now();
+        let result = andomi_hwpdoc::skill::render_with_start(document.to_string().as_bytes())
             .map_err(document_error)
-            .map(|(bytes, start)| json!({"data":STANDARD.encode(bytes),"start":start}))
+            .map(|(bytes, start)| json!({"data":STANDARD.encode(bytes),"start":start}));
+        crate::ai_http::timing("hwpx", start);
+        result
     })
     .await
 }
@@ -522,7 +525,9 @@ pub async fn docs_ai_send(
                 && lock(&panel(&app).consent).current(epoch).is_ok()
         })
     };
+    let started = std::time::Instant::now();
     let reply = send(message.clone()).await;
+    crate::ai_http::timing("document_ai", started);
     lock(&p.consent).current(epoch)?;
     let answer = reply?;
     if id == "chat" {
@@ -540,7 +545,9 @@ pub async fn docs_ai_send(
                 if retry.chars().count() > 16000 {
                     return Err(error);
                 }
+                let started = std::time::Instant::now();
                 let reply = send(retry).await;
+                crate::ai_http::timing("format_retry", started);
                 lock(&p.consent).current(epoch)?;
                 reply
             }

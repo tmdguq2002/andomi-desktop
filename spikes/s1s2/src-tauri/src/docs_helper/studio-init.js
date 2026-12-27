@@ -133,9 +133,11 @@ if (self !== top && location.origin === "http://studio.localhost") {
   }
 
   function writing(port, bodyPage) {
-    let tries = 0, stopped = false, mask;
+    let tries = 0, stopped = false, mask, shownAt;
     const events = ["scroll","resize","pointerdown","keydown","wheel","beforeinput","compositionstart"];
     function stop() {
+      if (stopped) return;
+      if (shownAt != null) console.info("stage=motion ms=" + Math.round(performance.now() - shownAt));
       if (!mask) port.postMessage(false);
       stopped = true;
       release();
@@ -220,7 +222,7 @@ if (self !== top && location.origin === "http://studio.localhost") {
           lane.letters.push(...run);
         }
         const longest = Math.max(...lanes.map(l => l.letters.length));
-        const duration = Math.min(5600,Math.max(3000,longest*32));
+        const duration = Math.min(1900,Math.max(1350,longest*11));
         let begin;
         function draw(now) {
           if (stopped) return;
@@ -242,6 +244,7 @@ if (self !== top && location.origin === "http://studio.localhost") {
           requestAnimationFrame(draw);
         }
         document.body.append(mask);
+        shownAt = performance.now();
         setTimeout(stop,duration+700);
         requestAnimationFrame(draw);
         port.postMessage(true);

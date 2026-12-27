@@ -15,6 +15,23 @@ pub fn builder(idle: Duration) -> reqwest::blocking::ClientBuilder {
         .timeout(idle)
 }
 
+pub fn send(request: reqwest::blocking::RequestBuilder) -> Result<Response, &'static str> {
+    let started = std::time::Instant::now();
+    request.send().map_err(|e| {
+        if e.is_timeout() {
+            timing(
+                if e.is_connect() {
+                    "connect_timeout"
+                } else {
+                    "headers_timeout"
+                },
+                started,
+            );
+        }
+        transport(e)
+    })
+}
+
 pub fn transport(e: reqwest::Error) -> &'static str {
     let code = if e.is_timeout() {
         "ai_timeout"
@@ -67,6 +84,21 @@ fn safe_field(s: &str) -> &str {
     }
 }
 pub fn log(status: u16, code: &str, id: &str) {
+    append_log(format_args!(
+        "status={status} code={} request_id={}",
+        safe_field(code),
+        safe_field(id)
+    ));
+}
+
+pub fn timing(stage: &'static str, start: std::time::Instant) {
+    append_log(format_args!(
+        "stage={stage} ms={}",
+        start.elapsed().as_millis()
+    ));
+}
+
+fn append_log(line: std::fmt::Arguments<'_>) {
     if cfg!(test) {
         return;
     }
@@ -86,12 +118,7 @@ pub fn log(status: u16, code: &str, id: &str) {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let _ = writeln!(
-            file,
-            "{time} status={status} code={} request_id={}",
-            safe_field(code),
-            safe_field(id)
-        );
+        let _ = writeln!(file, "{time} {line}");
     }
 }
 pub fn error_body(r: Response) -> String {
