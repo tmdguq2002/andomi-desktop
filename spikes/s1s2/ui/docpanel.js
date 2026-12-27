@@ -115,56 +115,75 @@ $("ask").addEventListener("cancel", (e) => {
 
 const skipped = new Set();
 let focusField = null;
-let suggestions = [];
+let pendingFields = [];
 const supplied = new Set();
-const numbers = value => value.match(/\d+(?:[.,:]\d+)*/g) || [];
-function nextField(value, path = [], context = "", column = "", suggestion = null) {
-  if (typeof value === "string") {
-    const personal = /성명|이름|연락처|전화|이메일|전자우편|담당자|작성자|기안자|@/;
-    if (personal.test(column) || /메일/.test(column) || personal.test(value) ||
-        /^메일\s*[:：]/.test(value)) return;
-    const key = JSON.stringify([path, value]);
-    if (skipped.has(key)) return;
-    if (suggestion) return {key, path, question:suggestion.question};
-    const labels = {title:"제목", dept:"부서", date:"날짜", receiver:"수신처",
-      sender:"발신처", purpose:"목적", summary:"요약", subtitle:"부제"};
-    const label = labels[path.at(-1)] || context;
-    const subject = (label ? label + " · " : "") + (value.trim() ? "‘" + value + "’" : "빈칸");
-    if (!value.trim() || /○|\[[^\]\n]{0,14}(확인|미정)\]|추후\s*확정/.test(value))
-      return {key, path, question:subject + "에 어떤 내용을 넣을까요?"};
-    if (numbers(value).some(n => !supplied.has(n)))
-      return {key, path, question:subject + " — 요청에 없던 값이에요. 맞나요?"};
-    return;
-  }
-  if (!value || typeof value !== "object") return;
-  for (const [name, child] of Object.entries(value)) {
-    if (["type", "style", "doc_no", "approvers", "cooperators"].includes(name)) continue;
-    const index = Array.isArray(value) ? Number(name) : name;
-    if (suggestion && suggestion.path[path.length] !== index) continue;
-    let label = value.title || context;
-    let field = "";
-    if (name === "rows" && Array.isArray(value.header)) label = value.header;
-    if (path.at(-2) === "rows" && Array.isArray(context)) {
-      field = context[index];
-      label = [index > 0 && value[0], field].filter(Boolean).join(" · ");
+function numbers(value) {
+  return value.replace(/(\d),(?=\d{3}\b)/g, "$1")
+    .replace(/(오전|오후)?\s*(\d{1,2})시(?:\s*(\d{1,2})분)?/g, (_, period, h, m) =>
+      " " + (period ? h % 12 + (period === "오후" ? 12 : 0) : Number(h)) + ":" + (m || "0").padStart(2, "0"))
+    .replace(/\b0(\d):/g, "$1:")
+    .replace(/(\d+(?:\.\d+)?)\s*(천|만|억)\s*원/g, (_, n, unit) =>
+      String(Math.round(n * ({천:1000, 만:10000, 억:100000000})[unit])))
+    .replace(/\d+\s*차/g, "")
+    .match(/\d+(?:[.:]\d+)*/g)?.filter(n => n !== String(new Date().getFullYear())) || [];
+}
+function questionsFor(doc, suggestions) {
+  const blanks = [], inferred = [], checks = [];
+  function visit(value, path = [], context = "", column = "") {
+    if (typeof value === "string") {
+      const personal = /성명|이름|연락처|전화|이메일|전자우편|담당자|작성자|기안자|@/;
+      if (personal.test(column) || /메일/.test(column) || personal.test(value) ||
+          /^메일\s*[:：]/.test(value)) return;
+      const key = JSON.stringify([path, value]);
+      if (skipped.has(key)) return;
+      const name = path.at(-1);
+      if (!value.trim() && (["subtitle", "label", "when"].includes(name) ||
+          (name === "date" && doc.type !== "yoji"))) return;
+      const suggestion = suggestions.find(q => JSON.stringify(q.path) === JSON.stringify(path));
+      const labels = {title:"제목", dept:"부서", date:"날짜", receiver:"수신처",
+        sender:"발신처", purpose:"목적", summary:"요약", subtitle:"부제"};
+      const label = labels[path.at(-1)] || context;
+      const subject = (label ? label + " · " : "") + (value.trim() ? "‘" + value + "’" : "빈칸");
+      if (!value.trim() || /○|\[[^\]\n]{0,14}(확인|미정)\]|추후\s*확정/.test(value))
+        blanks.push({keys:[key], path, question:suggestion?.question || subject + "에 어떤 내용을 넣을까요?"});
+      else if (numbers(value).some(n => !supplied.has(n)))
+        checks.push({key, subject});
+      else if (suggestion)
+        inferred.push({keys:[key], path, question:suggestion.question});
+      return;
     }
-    const found = nextField(child, [...path, index], label, field, suggestion);
-    if (found) return found;
+    if (!value || typeof value !== "object") return;
+    for (const [name, child] of Object.entries(value)) {
+      if (["type", "style", "doc_no", "approvers", "cooperators"].includes(name)) continue;
+      const index = Array.isArray(value) ? Number(name) : name;
+      let label = value.title || context;
+      let field = "";
+      if (name === "rows" && Array.isArray(value.header)) label = value.header;
+      if (path.at(-2) === "rows" && Array.isArray(context)) {
+        field = context[index];
+        label = [index > 0 && value[0], field].filter(Boolean).join(" · ");
+      }
+      visit(child, [...path, index], label, field);
+    }
   }
+  visit(doc);
+  const fields = [...blanks, ...inferred];
+  // A combined confirmation is a general edit, with no single focus path.
+  if (checks.length) {
+    const batch = checks.slice(0, 5);
+    fields.push({keys:batch.map(c => c.key),
+      question:batch.map(c => c.subject).join(" / ") + " — 요청에 없던 값이에요. 맞나요?"});
+  }
+  return fields.slice(0, 5);
 }
 function showField() {
-  focusField = null;
-  for (const suggestion of suggestions) {
-    focusField = nextField(lastDocument, [], "", "", suggestion);
-    if (focusField) break;
-  }
-  focusField ||= nextField(lastDocument);
+  focusField = pendingFields.shift();
   $("fill").hidden = $("chat-skip").hidden = !focusField;
   text($("fill"), focusField?.question || "");
   bubble(focusField?.question || "빈 곳을 찾지 못했어요. 수정할 내용을 알려 주세요.");
 }
 $("chat-skip").onclick = () => {
-  skipped.add(focusField.key);
+  focusField.keys.forEach(key => skipped.add(key));
   bubble("이 항목은 그대로 둘게요.");
   showField();
   $("chat-input").focus();
@@ -174,7 +193,7 @@ let generatedEditor = null;
 function resetChat() {
   skipped.clear();
   supplied.clear();
-  suggestions = [];
+  pendingFields = [];
   focusField = null;
   $("fill").hidden = $("chat-skip").hidden = true;
   text($("fill"), "");
@@ -205,7 +224,7 @@ $("ai-form").onsubmit = e => {
   if (busy || aiWaiting || !aiReady()) return;
   const input = $("chat-input").value.trim();
   if (!input) return;
-  const focus = focusField && {path:focusField.path, question:focusField.question};
+  const focus = focusField?.path ? {path:focusField.path, question:focusField.question} : null;
   requestAI({templateId:"chat", fields:{}, conversation:{previous:lastDocument, input, focus}});
 };
 
@@ -282,9 +301,9 @@ async function requestAI(args, batch = null) {
       if (gen !== aiGen) return;
       lastDocument = result.document;
       generatedEditor = editor;
-      suggestions = result.questions || [];
       for (const n of numbers(input)) supplied.add(n);
-      if (focusField) skipped.add(focusField.key);
+      if (focusField) focusField.keys.forEach(key => skipped.add(key));
+      pendingFields = questionsFor(lastDocument, result.questions || []);
       if ($("ai").matches(":modal")) $("ai").close();
       if (!$("ai").open) $("ai").show();
       showField();
@@ -555,7 +574,7 @@ async function load(data, kind, source = null, generation = null, start = null) 
   }
   surface = next;
   editor = candidate;
-  next.classList.remove("staging", "with-chat");
+  next.classList.remove("staging");
   $("home").hidden = true;
   file = source && { name: source.name, format: source.format };
   modified = kind === "generated";
@@ -836,6 +855,7 @@ const actions = {
       if (lastDocument) {
         checkPanel.hidden = true;
         $("ai").show();
+        resizeForChat(true);
       } else $("ai").showModal();
     }
     $("chat-input").focus();
@@ -850,6 +870,20 @@ for (const dialog of document.querySelectorAll("dialog")) {
     if (note) text(note, "");
   });
 }
+async function resizeForChat(open) {
+  const current = surface;
+  const frame = current?.querySelector("iframe");
+  if (!frame || current.classList.contains("with-chat") === open) return;
+  // Studio recenters on iframe resize, so capture the position first.
+  await prepareView(frame, "andomi-remember-view", 300);
+  if (surface !== current || $("ai").open !== open) return;
+  current.classList.toggle("with-chat", open);
+  await new Promise(requestAnimationFrame);
+  if (surface === current) await prepareView(frame, "andomi-refit-width", 1500);
+}
+$("ai").addEventListener("close", () => {
+  if (!$("ai").open) resizeForChat(false);
+});
 function hideMenus() {
   for (const d of document.querySelectorAll("details")) d.open = false;
 }

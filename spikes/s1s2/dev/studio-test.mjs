@@ -106,7 +106,8 @@ try {
     // Each purple caret should have newly revealed ink on its left.
     const gaps = [];
     for (let n = 0; n < 6; n++) {
-      if (n) await new Promise(resolve => setTimeout(resolve, 160));
+      // The compact viewport shows fewer letters over the same three seconds.
+      if (n) await new Promise(resolve => setTimeout(resolve, pens === 1 ? 350 : 160));
       const name = n === 0 ? "start" : n === 3 ? "middle" : null;
       const path = name && process.env.STUDIO_SHOTS
         ? process.env.STUDIO_SHOTS + (pens === 1 ? "/writing-" : "/parallel-") + name + ".png"
@@ -353,14 +354,14 @@ try {
     await click("#home [data-action=open]");
     // The first paragraph contains section controls. Send navigation to Studio's
     // real input, independent of page layout, DPI and the host's menu focus.
-    const checkZoom = async (child, docked = false) => {
+    const checkZoom = async child => {
       const [zoom, width, pixels, available] = await child.evaluate(() => {
         const canvas = document.querySelector(".document-page-canvas");
         return [Number(canvas.dataset.rhwpRenderedZoom), canvas.getBoundingClientRect().width,
           canvas.width, document.querySelector("#scroll-container").clientWidth];
       });
       console.log("Studio zoom, CSS width, raster width, viewport", zoom, width, pixels, available);
-      assert(zoom > (docked ? 0 : 1) && width <= available && width >= available - 45);
+      assert(zoom > 1 && width <= available && width >= available - 45);
       assert(pixels >= 2 * width - 1);
     };
     const focusDocument = async () => {
@@ -445,14 +446,15 @@ try {
       assert.equal(await checkbox.evaluate(el => el.checked), expected);
     };
     await toggleMotion(true);
-    await page.setViewport({width:1100,height:760});
+    await page.setViewport({width:1100,height:728});
     await page.evaluate(() => { __docStub.chat = "b"; });
     await chat("회의 결과보고서 써 줘");
     await click("#ask-yes");
     await visible("#ai[open] #chat-input:enabled");
     const questionVisible = () => page.evaluate(() =>
-      document.querySelector(".surface iframe").getBoundingClientRect().right <=
-        document.querySelector("#ai").getBoundingClientRect().left &&
+      ((doc, chat) => doc.right <= chat.left || doc.bottom <= chat.top)(
+        document.querySelector(".surface iframe").getBoundingClientRect(),
+        document.querySelector("#ai").getBoundingClientRect()) &&
       ["#chat-log p:last-child", "#chat-input:enabled"].every(selector => {
         const el = document.querySelector(selector);
         if (!el) return false;
@@ -471,12 +473,30 @@ try {
       return 1 + Math.floor(visible.offsetTop / visible.offsetHeight);
     });
     assert.equal(await visiblePage(writing), 2);
-    await checkZoom(writing, true);
+    await checkZoom(writing);
     await writing.waitForSelector(".andomi-writing span", {visible:true, timeout:2000});
     assert.equal(await visiblePage(writing), 2);
     await checkCarets(1);
     await writing.waitForSelector(".andomi-writing", {hidden:true, timeout:6000});
     assert.equal(await visiblePage(writing), 2);
+    const checkClosed = async (frame, expected) => {
+      await frame.evaluate(() => {
+        window.fitDone = false;
+        document.querySelector("#sb-zoom-fit-width").addEventListener("click", () => {
+          requestAnimationFrame(() => requestAnimationFrame(() => { window.fitDone = true; }));
+        }, {once:true});
+      });
+      await click("#ai [data-cancel]");
+      await frame.waitForFunction(() => {
+        const canvas = document.querySelector(".document-page-canvas");
+        return window.fitDone && canvas?.width >= 2 * (innerWidth - 65) &&
+          canvas.getBoundingClientRect().width >= document.querySelector("#scroll-container").clientWidth - 45;
+      });
+      await checkZoom(frame);
+      assert.equal(await visiblePage(frame), expected);
+      await menu("ai");
+    };
+    await checkClosed(writing, 2);
     await shot("writing-end");
     assert(await page.$eval("#check", el => el.hidden));
     assert.equal(await page.$eval("#check-open", el => el.textContent), "점검 " + (report.fix + report.review));
@@ -497,6 +517,7 @@ try {
     assert.match(await page.$eval("#chat-log p:last-child", el => el.textContent), /기획부 · 인원.*○○명/);
     await click("#chat-skip");
     assert(await page.$eval("#fill", el => el.hidden));
+    await page.setViewport({width:1880,height:980});
     await page.evaluate(() => { __docStub.chat = "updated"; });
     await chat("제목 변경");
     await visible("#ai[open] #chat-input:enabled");
@@ -504,6 +525,8 @@ try {
     assert.equal(await updated.evaluate(() => window.__showBody), true);
     assert.equal(await visiblePage(updated), 2);
     assert.equal(await updated.$(".andomi-writing"), null);
+    await checkZoom(updated);
+    await checkClosed(updated, 2);
     assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_ai_send").at(-1).args.conversation.previous.sections[0].blocks[0].square), "결정 사항 시범 운영 결정");
     assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_chat_render").at(-1).args.document.title), "제목 변경");
     await menu("ai");
@@ -541,9 +564,9 @@ try {
     await page.evaluate(() => {
       __docStub.chat = "a";
     });
-    await page.setViewport({width:960,height:600,deviceScaleFactor:1.5});
+    await page.setViewport({width:960,height:600,deviceScaleFactor:1});
     await toggleMotion(true);
-    await chat("내부 점검 계획");
+    await chat("내부 점검 계획 오후 2시 예산 1000만원");
     await click("#ask-yes");
     await visible("#ai[open] #chat-input:enabled");
     const plain = page.frames().find(f => f.url().startsWith(studio));
@@ -551,6 +574,8 @@ try {
     await plain.waitForSelector(".andomi-writing span", {visible:true, timeout:2000});
     await plain.waitForSelector(".andomi-writing", {hidden:true, timeout:6000});
     assert.equal(await visiblePage(plain), 2);
+    await checkZoom(plain);
+    await checkClosed(plain, 2);
     const expectQuestions = async patterns => {
       for (const pattern of patterns) {
         assert(await questionVisible());
@@ -559,9 +584,12 @@ try {
       }
       assert.match(await page.$eval("#chat-log p:last-child", el => el.textContent), /빈 곳을 찾지 못했어요/);
     };
-    await expectQuestions([/17명.*맞나요/, /장소: ○○○/, /○까지 메일/, /추후 확정/]);
+    await expectQuestions([/장소: ○○○/, /○까지 메일/, /추후 확정/, /^(?!.*(?:14:00|10,000|1차)).*17명.*8개소.*맞나요/]);
+    // Chromium can shrink a cross-origin frame to 640 CSS px at emulated
+    // 150% DPI. Test the 960px fit above and repeat navigation at high DPI.
+    await page.setViewport({width:960,height:600,deviceScaleFactor:1.5});
     for (const [name, motion, expected] of [
-      ["a",false,2], ["yoji",false,1], ["gongmun",false,1],
+      ["a",true,2], ["a",false,2], ["yoji",false,1], ["gongmun",false,1],
       ["yoji",true,1], ["gongmun",true,1],
     ]) {
       await page.evaluate(({name,motion}) => {
@@ -579,7 +607,7 @@ try {
       assert.equal(await visiblePage(frame), expected, name);
       assert(await questionVisible());
       console.log("Studio", name, "motion", motion, "page", expected);
-      await expectQuestions(name === "yoji" && !motion ? [/미정/, /2026.*맞나요/, /부서.*빈칸/] : []);
+      await expectQuestions(name === "yoji" && !motion ? [/미정/, /부서.*빈칸/, /2026.*맞나요/] : []);
     }
     await page.setViewport({width:960,height:600,deviceScaleFactor:1});
     await page.evaluate(() => __docStub.emit("docs://close"));

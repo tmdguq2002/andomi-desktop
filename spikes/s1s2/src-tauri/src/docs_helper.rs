@@ -535,7 +535,7 @@ pub async fn docs_ai_send(
                 }
                 // Never feed the rejected answer back to the provider.
                 let instruction =
-                    "예시대로 필수 배열과 본문을 포함한 문서 JSON 하나만 다시 작성한다.";
+                    "예시대로 필수 배열과 본문, questions 배열(질문이 없으면 [])을 포함한 문서 JSON 하나만 다시 작성한다.";
                 let retry = format!("{message}\n이전 형식 오류 {code}. {instruction}");
                 if retry.chars().count() > 16000 {
                     return Err(error);

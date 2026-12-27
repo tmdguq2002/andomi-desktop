@@ -251,32 +251,43 @@ if (self !== top && location.origin === "http://studio.localhost") {
     requestAnimationFrame(start);
   }
 
+  // Generated documents use a uniform A4 layout. Studio recycles canvases.
+  const pages = () => [...document.querySelectorAll(".document-page-canvas")];
+  const pageIndex = p => Math.round(p.offsetTop / p.offsetHeight);
+  let savedView = null;
   let pending = null;
   let expiry;
   addEventListener("message", event => {
     if (event.source !== parent || event.origin !== "http://tauri.localhost") return;
+    if (event.data === "andomi-remember-view" && event.ports[0]) {
+      event.stopImmediatePropagation();
+      const box = document.querySelector("#scroll-container");
+      const page = box && pages().filter(p => p.offsetHeight &&
+        p.offsetTop + p.offsetHeight > box.scrollTop).sort((a,b) => a.offsetTop - b.offsetTop)[0];
+      savedView = page && {index:pageIndex(page), fraction:(box.scrollTop - page.offsetTop) / page.offsetHeight};
+      return event.ports[0].postMessage(!!savedView);
+    }
     // Keep private reply ports out of Studio’s editor handshake handler.
-    if (["andomi-fit-width", "andomi-writing", "andomi-writing-body", "andomi-show-body"].includes(event.data)) {
+    if (["andomi-fit-width", "andomi-refit-width", "andomi-writing", "andomi-writing-body", "andomi-show-body"].includes(event.data)) {
       event.stopImmediatePropagation();
     }
-    if (event.data === "andomi-fit-width" && event.ports[0]) {
+    if (["andomi-fit-width", "andomi-refit-width"].includes(event.data) && event.ports[0]) {
       // Ask Studio to rerasterize at the available width. CSS scaling would
       // stretch the old bitmap and leave the editor's caret at the old zoom.
       const port = event.ports[0];
       const fit = document.querySelector("#sb-zoom-fit-width");
       if (!fit) return port.postMessage(false);
+      const box = document.querySelector("#scroll-container");
+      const refit = event.data === "andomi-refit-width";
+      const anchor = refit && savedView;
+      savedView = null;
       fit.click();
       const deadline = performance.now() + 1200;
       let stable = 0;
       function ready() {
-        // Zoom preserves the viewport center. Start a new file at its top
-        // before the optional report navigation or writing mask.
-        const box = document.querySelector("#scroll-container");
-        if (box?.scrollTop) {
-          box.scrollTop = 0;
-          stable = 0;
-        }
-        const page = document.querySelector(".document-page-canvas");
+        const page = anchor ? pages().find(p => pageIndex(p) === anchor.index) : pages()[0];
+        if (box && !refit) box.scrollTop = 0;
+        if (box && anchor && page) box.scrollTop = page.offsetTop + anchor.fraction * page.offsetHeight;
         const zoom = parseInt(document.querySelector("#sb-zoom-val")?.textContent, 10);
         const painted = page?.width && Math.round(Number(page.dataset.rhwpRenderedZoom) * 100) === zoom;
         stable = painted ? stable + 1 : 0;

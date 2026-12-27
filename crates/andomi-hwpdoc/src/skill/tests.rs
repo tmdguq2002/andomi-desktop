@@ -279,12 +279,13 @@ fn chat_studio_samples() {
     let second = json!({"section":1,"paragraph":0});
     let a = r#"설명
 ```json
-{"type":"report","title":"시설 점검 계획","dept":"기획팀","purpose":"점검하고자 함.",
+{"type":"report","title":"1차 시설 점검 계획","dept":"기획팀","purpose":"점검하고자 함.","date":"","subtitle":"",
  "sections":[{"title":"담당자 회의","blocks":[{"circle":"참석 17명"},
+ {"dash":"14:00 예산 10,000천원"},{"dash":"시설 8개소"},
  {"dash":"장소: ○○○"},{"dash":"○까지 메일로 제출"},{"dash":"추후 확정"}]}]}
 ```"#;
     let yoji = r#"{"type":"yoji","title":"계획","dept":"","date":"2026. 12. 28.","blocks":["장소 [미정]"]}"#;
-    let gongmun = r#"{"type":"gongmun","title":"안내","receiver":"기획팀","sender":"공사","body":["안내합니다."]}"#;
+    let gongmun = r#"{"type":"gongmun","title":"안내","receiver":"기획팀","sender":"공사","date":"","body":["안내합니다."]}"#;
     for (name, reply, start) in [
         ("b", first, second.clone()),
         ("answered", answered, second.clone()),
