@@ -36,6 +36,30 @@
     return Array.isArray(a) === Array.isArray(b) && Object.keys(a).length === Object.keys(b).length &&
       Object.keys(a).every(k => Object.hasOwn(b,k) && same(a[k],b[k]));
   }
+  let previousDraft;
+  async function replay(args, writing) {
+    keys(args,["id","state","text"]);
+    const {id,state,text} = args;
+    if (!stub.agreed) throw "consent_required";
+    if (!/^[a-f0-9-]{36}$/.test(id)) throw "stub_contract";
+    const {turns,draft} = stub.flow;
+    const expected = draft.text === null ? turns.at(-1)?.result.state : previousDraft;
+    const item = writing ? same(state,expected) && draft : turns.find((t,i) =>
+      same(state,i ? turns[i-1].result.state : null) && text === t.text);
+    if (!item || item.text !== text) throw "stub_contract";
+    const {draftError,holdDraft} = stub;
+    if (writing && holdDraft) await holdDraft;
+    for (const {after,event} of item.events) {
+      if (after) await wait(after);
+      stub.emit(writing ? "docs://draft" : "docs://chat",{...event,id});
+    }
+    if (writing) {
+      await wait(sendDelay);
+      if (draftError) throw draftError;
+      previousDraft = item.result.state;
+    }
+    return structuredClone(item.result);
+  }
   const handlers = {
     docs_status: a => (keys(a, []), {...stub.status}),
 
@@ -66,34 +90,8 @@
       if (agreed) stub.agreed = true;
       return {agreed:!!stub.agreed, destination:"AI"};
     },
-    docs_flow_step: args => {
-      keys(args,["state","action"]);
-      const steps = stub.flow.steps;
-      const index = steps.findIndex((step,i) =>
-        same(args.state,i ? steps[i-1].result.state : null) && same(args.action,step.action));
-      if (index < 0) throw "stub_contract";
-      return structuredClone(steps[index].result);
-    },
-    docs_draft: async args => {
-      keys(args,["id","state","revise"]);
-      const {id,state,revise} = args;
-      const {steps,events,draft} = stub.flow;
-      if (!stub.agreed) throw "consent_required";
-      if (!/^[a-f0-9-]{36}$/.test(id)) throw "stub_contract";
-      if (revise !== null) {
-        keys(revise,["previous","input"]);
-        if (!same(state,draft.state) || !same(revise.previous,draft.document) || !revise.input) throw "stub_contract";
-      } else if (!same(state,steps.at(-1).result.state) || state.phase !== "draft") throw "stub_contract";
-      const {draftError,holdDraft} = stub;
-      if (holdDraft) await holdDraft;
-      for (const {after,event} of events) {
-        if (after) await wait(after);
-        stub.emit("docs://draft",{...event,id});
-      }
-      await wait(sendDelay);
-      if (draftError) throw draftError;
-      return structuredClone(draft);
-    },
+    docs_chat: args => replay(args,false),
+    docs_draft: args => replay(args,true),
     docs_ai_send: async p => {
       if (!stub.agreed) throw "consent_required";
       stub.sent = (stub.sent || 0) + 1;

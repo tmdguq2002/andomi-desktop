@@ -464,7 +464,7 @@ fn main() {
             docs_helper::docs_file_save,
             docs_helper::docs_file_close,
             docs_helper::docs_ai_consent,
-            docs_helper::docs_flow_step,
+            docs_helper::docs_chat,
             docs_helper::docs_draft,
             docs_helper::docs_ai_send,
             docs_helper::docs_ai_cancel,

@@ -1,4 +1,4 @@
-#draft-sheet { overflow: auto; z-index: 1; background: #e6ebf2; padding: 14px; }
+#draft-sheet { overflow: auto; overflow-anchor: none; z-index: 1; background: #e6ebf2; padding: 14px; }
 #draft-sheet article {
   margin: auto; width: min(100%, 780px); aspect-ratio: 210 / 297; height: fit-content;
   padding: 5% 7%; background: white; box-shadow: 0 2px 9px #24395226;
@@ -21,5 +21,5 @@
   content: ""; position: absolute; top: 80%; left: 2px; background: currentColor; width: 13px; height: 17px;
   clip-path: polygon(0 0,100% 60%,57% 63%,82% 94%,62% 100%,38% 69%,6% 92%);
 }
-.draft-pen.idle { animation: blink-pen 1s steps(2) infinite; }
+.draft-pen.idle { display: block; margin: 1.5em 0; animation: blink-pen 1s steps(2) infinite; }
 @keyframes blink-pen { 50% { opacity: .35; } }

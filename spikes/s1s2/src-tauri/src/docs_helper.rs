@@ -496,36 +496,36 @@ impl Session {
     }
     async fn send(
         &self,
-        prompt: &flow::Prompt,
+        input: Vec<Value>,
         kind: Kind,
-        retry: Option<&'static str>,
+        retry: bool,
         on_text: impl FnMut(&str) + Send + 'static,
     ) -> Result<String> {
         self.check()?;
         let today = jiff::Timestamp::now()
             .in_tz("Asia/Seoul")
             .map_err(|_| "invalid_input")?
-            .date()
-            .to_string();
-        let input = prompt.input(&today, retry)?;
+            .date();
+        let day = ["월", "화", "수", "목", "금", "토", "일"]
+            [today.weekday().to_monday_zero_offset() as usize];
+        let instructions = flow::instructions(&format!("{today}({day})"));
         let guard = self.clone();
         let start = std::time::Instant::now();
         let answer = trial_ai::document(
             self.app.clone(),
             input,
-            prompt.instructions.clone(),
+            instructions,
             kind,
             on_text,
             move || guard.check().is_ok(),
         )
         .await;
         crate::ai_http::timing(
-            if retry.is_some() {
-                "format_retry"
+            if retry {
+                "draft_retry"
             } else {
                 match kind {
-                    Kind::Ask => "flow_ask",
-                    Kind::Revise => "revise_ai",
+                    Kind::Chat => "chat_ai",
                     _ => "draft_ai",
                 }
             },
@@ -536,37 +536,27 @@ impl Session {
     }
 }
 #[tauri::command]
-pub async fn docs_flow_step(win: WebviewWindow, state: Value, action: Value) -> Result<Value> {
+pub async fn docs_chat(win: WebviewWindow, id: String, state: Value, text: Value) -> Result<Value> {
     authorize(&win)?;
-    let mut ask = match flow::plan(state, action)? {
-        flow::Plan::Local(turn) => return Ok(turn),
-        flow::Plan::Ask(q) => q,
-    };
+    uuid::Uuid::parse_str(&id).map_err(|_| "invalid_input")?;
+    let input = flow::chat(&state, &text)?;
     let session = Session::begin(&win)?;
-    let mut retry = None;
-    for attempt in 0.. {
-        let reply = session.send(&ask.prompt, Kind::Ask, retry, |_| {}).await?;
-        match ask.accept(&reply) {
-            Err(code) if ask.retry(code, attempt) => {
-                document_error(code);
-                retry = Some(code)
-            }
-            result => {
-                return result.map_err(|code| {
-                    let public = document_error(code);
-                    if public == "auc_json"
-                        && (code.starts_with("auc_json_summary_")
-                            || ask.prompt.data["must_summarize"] == true)
-                    {
-                        "auc_summary"
-                    } else {
-                        public
+    let guard = session.clone();
+    let mut events = stream::ChatEvents::default();
+    let sent = std::time::Instant::now();
+    let reply = session
+        .send(input, Kind::Chat, false, move |delta| {
+            if guard.check().is_ok() {
+                if let Some(event) = events.push(&id, delta) {
+                    if event["seq"] == 0 {
+                        crate::ai_http::timing("chat_first_text", sent)
                     }
-                })
+                    emit(&guard.app, "docs://chat", event);
+                }
             }
-        }
-    }
-    unreachable!()
+        })
+        .await?;
+    flow::accept(&state, &text, &reply)
 }
 
 #[tauri::command]
@@ -574,17 +564,11 @@ pub async fn docs_draft(
     win: WebviewWindow,
     id: String,
     state: Value,
-    revise: Value,
+    text: Value,
 ) -> Result<Value> {
     authorize(&win)?;
     uuid::Uuid::parse_str(&id).map_err(|_| "invalid_input")?;
-    let prompt = flow::draft(&state, &revise)?;
     let session = Session::begin(&win)?;
-    let kind = if revise.is_null() {
-        Kind::Draft
-    } else {
-        Kind::Revise
-    };
     let sequence = std::sync::Arc::new(Mutex::new(stream::Events::default()));
     let guard = session.clone();
     use stream::Update;
@@ -602,27 +586,29 @@ pub async fn docs_draft(
     let mut retry = None;
     loop {
         session.check()?;
+        let input = flow::draft(&state, &text, retry)?;
         let sent = std::time::Instant::now();
         if retry.is_none() {
             publish(Update::Thinking, sent)
         }
         let send_event = publish.clone();
         let answer = session
-            .send(&prompt, kind, retry, move |delta| {
+            .send(input, Kind::Draft, retry.is_some(), move |delta| {
                 send_event(Update::Text(delta), sent)
             })
             .await?;
         publish(Update::Rendering, sent);
         let start = std::time::Instant::now();
         let s = state.clone();
+        let user = text.clone();
         let result = blocking(&win, move |_| {
-            flow::finish(s, &answer, |b| STANDARD.encode(b))
+            flow::finish(&s, &user, &answer, retry.is_some(), |b| STANDARD.encode(b))
         })
         .await;
         crate::ai_http::timing("hwpx", start);
         session.check()?;
         match result {
-            Err(code) if code.starts_with("auc_json") && retry.is_none() => {
+            Err(code) if flow::retryable(code) && retry.is_none() => {
                 document_error(code);
                 retry = Some(code);
                 publish(Update::Restart, sent)
@@ -654,7 +640,7 @@ pub async fn docs_ai_send(
     let guard = session.clone();
     let answer = trial_ai::document(
         session.app.clone(),
-        message,
+        vec![serde_json::json!({"role":"user","content":message})],
         String::new(),
         Kind::Polish,
         |_| {},

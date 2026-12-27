@@ -460,11 +460,10 @@ pub(super) fn diagnose() -> [&'static str; 3] {
     let mut step = 0;
     let result = infer(
         Request {
-            message: crate::trial_ai::PROMPT,
+            message: &[json!({"role":"user","content":crate::trial_ai::PROMPT})],
             instructions: "",
             max: 8192,
             idle_seconds: 120,
-            ask: false,
             on_text: &mut |_| {},
         },
         || true,
@@ -484,9 +483,11 @@ fn select_model(catalog: &Value) -> Result<&str> {
         .filter(|m| m["visibility"] == "list")
         .filter_map(|m| m["slug"].as_str().filter(|s| !s.trim().is_empty()))
         .min_by_key(|slug| {
-            !slug
-                .split('-')
-                .any(|part| matches!(part, "mini" | "instant" | "fast"))
+            const ORDER: [&[&str]; 3] = [&["terra"], &["luna"], &["mini", "instant", "fast"]];
+            ORDER
+                .iter()
+                .position(|group| slug.split('-').any(|part| group.contains(&part)))
+                .unwrap_or(ORDER.len())
         })
         .ok_or("gpt_no_models")
 }
@@ -563,6 +564,7 @@ fn infer(
             ai_http::log(200, error, &id)
         })?;
         let model = select_model(&catalog).inspect_err(|error| ai_http::log(200, error, &id))?;
+        ai_http::model(model);
         ai_http::timing("models", lookup);
         ModelChoice {
             subject: a.subject,
@@ -609,19 +611,16 @@ fn responses(
     active: impl Fn() -> bool,
 ) -> Result<String> {
     let sent = Instant::now();
-    let mut body = json!({"model":model.slug,"input":[{"role":"user","content":request.message}],"stream":true,"store":false});
+    let mut body = json!({"model":model.slug,"input":request.message,"stream":true,"store":false});
     if !request.instructions.is_empty() {
         body["instructions"] = json!(request.instructions);
-        if !model.rejected {
-            let effort = match &model.levels {
-                None => Some("low"),
-                Some(levels) => ["none", "minimal", "low"]
-                    .into_iter()
-                    .find(|e| (request.ask || *e == "low") && levels.iter().any(|s| s == e)),
-            };
-            if let Some(e) = effort {
-                body["reasoning"] = json!({"effort":e})
-            }
+        if !model.rejected
+            && model
+                .levels
+                .as_ref()
+                .is_none_or(|levels| levels.iter().any(|s| s == "low"))
+        {
+            body["reasoning"] = json!({"effort":"low"})
         }
     }
     let r = loop {
@@ -637,11 +636,9 @@ fn responses(
         let code = ai_http::error_body(r);
         if status == 400
             && body.get("reasoning").is_some()
-            && matches!(
-                code.as_str(),
-                "subscription_sharing_unsupported_capability"
-                    | "unsupported_value"
-                    | "unsupported_parameter"
+            && !matches!(
+                failure(&code, status),
+                LOGIN | PLAN | "gpt_limit" | "ai_unavailable"
             )
         {
             body.as_object_mut().unwrap().remove("reasoning");
@@ -769,6 +766,15 @@ mod tests {
     }
     #[test]
     fn catalog_and_errors() {
+        let mut models = vec![json!({"slug":"hidden-terra","visibility":"hide"})];
+        for slug in ["first", "other", "x-fast", "x-luna", "gpt-6.1-terra"] {
+            models.push(json!({"slug":slug,"visibility":"list"}));
+            assert_eq!(
+                select_model(&json!({"models":models})),
+                Ok(if slug == "other" { "first" } else { slug })
+            );
+        }
+
         assert_eq!(select_model(&json!({"models":[]})), Err("gpt_no_models"));
         assert_eq!(
             select_model(
@@ -854,7 +860,7 @@ mod tests {
         let url = format!("http://{}/responses", listener.local_addr().unwrap());
         let (tx, rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            for (i, status) in [400, 200, 200, 401, 429, 200].into_iter().enumerate() {
+            for (i, status) in [400, 200, 200, 401, 429, 400, 200].into_iter().enumerate() {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut input = BufReader::new(&socket);
                 let mut length = 0;
@@ -872,13 +878,22 @@ mod tests {
                 input.read_exact(&mut bytes).unwrap();
                 let body: Value = serde_json::from_slice(&bytes).unwrap();
                 assert_eq!(body["instructions"], "rules");
-                assert_eq!(body["input"], json!([{"role":"user","content":"data"}]));
+                assert_eq!(
+                    body["input"],
+                    json!([{"role":"user","content":"start"},{"role":"assistant","content":"ask"},{"role":"user","content":"data"}])
+                );
                 assert_eq!(body["stream"], true);
                 assert_eq!(body["store"], false);
-                assert!(body.get("max_output_tokens").is_none());
-                if i == 0 {
-                    assert_eq!(body["reasoning"]["effort"], "minimal")
-                } else if i <= 2 {
+                for field in [
+                    "max_output_tokens",
+                    "temperature",
+                    "prompt_cache_retention",
+                    "service_tier",
+                    "text",
+                ] {
+                    assert!(body.get(field).is_none());
+                }
+                if matches!(i, 1 | 2) {
                     assert!(body.get("reasoning").is_none())
                 } else {
                     assert_eq!(body["reasoning"]["effort"], "low")
@@ -890,7 +905,11 @@ mod tests {
                 .unwrap();
                 if status != 200 {
                     socket
-                        .write_all(br#"{"error":{"code":"unsupported_value"}}"#)
+                        .write_all(if i == 5 {
+                            br#"{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}"#
+                        } else {
+                            br#"{"error":{"code":"unknown_code"}}"#
+                        })
                         .unwrap();
                     continue;
                 }
@@ -901,12 +920,12 @@ mod tests {
                     )
                     .unwrap();
                     assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), delta);
-                    if i == 5 {
+                    if i == 6 {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                if i != 5 {
+                if i != 6 {
                     socket
                         .write_all(b"data: {\"type\":\"response.completed\"}\n")
                         .unwrap()
@@ -930,6 +949,7 @@ mod tests {
             Ok("ab"),
             Err(LOGIN),
             Err("gpt_limit"),
+            Err("gpt_limit"),
             Err("cancelled"),
         ]
         .into_iter()
@@ -945,14 +965,17 @@ mod tests {
                 "test",
                 &mut model,
                 Request {
-                    message: "data",
+                    message: &[
+                        json!({"role":"user","content":"start"}),
+                        json!({"role":"assistant","content":"ask"}),
+                        json!({"role":"user","content":"data"}),
+                    ],
                     instructions: "rules",
                     max: 16,
                     idle_seconds: 5,
-                    ask: i < 2,
                     on_text: &mut |delta| {
                         tx.send(delta.to_owned()).unwrap();
-                        active.set(i != 4)
+                        active.set(i != 5)
                     },
                 },
                 || active.get(),

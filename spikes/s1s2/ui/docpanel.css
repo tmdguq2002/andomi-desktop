@@ -415,16 +415,11 @@ nav, footer {
 }
 #ai:modal :is(h2, p.note, .actions) { margin: 0; }
 #ai:modal #chat-log { flex-shrink: 3; min-height: 0; }
-#ai:modal:has(#turn:not([hidden])) #chat-log { max-height: 12vh; }
 #ai:modal textarea { height: 58px; }
 #ai:modal #ai-form .note { display: none; }
-#turn { overflow: auto; min-height: 100px; padding: 8px; background: #f1f5fc; overflow-wrap: anywhere; }
-#turn small, #turn blockquote { display: block; margin: 5px 0; }
+#turn { flex: none; overflow-wrap: anywhere; }
+#chat-log .reply:empty { display: none; }
 #turn button { margin: 5px 6px 0 0; padding: 6px 9px; }
-#turn table { width: 100%; font-size: 14px; border-collapse: collapse; }
-#turn th, #turn td { padding: 5px; border-bottom: 1px solid #d5dde8; text-align: left; white-space: pre-line; }
-#turn th { width: 8em; }
-#turn .primary { position: sticky; bottom: 0; }
 #ai:not(:modal) .working::before { display: none; }
 #ai:not(:modal) #motion-note { font-size: 10px; }
 #ai:not(:modal) #motion-note[hidden] { display: none; }

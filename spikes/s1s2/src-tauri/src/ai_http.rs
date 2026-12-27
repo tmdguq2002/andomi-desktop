@@ -83,6 +83,11 @@ fn safe_field(s: &str) -> &str {
         s
     }
 }
+pub fn model(slug: &str) {
+    if safe_field(&slug.replace('.', "-")) != "-" {
+        append_log(format_args!("model={slug}"));
+    }
+}
 pub fn log(status: u16, code: &str, id: &str) {
     append_log(format_args!(
         "status={status} code={} request_id={}",

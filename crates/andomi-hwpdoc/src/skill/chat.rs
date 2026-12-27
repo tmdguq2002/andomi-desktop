@@ -59,7 +59,24 @@ fn lines(v: &mut V, default: &str) -> Result<()> {
             {
                 return Err("auc_json_table");
             }
-        } else if item.get("photo").is_none() {
+        } else if let Some(photo) = item.get_mut("photo") {
+            // Report A has one caption for four slots. Yoji has two separate captions.
+            match (default, &*photo) {
+                ("circle", V::Array(values)) => {
+                    let mut captions = Vec::new();
+                    for value in values.iter().filter(|v| !v.is_null()) {
+                        let caption = super::string(value)?.trim();
+                        if !caption.is_empty() {
+                            captions.push(caption);
+                        }
+                    }
+                    *photo = V::String(captions.join(", "));
+                }
+                ("circle", V::Bool(true) | V::Null) => *photo = json!(""),
+                ("yoji", V::Bool(true)) => *photo = json!([]),
+                _ => (),
+            }
+        } else {
             let allowed: &[&str] = match default {
                 "square" => &["square", "agenda", "bullet", "num", "dash", "note"],
                 "yoji" => &["circle", "dash", "note"],
@@ -86,14 +103,33 @@ fn lines(v: &mut V, default: &str) -> Result<()> {
     Ok(())
 }
 
-/// Retry a malformed draft once. Only the fixed parser code reaches the caller.
-pub async fn parse_or_retry<F: std::future::Future<Output = Result<String>>>(
-    reply: &str,
-    retry: impl FnOnce(&'static str) -> F,
-) -> Result<V> {
-    match parse(reply) {
-        Err(code) if code.starts_with("auc_json") => parse(&retry(code).await?),
-        result => result,
+fn pair(v: &V) -> bool {
+    v.as_array()
+        .is_some_and(|a| a.len() == 2 && a[0].is_string() && a[1].is_boolean())
+}
+fn normalize(v: &mut V) {
+    match v {
+        V::Object(o) => {
+            for (k, value) in o {
+                match k.as_str() {
+                    "title" | "subtitle" | "summary" | "purpose" | "text" | "circle" | "square"
+                    | "agenda" | "dash" | "bullet" | "num" | "note" => {
+                        if pair(value) {
+                            *value = V::Array(vec![value.take()])
+                        } else if let Some(a) = value.as_array_mut().filter(|a| a.iter().any(pair))
+                        {
+                            for part in a.iter_mut().filter(|p| p.is_string()) {
+                                *part = json!([part, false])
+                            }
+                        }
+                    }
+                    "sections" | "blocks" | "body" | "sub" | "box" => normalize(value),
+                    _ => (),
+                }
+            }
+        }
+        V::Array(a) => a.iter_mut().for_each(normalize),
+        _ => (),
     }
 }
 
@@ -118,8 +154,11 @@ pub(super) fn extract(reply: &str) -> Result<V> {
 pub fn parse(reply: &str) -> Result<V> {
     let mut v = extract(reply)?;
     v.as_object_mut().unwrap().remove("questions");
+    let mut decided = v.as_object_mut().unwrap().remove("decided");
     if let Some(inner) = v.get_mut("document").and_then(V::as_object_mut) {
         inner.remove("questions");
+        let nested = inner.remove("decided");
+        decided = decided.or(nested);
     }
     check(&v)?;
     if v["document"].is_object() && v["type"].is_null() {
@@ -173,7 +212,19 @@ pub fn parse(reply: &str) -> Result<V> {
         _ => lines(&mut v["body"], "text")?,
     }
     check(&v)?;
-    Ok(json!({"document":v}))
+    normalize(&mut v);
+    check(&v)?;
+    let decided: Vec<_> = decided
+        .as_ref()
+        .and_then(V::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|v| !privacy::json(v))
+        .filter_map(V::as_str)
+        .take(5)
+        .map(|s| s.chars().take(80).collect::<String>())
+        .collect();
+    Ok(json!({"document":v,"decided":decided}))
 }
 
 #[cfg(test)]

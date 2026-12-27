@@ -19,8 +19,6 @@ const errors = {
   too_large: "한 번에 처리하기에 너무 커요. 나눠서 해 주세요.",
   auc_privacy: "이름·전화·이메일은 받지 않아요. 한글에서 직접 채우시면 됩니다.",
   auc_json: "문서를 만들지 못했어요. 편집기는 그대로 두었어요.",
-  auc_summary: "요약을 만들지 못했어요.",
-  auc_pages: "요지가 한 장을 넘어요. 내용을 줄이거나 사진 칸을 빼 주세요.",
   invalid_file: "열 수 없는 파일이에요. 암호나 배포용 문서인지 확인해 주세요.",
   same_file: "원본과 같은 파일에는 저장할 수 없어요. 다른 이름을 골라 주세요.",
   content_loss: "이 문서에는 안도미가 그대로 저장할 수 없는 요소가 있어 저장하지 않았어요. 원본은 그대로예요.",
@@ -126,15 +124,15 @@ function numbers(value) {
     .match(/\d+(?:[.:]\d+)*/g)?.filter(n => n !== String(new Date().getFullYear())) || [];
 }
 let flow = null, lastDocument = null, generatedEditor = null;
-const revisionNumbers = new Set();
+let summarized = false, chatStream;
 let draft = null;
 const turn = $("turn");
 const placeholder = $("chat-input").placeholder;
 function resetChat() {
   flow = null;
-  revisionNumbers.clear();
+  summarized = false;
   turn.replaceChildren();
-  turn.hidden = $("chat-skip").hidden = true;
+  turn.hidden = true;
   $("chat-input").placeholder = placeholder;
   lastDocument = generatedEditor = null;
   $("chat-input").value = "";
@@ -168,80 +166,73 @@ $("chat-input").onkeydown = e => {
   e.preventDefault();
   if (!e.repeat) $("ai-form").requestSubmit();
 };
-function acceptInput(input) {
-  bubble(input, "user");
-  $("chat-input").value = "";
-}
 $("ai-form").onsubmit = e => {
   e.preventDefault();
-  if (busy || aiWaiting || !aiReady()) return;
   const input = $("chat-input").value.trim();
-  if (!input) return;
-  const kind = !flow ? "start" : flow.phase === "confirm" ? "change" : "answer";
-  send({kind,text:input});
+  if (input) send(input,true);
 };
-$("chat-skip").onclick = () => send({kind:"skip"},"모름");
-function send(action,label = action.text) {
-  if (!busy && !aiWaiting && aiReady()) requestAI({action,label});
+function send(input, typed = false) {
+  if (busy || aiWaiting || !aiReady()) return;
+  if (typed) $("chat-input").value = "";
+  requestAI({input,typed});
 }
-function showTurn(t) {
+function showTurn({next,kinds}) {
   turn.replaceChildren();
   turn.hidden = false;
-  turn.scrollTop = 0;
-  $("chat-skip").hidden = t.kind !== "question" || t.topic === "type";
-  function button(label,action,primary = false) {
-    const b = make("button",primary ? "primary" : "",label);
-    b.onclick = () => send(action,t.draft && action.text === t.draft ? t.draft : label);
+  function button(label, input, cls) {
+    const b = make("button",cls,label);
+    b.type = "button";
+    b.onclick = () => send(input);
     turn.append(b);
-    return b;
   }
-  if (t.kind === "question") {
+  if (next === "confirm") {
+    $("chat-input").placeholder = "바꿀 내용을 입력하세요";
+    button("이대로 만들기",null,"primary");
+  } else {
     $("chat-input").placeholder = "답을 입력하세요";
-    turn.append(make("strong","",t.question),make("small","",t.why));
-    if (t.draft) turn.append(make("blockquote","",t.draft));
-    for (const option of t.options) {
-      const b = button(option.label + (option.recommended ? " · 추천" : ""),{kind:"answer",text:option.value});
-      if (option.recommended) b.className = "recommended";
+    if (kinds) {
+      for (const kind of ["① 요지","② 공문서","③ 보고서"]) button(kind,kind+"로 해 줘","kind");
     }
-    if (t.draft) button("이대로",{kind:"answer",text:t.draft});
-    button("바로 만들기",{kind:"fast"});
-    return;
+    button("모름","모름","skip");
+    button("바로 만들기","더 묻지 말고 지금까지 내용으로 바로 만들어 줘","fast");
   }
-  $("chat-input").placeholder = "바꿀 내용을 입력하세요";
-  const s = t.summary;
-  const table = make("table");
-  turn.append(make("strong","","이렇게 쓰겠습니다"), table);
-  function row(name,value) {
-    if (!value?.length) return;
-    table.insertRow().append(make("th","",name),make("td","",Array.isArray(value) ? value.join("\n") : value));
+}
+function renderReply(entry, reply) {
+  entry.replaceChildren();
+  for (const [i,part] of reply.split(/\*\*([^*\n]+)\*\*/g).entries()) {
+    entry.append(i % 2 ? make("strong","",part) : document.createTextNode(part));
   }
-  row("모양",[s.style && s.style.toUpperCase()+"형",s.shape,s.shape_reason].filter(Boolean));
-  row("제목",s.title);
-  row("부서",s.dept);
-  row("발신",s.sender);
-  row("수신",[s.receiver,...s.receivers].filter(Boolean));
-  row("항목 요지",s.items.map(i => [i.heading,i.gist].filter(Boolean).join(" · ")));
-  row("붙임",s.attachments.length ? s.attachments : "없음");
-  row("결재선",s.approvers.join(" → "));
-  row("협조",s.cooperators);
-  row("모르는 것",s.unknown);
-  row("기본값",s.assumed);
-  row("말씀하신 적이 없어 뺐어요",s.dropped);
-  button("이대로 만들기",{kind:"confirm"},true);
+  if (followLatest) log.scrollTop = log.scrollHeight;
+}
+function onChat({payload:e}) {
+  const stream = chatStream;
+  if (!stream || e.id !== stream.id || e.seq <= stream.seq || e.kind !== "text") return;
+  stream.seq = e.seq;
+  stream.reply += e.text;
+  clearInterval(stream.timer);
+  text($("ai-progress"),"답변 중…");
+  renderReply(stream.entry,stream.reply);
+}
+function endStream() {
+  if (!chatStream) return;
+  clearInterval(chatStream.timer);
+  chatStream.entry.remove();
+  chatStream.user.remove();
+  chatStream = null;
 }
 function deliver(notes) {
-  const supplied = new Set([flow.source,...flow.qa.map(q => q.answer)].flatMap(numbers));
+  const supplied = new Set(flow.messages.filter(m => m.role === "user").flatMap(m => numbers(m.text)));
   const extra = new Set();
   function visit(value) {
     if (typeof value === "string") {
-      for (const n of numbers(value)) if (!supplied.has(n) && !revisionNumbers.has(n)) extra.add(n);
+      for (const n of numbers(value)) if (!supplied.has(n)) extra.add(n);
     } else if (value && typeof value === "object") {
       for (const child of Object.values(value)) visit(child);
     }
   }
   visit(lastDocument);
   const lists = [["제가 정한 부분",notes.decided],["한글에서 채울 칸",notes.fill]];
-  if (flow.fast) lists.reverse();
+  if (!summarized) lists.reverse();
   lists.push(["확인할 값",[...extra]]);
   bubble(lists.filter(([,values]) => values.length).map(([title,values]) =>
     title + "\n• " + values.join("\n• ")).join("\n\n") || "문서를 만들었어요.");
@@ -262,17 +253,31 @@ function onDraft({payload:e}) {
   if (e.kind === "restart") sheet.restart();
   progress();
 }
-async function advance({action,label},gen) {
-  const revise = lastDocument ? {previous:lastDocument,input:action.text} : null;
-  const result = revise ? {state:flow} : await invoke("docs_flow_step",{state:flow,action});
-  if (gen !== aiGen) return;
-  if (!revise && result.turn.kind !== "ready") {
-    flow = result.state;
-    acceptInput(label);
-    showTurn(result.turn);
-    return;
+async function advance({input},gen) {
+  const revise = !!lastDocument;
+  let state = flow;
+  if (!revise && input !== null) {
+    const id = crypto.randomUUID();
+    const started = performance.now();
+    const reading = () => text($("ai-progress"),"읽는 중… " + Math.floor((performance.now()-started)/1000) + "초");
+    reading();
+    chatStream = {id,seq:-1,user:bubble(input,"user"),entry:bubble("","reply"),reply:"",timer:setInterval(reading,1000)};
+    const result = await invoke("docs_chat",{id,state,text:input});
+    if (gen !== aiGen) return;
+    state = result.state;
+    if (result.next !== "write") {
+      const {entry,timer} = chatStream;
+      clearInterval(timer);
+      chatStream = null;
+      renderReply(entry,result.reply);
+      if (result.notice === "privacy") bubble("이름·전화·이메일은 적지 마세요. 한글에서 직접 채우시면 됩니다.");
+      summarized ||= result.reply.includes("이렇게 쓰겠습니다");
+      flow = state;
+      showTurn(result);
+      return;
+    }
+    endStream();
   }
-  if (action.kind === "start" && !(await consentForAI(gen))) return;
   const unchanged = generatedEditor && generatedEditor === editor && !(await editor.getDocumentState()).dirty;
   if (gen !== aiGen) return;
   if (!unchanged && !(await discard())) return;
@@ -284,11 +289,11 @@ async function advance({action,label},gen) {
     $("ai").close();
     $("ai").show();
   }
-  turn.hidden = $("chat-skip").hidden = true;
+  turn.hidden = true;
   pendingStudio = stageStudio(true);
-  sheet.open(revise ? null : result.state.summary);
+  if (!revise) sheet.open();
   updateControls();
-  const done = await invoke("docs_draft",{id,state:result.state,revise});
+  const done = await invoke("docs_draft",{id,state,text:revise ? input : null});
   if (gen !== aiGen) return;
   draft.id = null;
   draft.stage = "편집기에 문서를 여는 중…";
@@ -300,9 +305,9 @@ async function advance({action,label},gen) {
   lastDocument = done.document;
   generatedEditor = editor;
   turn.replaceChildren();
-  acceptInput(label);
+  bubble(input ?? "이대로 만들기","user");
   $("chat-input").placeholder = "수정할 내용을 입력하세요";
-  if (revise) for (const n of numbers(revise.input)) revisionNumbers.add(n);
+
   deliver(done.notes);
   notify("AI 작성본을 열었어요. 이름·연락처·문서번호와 날짜를 확인하세요.");
   autoCheck(done.data,"ai");
@@ -310,6 +315,7 @@ async function advance({action,label},gen) {
 
 let pendingStudio;
 function finishAI() {
+  endStream();
   if (draft) {
     clearInterval(draft.timer);
     draft = null;
@@ -318,7 +324,6 @@ function finishAI() {
       $("ai").close();
       $("ai").showModal();
       turn.hidden = !turn.childElementCount;
-      $("chat-skip").hidden = flow?.phase !== "ask";
     }
   }
   if (pendingStudio) {
@@ -363,7 +368,8 @@ async function consentForAI(gen) {
 async function requestAI(args, batch = null) {
   if (aiWaiting || !aiReady()) return;
   const gen = ++aiGen;
-  const chat = !!args.action;
+  const chat = Object.hasOwn(args,"input");
+  const previous = flow;
   if (chat) log.querySelector(".error")?.remove();
   const panel = chat ? $("ai") : document.querySelector("footer");
   aiWaiting = true;
@@ -374,8 +380,7 @@ async function requestAI(args, batch = null) {
   updateControls();
   notify("");
   try {
-    // The first step runs locally. Ask for consent only when AI may be used.
-    if (args.action?.kind !== "start" && !(await consentForAI(gen))) return;
+    if (!(await consentForAI(gen))) return;
     if (batch) return await collectChanges(batch, gen);
     if (chat) return await advance(args,gen);
     const result = await invoke("docs_ai_send", args);
@@ -389,11 +394,12 @@ async function requestAI(args, batch = null) {
     if (gen !== aiGen) return;
     if (chat) {
       const code = codeOf(e);
-      const note = bubble(code === "auc_json" && !draft ? "질문을 만들지 못했어요." : message(code), "error");
-      if (code === "auc_json" || code === "auc_summary") {
+      endStream();
+      const note = bubble(message(code), "error");
+      if (draft || ["connection","stream_interrupted","ai_timeout"].includes(code)) {
         const retry = make("button", "", "다시 시도");
         retry.type = "button";
-        retry.onclick = () => send(args.action, args.label);
+        retry.onclick = () => send(args.input,args.typed && $("chat-input").value === args.input);
         note.append(" ", retry);
         retry.scrollIntoView({block:"nearest"});
       }
@@ -401,7 +407,10 @@ async function requestAI(args, batch = null) {
   } finally {
     if (gen === aiGen) {
       finishAI();
-      if (chat && $("ai").open) (turn.querySelector(".recommended") || $("chat-input")).focus();
+      if (chat && $("ai").open) {
+        if (args.typed && flow === previous && !$("chat-input").value) $("chat-input").value = args.input;
+        $("chat-input").focus();
+      }
     }
   }
 }
@@ -538,8 +547,7 @@ function updateControls() {
   });
   $("undo").disabled = blocked || !receipt;
   $("chat-send").disabled = blocked || !aiReady();
-  $("chat-input").disabled = $("ai-reset").disabled = blocked;
-  $("chat-skip").disabled = blocked || !aiReady();
+  $("ai-reset").disabled = blocked;
   for (const el of document.querySelectorAll("#ai [data-cancel]")) el.disabled = blocked;
   for (const id of ["ai-form", "workspace"]) $(id).setAttribute("aria-busy", String(aiWaiting));
   $("ai-key-note").hidden = aiReady();
@@ -1038,6 +1046,7 @@ function clearAll() {
 async function start() {
   document.body.inert = true;
   await listen("docs://cleared", clearAll);
+  await listen("docs://chat",onChat);
   await listen("docs://draft",onDraft);
   await listen("docs://close", nativeClose);
   await listen("docs://status", (e) => {

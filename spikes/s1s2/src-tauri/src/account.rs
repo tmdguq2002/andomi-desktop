@@ -58,11 +58,10 @@ pub fn verify() -> Result<()> {
 }
 
 pub(crate) struct Request<'a> {
-    pub message: &'a str,
+    pub message: &'a [serde_json::Value],
     pub instructions: &'a str,
     pub max: usize,
     pub idle_seconds: u64,
-    pub ask: bool,
     pub on_text: &'a mut dyn FnMut(&str),
 }
 pub(crate) fn send(request: Request<'_>, active: impl Fn() -> bool) -> Result<String> {

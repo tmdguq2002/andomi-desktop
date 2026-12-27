@@ -1,10 +1,10 @@
 // The sheet owns only the preview. Studio always receives the complete HWPX.
 const segmenter = new Intl.Segmenter("ko", {granularity:"grapheme"});
-const colors = ["#7533eb","#1865ce","#d34b20","#008272","#b42d73"];
+const colors = ["#7533eb","#1865ce","#d34b20","#008272","#b42d73","#956500"];
 const symbols = {circle:"○ ", square:"□ ", dash:"− ", bullet:"· ", note:"※ ", receiver:"수신  ", attachment:"붙임  "};
 const element = tag => document.createElement(tag);
 const motion = document.getElementById("chat-motion");
-let sheet, paper, frame, timer, resolveFinish, last, follow, remaining, deadline;
+let sheet, paper, frame, timer, resolveFinish, follow, remaining;
 const blocks = new Map();
 const queue = [], lanes = [], idle = [];
 
@@ -23,7 +23,7 @@ function draw(job, count) {
 function flush() {
   cancelAnimationFrame(frame);
   clearTimeout(timer);
-  frame = last = null;
+  frame = null;
   for (const job of [...lanes,...queue]) {
     draw(job, job.size);
     job.pen?.remove();
@@ -43,26 +43,23 @@ function schedule() {
 }
 function tick(now) {
   frame = null;
-  const elapsed = now - (last ?? now);
-  last = now;
-  const limit = innerWidth < 1300 ? 4 : 5;
-  while (queue.length && lanes.length < limit) {
-    idle.pop()?.remove();
+  while (queue.length && lanes.length < 6) {
     const job = queue.shift();
     job.pen = element("i");
     job.pen.className = "draft-pen";
     job.color = colors.find(c => !lanes.some(l => l.color === c));
     job.pen.style.color = job.color;
     job.cell.append(job.pen);
-    job.credit = 1;
     lanes.push(job);
   }
-  const speed = remaining > 200 ? 45 : 30;
-  const rate = resolveFinish ? Math.max(speed, remaining * 1000 / Math.max(1,deadline-now)) : speed;
   for (const job of lanes) {
-    job.credit += elapsed * rate / 1000;
-    draw(job, Math.floor(job.credit));
-    job.credit %= 1;
+    const fraction = (now-job.start)/(job.end-job.start);
+    draw(job, Math.max(1,Math.ceil(fraction*job.size))-job.shown);
+  }
+  // Large tables can have more cells than pens. Never delay their deadline.
+  while (queue.length && queue[0].end <= now) {
+    const job = queue.shift();
+    draw(job,job.size);
   }
   if (follow && lanes.length) {
     const bottom = Math.max(...lanes.map(j => j.pen.getBoundingClientRect().bottom));
@@ -71,12 +68,9 @@ function tick(now) {
   for (const job of [...lanes]) {
     if (job.shown !== job.size) continue;
     lanes.splice(lanes.indexOf(job),1);
-    job.pen.classList.add("idle");
-    idle.push(job.pen);
-    if (idle.length > 2) idle.shift().remove();
+    job.pen.remove();
   }
   if (!remaining) {
-    last = null;
     if (resolveFinish) flush();
   } else schedule();
 }
@@ -93,6 +87,8 @@ function precedes(a,b) {
 
 export function block({path,role,runs,header,rows,level}) {
   if (!sheet) return;
+  const start = performance.now();
+  for (const pen of idle.splice(0)) pen.remove();
   const key = JSON.stringify(path);
   const signature = JSON.stringify([role,runs,header,rows,level]);
   const old = blocks.get(key);
@@ -123,7 +119,7 @@ export function block({path,role,runs,header,rows,level}) {
     });
     const size = parts.reduce((n,p) => n+p.chars.length,0);
     if (!size) return;
-    const job = {cell,parts,size,index:0,shown:0};
+    const job = {cell,parts,size,index:0,shown:0,start,end:start+820};
     remaining += size;
     if (old) draw(job,size);
     else queue.push(job);
@@ -150,7 +146,7 @@ export function restart() {
   // Keep visible text. Replayed paths are compared in block().
   flush();
 }
-export function open(summary) {
+export function open(kind) {
   close();
   remaining = 0;
   follow = true;
@@ -159,28 +155,32 @@ export function open(summary) {
   sheet.className = "surface with-chat";
   sheet.setAttribute("aria-hidden","true");
   for (const event of ["wheel","touchstart","pointerdown"]) sheet.addEventListener(event, () => { follow = false; });
+  sheet.addEventListener("scroll", () => {
+    if (sheet.scrollHeight - sheet.clientHeight - sheet.scrollTop <= 2) follow = true;
+  });
   paper = element("article");
   sheet.append(paper);
   document.getElementById("workspace").append(sheet);
   document.addEventListener("visibilitychange",schedule);
   motion.addEventListener("change",schedule);
-  if (!summary) return;
-  paper.className = [summary.type,summary.style].join(" ");
-  function seed(path,role,value) {
-    if (value) block({path,role,runs:[[value,false]]});
+  if (kind) paper.className = kind;
+  if (!document.hidden && motion.checked) {
+    for (const color of colors.slice(0,3)) {
+      const pen = element("i");
+      pen.className = "draft-pen idle";
+      pen.style.color = color;
+      paper.append(pen);
+      idle.push(pen);
+    }
   }
-  seed(["title"],"title",summary.title);
-  seed(["receiver"],"receiver",summary.receiver);
-  seed(["sender"],"sender",summary.sender);
-  summary.items.forEach(({heading},i) => seed(["sections",i,"title"],"heading",heading));
-  summary.attachments.forEach((name,i) => seed(["attachments",i],"attachment",name));
 }
 export function finish() {
-  if (!remaining) return Promise.resolve();
+  if (!remaining) { flush(); return Promise.resolve(); }
   return new Promise(resolve => {
     resolveFinish = resolve;
-    deadline = performance.now() + 1150;
-    timer = setTimeout(flush,1200);
+    const end = performance.now()+400;
+    for (const job of [...lanes,...queue]) job.end = Math.min(job.end,end);
+    timer = setTimeout(flush,450);
   });
 }
 export function close() {

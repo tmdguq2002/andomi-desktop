@@ -1,5 +1,5 @@
 //! Windows Credential Manager holds the API key or an account selection. Each confirmed request
-//! carries one message.
+//! carries the approved conversation.
 use crate::assist::{self, Draft};
 use crate::prefs::Settings;
 use crate::trial::authorize;
@@ -37,7 +37,7 @@ impl Provider {
         self,
         c: &reqwest::blocking::Client,
         key: &str,
-        message: &str,
+        message: &[Value],
         instructions: &str,
         limits: Limits,
     ) -> reqwest::blocking::RequestBuilder {
@@ -489,7 +489,7 @@ fn verify_online(provider: Provider, key: &str) -> Result<(), &'static str> {
         .request(
             &client(VERIFY).map_err(crate::ai_http::transport)?,
             key,
-            PROMPT,
+            &single(PROMPT),
             "",
             VERIFY,
         )
@@ -595,9 +595,8 @@ pub(crate) fn open_browser(_destination: &str) -> Reply {
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
     Standard,
-    Ask,
+    Chat,
     Draft,
-    Revise,
     Polish,
 }
 #[derive(Clone, Copy)]
@@ -633,7 +632,7 @@ const EXTRACT: Limits = Limits {
 };
 const DOCUMENT: Limits = Limits {
     kind: Kind::Draft,
-    chars: 16000,
+    chars: 40000,
     tokens: 4096,
     bytes: 128 * 1024,
     // Long drafts can be silent during reasoning, including before headers.
@@ -642,16 +641,20 @@ const DOCUMENT: Limits = Limits {
 
 #[cfg(test)]
 fn payload(message: &str) -> Value {
-    request_payload(message, "", CHAT)
+    request_payload(&single(message), "", CHAT)
 }
-fn messages(message: &str, instructions: &str) -> Value {
-    if instructions.is_empty() {
-        json!([{"role":"user","content":message}])
-    } else {
-        json!([{"role":"system","content":instructions},{"role":"user","content":message}])
+fn single(message: &str) -> Vec<Value> {
+    vec![json!({"role":"user","content":message})]
+}
+fn messages(message: &[Value], instructions: &str) -> Vec<Value> {
+    let mut input = vec![];
+    if !instructions.is_empty() {
+        input.push(json!({"role":"system","content":instructions}))
     }
+    input.extend_from_slice(message);
+    input
 }
-fn request_payload(message: &str, instructions: &str, limits: Limits) -> Value {
+fn request_payload(message: &[Value], instructions: &str, limits: Limits) -> Value {
     let messages = messages(message, instructions);
     json!({
         "model":"k-exaone", "stream":false, "reasoning_effort":"low", "max_tokens":limits.tokens,
@@ -765,7 +768,7 @@ fn client(limits: Limits) -> reqwest::Result<reqwest::blocking::Client> {
 }
 
 struct Call {
-    message: String,
+    message: Vec<Value>,
     instructions: String,
     limits: Limits,
     on_text: Box<dyn FnMut(&str) + Send>,
@@ -773,12 +776,24 @@ struct Call {
 impl Call {
     fn plain(message: String, limits: Limits) -> Self {
         Self {
-            message,
+            message: single(&message),
             limits,
             instructions: String::new(),
             on_text: Box::new(|_| {}),
         }
     }
+}
+fn budget(message: &[Value], limits: Limits) -> Result<(), &'static str> {
+    if message
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .map(|s| s.chars().count())
+        .sum::<usize>()
+        > limits.chars
+    {
+        return Err("chat_limit");
+    }
+    Ok(())
 }
 fn probe(ai: &AiState, generation: u64, call: Call, active: impl Fn() -> bool) -> Chat {
     let Call {
@@ -788,16 +803,19 @@ fn probe(ai: &AiState, generation: u64, call: Call, active: impl Fn() -> bool) -
         mut on_text,
     } = call;
     let message = &message;
-    if message.chars().count() + instructions.chars().count() > limits.chars {
-        return Err("chat_limit");
-    }
+    budget(message, limits)?;
     let (provider, request) = {
         let session = ai.session.lock().map_err(|_| "storage_error")?;
         if generation != session.generation {
             return Err("cancelled");
         }
         let key = session.key.as_ref().ok_or("invalid_key")?;
-        validate_input(message, key, limits)?;
+        for m in message {
+            let content = m["content"].as_str().ok_or("invalid_input")?;
+            if m["role"] != "assistant" || !content.trim().is_empty() {
+                validate_input(content, key, limits)?
+            }
+        }
         if session.provider.account() {
             drop(session);
             return crate::account::send(
@@ -806,7 +824,6 @@ fn probe(ai: &AiState, generation: u64, call: Call, active: impl Fn() -> bool) -
                     instructions: &instructions,
                     max: limits.bytes,
                     idle_seconds: limits.seconds,
-                    ask: matches!(limits.kind, Kind::Ask),
                     on_text: &mut on_text,
                 },
                 || active() && ai.session.lock().is_ok_and(|s| s.generation == generation),
@@ -890,7 +907,7 @@ async fn send(
 
 pub(crate) async fn document(
     handle: tauri::AppHandle,
-    message: String,
+    message: Vec<Value>,
     instructions: String,
     kind: Kind,
     on_text: impl FnMut(&str) + Send + 'static,
@@ -898,9 +915,9 @@ pub(crate) async fn document(
 ) -> Chat {
     let state = handle.state::<AiState>();
     let limits = match kind {
-        Kind::Ask => Limits {
+        Kind::Chat => Limits {
             kind,
-            chars: 16000,
+            chars: 40000,
             tokens: 2048,
             bytes: 16384,
             seconds: 120,
@@ -1007,6 +1024,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn document_conversation_payloads() {
+        let instructions = "지".repeat(13200);
+        let input = vec![
+            json!({"role":"user","content":"시작"}),
+            json!({"role":"assistant","content":"답"}),
+            json!({"role":"user","content":"가".repeat(39997)}),
+        ];
+        assert_eq!(budget(&input, DOCUMENT), Ok(()));
+        assert_eq!(
+            budget(&single(&"가".repeat(40001)), DOCUMENT),
+            Err("chat_limit")
+        );
+        for provider in [Provider::Claude, Provider::Exaone] {
+            let request = provider
+                .request(
+                    &client(DOCUMENT).unwrap(),
+                    "mock",
+                    &input,
+                    &instructions,
+                    DOCUMENT,
+                )
+                .build()
+                .unwrap();
+            let body: Value =
+                serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+            if provider == Provider::Claude {
+                assert_eq!(body["system"], instructions);
+                assert_eq!(body["messages"], json!(input));
+            } else {
+                assert_eq!(
+                    body["messages"][0],
+                    json!({"role":"system","content":instructions})
+                );
+                assert_eq!(&body["messages"].as_array().unwrap()[1..], input.as_slice());
+            }
+        }
+    }
+    #[test]
     fn document_limits_are_separate() {
         let message = "가".repeat(DOCUMENT.chars);
         assert!(validate_input(&message, "key", DOCUMENT).is_ok());
@@ -1015,7 +1070,10 @@ mod tests {
             Err("invalid_input")
         );
         assert_eq!(validate_input(&message, "key", CHAT), Err("invalid_input"));
-        assert_eq!(request_payload(&message, "", DOCUMENT)["max_tokens"], 4096);
+        assert_eq!(
+            request_payload(&single(&message), "", DOCUMENT)["max_tokens"],
+            4096
+        );
         assert_eq!(DOCUMENT.seconds, 300);
         assert_eq!(DOCUMENT.bytes, 131072);
     }
@@ -1157,7 +1215,10 @@ mod tests {
         ] {
             assert_eq!(verdict(status), out);
         }
-        assert_eq!(request_payload(PROMPT, "", VERIFY)["max_tokens"], 16);
+        assert_eq!(
+            request_payload(&single(PROMPT), "", VERIFY)["max_tokens"],
+            16
+        );
     }
 
     #[test]

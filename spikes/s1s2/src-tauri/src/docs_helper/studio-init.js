@@ -47,7 +47,7 @@ if (self !== top && location.origin === "http://studio.localhost") {
     if (left >= right) return false;
     const layer = document.createElement("div");
     layer.className = "andomi-applied";
-    layer.style.cssText = `position:fixed;pointer-events:none;z-index:2147483646;
+    layer.style.cssText = `position:absolute;pointer-events:none;z-index:2147483646;
       left:${left-4}px;top:${top-4}px;width:${right-left+9}px;height:${bottom-top+9}px;
       background:#9964ff38;border-bottom:2px solid #7243c9;border-radius:4px`;
     const cursor = document.createElement("span");
@@ -123,12 +123,11 @@ if (self !== top && location.origin === "http://studio.localhost") {
 
   // Split at line breaks and cell gaps. Leave table rules, fills and
   // pictures in place. Work in backing pixels until positioning the caret.
-  function runsFor(page, r, viewport) {
+  function runsFor(page, r) {
     const sx = r.width / page.width, sy = r.height / page.height;
     const runs = [];
     for (const box of boxes.get(page) ?? []) {
-      if (r.left + box.left*sx < viewport.left || r.left + box.right*sx > viewport.right ||
-          r.top + box.top*sy < viewport.top || r.top + box.bottom*sy > viewport.bottom) continue;
+      if (box.left < 0 || box.top < 0 || box.right > page.width || box.bottom > page.height) continue;
       const prev = runs.at(-1)?.at(-1);
       if (!prev || Math.abs(box.baseline-prev.baseline)*sy > 2 ||
           box.left < prev.left || box.left-prev.right > Math.max(12/sx,box.bottom-box.top)) {
@@ -139,133 +138,193 @@ if (self !== top && location.origin === "http://studio.localhost") {
     return runs;
   }
 
+  function pageMask(page, r, runs) {
+    const sx = r.width / page.width, sy = r.height / page.height;
+    const glyphs = runs.flat();
+    const left = Math.min(...glyphs.map(g => g.left));
+    const top = Math.min(...glyphs.map(g => g.top));
+    const w = Math.max(...glyphs.map(g => g.right)) - left;
+    const h = Math.max(...glyphs.map(g => g.bottom)) - top;
+    const pixels = page.getContext("2d").getImageData(left,top,w,h).data;
+    // Studio can paint the body on a transparent layer over white paper.
+    // Composite before sampling background colours and glyph contrast.
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i+3] === 255) continue;
+      const alpha = pixels[i+3] / 255;
+      for (let j = i; j < i+3; ++j) pixels[j] = pixels[j]*alpha + 255*(1-alpha);
+    }
+    const mask = document.createElement("div");
+    mask.className = "andomi-writing";
+    // Fit-width centers pages with left:50% and translateX(-50%).
+    // offsetLeft excludes that translation, including on the second page.
+    const transform = getComputedStyle(page).transform;
+    const dx = transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m41;
+    mask.style.cssText = `position:absolute;pointer-events:none;z-index:2147483646;
+      left:${page.offsetLeft+dx+left*sx}px;top:${page.offsetTop+top*sy}px;width:${w*sx}px;height:${h*sy}px`;
+    const cover = document.createElement("canvas");
+    cover.width = w;
+    cover.height = h;
+    cover.style.cssText = "display:block;width:100%;height:100%";
+    cover.style.setProperty("background","transparent","important");
+    mask.append(cover);
+    const ctx = cover.getContext("2d");
+    // Mask bounds include padding and font-dependent metric overhang.
+    // Anchor the caret to the raster instead, ignoring faint AA fringes.
+    // Keep both coordinates in backing pixels until the final CSS scale.
+    function inkRight(g, background) {
+      let peak = 0, right = g.right - 1;
+      for (let x = g.left; x < g.right; ++x) {
+        let contrast = 0;
+        for (let y = g.top; y < g.bottom; ++y) {
+          const i = 4*((y-top)*w+x-left);
+          contrast = Math.max(contrast,
+            Math.abs(pixels[i]-pixels[background]),
+            Math.abs(pixels[i+1]-pixels[background+1]),
+            Math.abs(pixels[i+2]-pixels[background+2]));
+        }
+        peak = Math.max(peak, contrast);
+        if (contrast && contrast >= peak/2) right = x+1;
+      }
+      return right;
+    }
+    for (const g of glyphs) {
+      // The most frequent corner colour usually belongs to the cell.
+      const corners = [g.top,g.bottom-1].flatMap(y =>
+        [g.left,g.right-1].map(x => 4*((y-top)*w+x-left)));
+      const colors = corners.map(i => "rgb("+pixels[i]+","+pixels[i+1]+","+pixels[i+2]+")");
+      const bg = Math.max(0, colors.findIndex((c,i) => colors.indexOf(c) !== i));
+      ctx.fillStyle = colors[bg];
+      g.inkRight = inkRight(g, corners[bg]);
+      ctx.fillRect(g.left-left,g.top-top,g.right-g.left,g.bottom-g.top);
+    }
+    return {mask,ctx,sx,sy,left,top,page,width:page.offsetWidth,height:page.offsetHeight};
+  }
+
+  // Chromium can throttle a nearly transparent staging iframe to 1 fps.
+  // Keep checking layout while we wait for the host to reveal the editor.
+  function prepareFrame(callback) {
+    let pending = true;
+    function run() {
+      if (!pending) return;
+      pending = false;
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      callback();
+    }
+    const frame = requestAnimationFrame(run);
+    const timer = setTimeout(run,80);
+  }
+
   function writing(port, bodyPage) {
-    let tries = 0, stopped = false, mask, shownAt;
-    const events = ["scroll","resize","pointerdown","keydown","wheel","beforeinput","compositionstart"];
-    const opened = performance.now();
-    function stop(event) {
-      if (["scroll","resize"].includes(event?.type) && performance.now() - (shownAt ?? opened) < 300) return;
+    let tries = 0, stopped = false, shownAt, timer;
+    const layers = [];
+    const events = ["beforeinput","compositionstart","keydown","visibilitychange"];
+    function interrupt(event) {
+      if (event.type === "keydown") {
+        const k = event.key;
+        const shortcut = event.ctrlKey || event.metaKey;
+        if (!(shortcut ? /^[vxzybiu]$/i.test(k) : k.length === 1) &&
+            !["Backspace","Delete","Enter","Tab"].includes(k)) return;
+      }
+      stop();
+    }
+    function stop() {
       if (stopped) return;
-      if (shownAt != null) console.info("stage=motion ms=" + Math.round(performance.now() - shownAt));
-      if (!mask) port.postMessage(false);
       stopped = true;
+      clearTimeout(timer);
       release();
-      mask?.remove();
-      for (const name of events) removeEventListener(name, stop, true);
+      for (const {mask} of layers) mask.remove();
+      for (const name of events) removeEventListener(name, interrupt, true);
+      if (shownAt == null) port.postMessage(false);
+      else console.info("stage=motion ms=" + Math.round(performance.now() - shownAt));
     }
     function start() {
       if (stopped) return;
       try {
-        const viewport = document.querySelector("#scroll-container")?.getBoundingClientRect();
-        const page = bodyPage ?? document.querySelector(".document-page-canvas");
-        const r = page?.getBoundingClientRect();
-        const runs = r?.width && viewport ? runsFor(page,r,viewport) : [];
-        if (!runs.length) {
-          if (++tries < 15) requestAnimationFrame(start);
+        const view = document.querySelector("#scroll-container").getBoundingClientRect();
+        const painted = pages().filter(p => p.offsetParent && p.width && p.height).map(page => {
+          const r = page.getBoundingClientRect();
+          return {page,r,runs:r.width ? runsFor(page,r) : []};
+        });
+        if (!painted.some(p => (!bodyPage || p.page === bodyPage) && p.runs.length)) {
+          if (++tries < 15) prepareFrame(start);
           else stop();
           return;
         }
         release();
-        const sx = r.width / page.width, sy = r.height / page.height;
-        const glyphs = runs.flat();
-        const left = Math.min(...glyphs.map(g => g.left));
-        const top = Math.min(...glyphs.map(g => g.top));
-        const w = Math.max(...glyphs.map(g => g.right)) - left;
-        const h = Math.max(...glyphs.map(g => g.bottom)) - top;
-        const pixels = page.getContext("2d").getImageData(left,top,w,h).data;
-        // Studio can paint the body on a transparent layer over white paper.
-        // Composite before sampling background colours and glyph contrast.
-        for (let i = 0; i < pixels.length; i += 4) {
-          if (pixels[i+3] === 255) continue;
-          const alpha = pixels[i+3] / 255;
-          for (let j = i; j < i+3; ++j) pixels[j] = pixels[j]*alpha + 255*(1-alpha);
-        }
-        mask = document.createElement("div");
-        mask.className = "andomi-writing";
-        mask.style.cssText = `position:fixed;pointer-events:none;z-index:2147483646;
-          left:${r.left+left*sx}px;top:${r.top+top*sy}px;width:${w*sx}px;height:${h*sy}px`;
-        const cover = document.createElement("canvas");
-        cover.width = w;
-        cover.height = h;
-        cover.style.cssText = "display:block;width:100%;height:100%";
-        mask.append(cover);
-        const ctx = cover.getContext("2d");
-        // Mask bounds include padding and font-dependent metric overhang.
-        // Anchor the caret to the raster instead, ignoring faint AA fringes.
-        // Keep both coordinates in backing pixels until the final CSS scale.
-        function inkRight(g, background) {
-          let peak = 0, right = g.right - 1;
-          for (let x = g.left; x < g.right; ++x) {
-            let contrast = 0;
-            for (let y = g.top; y < g.bottom; ++y) {
-              const i = 4*((y-top)*w+x-left);
-              contrast = Math.max(contrast,
-                Math.abs(pixels[i]-pixels[background]),
-                Math.abs(pixels[i+1]-pixels[background+1]),
-                Math.abs(pixels[i+2]-pixels[background+2]));
-            }
-            peak = Math.max(peak, contrast);
-            if (contrast && contrast >= peak/2) right = x+1;
+        const visible = [], outside = [];
+        for (const {page,r,runs} of painted) {
+          if (!runs.length) continue;
+          const layer = pageMask(page,r,runs);
+          layers.push(layer);
+          for (const run of runs) {
+            const inView = run.every(g =>
+              r.left+g.left*layer.sx >= view.left && r.left+g.right*layer.sx <= view.right &&
+              r.top+g.top*layer.sy >= view.top && r.top+g.bottom*layer.sy <= view.bottom);
+            (inView ? visible : outside).push(run.map(g => ({g,layer})));
           }
-          return right;
         }
-        for (const g of glyphs) {
-          // The most frequent corner colour usually belongs to the cell.
-          const corners = [g.top,g.bottom-1].flatMap(y =>
-            [g.left,g.right-1].map(x => 4*((y-top)*w+x-left)));
-          const colors = corners.map(i => "rgb("+pixels[i]+","+pixels[i+1]+","+pixels[i+2]+")");
-          const bg = Math.max(0, colors.findIndex((c,i) => colors.indexOf(c) !== i));
-          ctx.fillStyle = colors[bg];
-          g.inkRight = inkRight(g, corners[bg]);
-          ctx.fillRect(g.left-left,g.top-top,g.right-g.left,g.bottom-g.top);
-        }
-        // Balance whole runs across simultaneous carets.
-        const lanes = Array.from({length:Math.min(runs.length,Math.min(6,Math.max(3,Math.ceil(glyphs.length/45))))}, (_, index) => {
+        const runs = visible.concat(outside);
+        const total = runs.reduce((n,run) => n+run.length,0);
+        const count = Math.min(runs.length,10,Math.max(6,Math.ceil(total/90)));
+        const lanes = Array.from({length:count}, (_,index) => {
           const pen = document.createElement("span");
           pen.style.cssText = "position:absolute;width:2px;background:#7533eb;pointer-events:none";
           const arrow = document.createElement("i");
-          const color = ["#1865ce","#d34b20","#008272","#b42d73","#956500","#404aad"][index];
+          const color = ["#1865ce","#d34b20","#008272","#b42d73","#956500","#404aad"][index%6];
           arrow.style.cssText = `position:absolute;left:2px;top:85%;width:13px;height:17px;background:${color};
             clip-path:polygon(0 0,100% 60%,57% 63%,82% 94%,62% 100%,38% 69%,6% 92%)`;
           pen.append(arrow);
-          mask.append(pen);
           return {pen, letters:[], shown:0};
         });
-        for (const run of runs) {
-          const lane = lanes.reduce((a,b) => a.letters.length <= b.letters.length ? a : b);
-          lane.letters.push(...run);
-        }
-        const longest = Math.max(...lanes.map(l => l.letters.length));
-        const duration = Math.min(3600,Math.max(2200,longest*24));
-        let begin;
-        function draw(now) {
-          if (stopped) return;
-          begin ??= now;
-          const elapsed = now-begin;
-          if (elapsed >= duration+100) return stop();
-          for (const lane of lanes) {
-            const {letters,pen} = lane;
-            const count = Math.min(letters.length,1+Math.floor(elapsed*letters.length/duration));
-            while (lane.shown < count) {
-              const g = letters[lane.shown++];
-              ctx.clearRect(g.left-left,g.top-top,g.right-g.left,g.bottom-g.top);
-            }
-            const g = letters[count-1];
-            pen.style.left = (g.inkRight-left)*sx+"px";
-            pen.style.top = (g.top-top)*sy+"px";
-            pen.style.height = Math.max(3,(g.bottom-g.top)*sy)+"px";
+        // Give visible lines dedicated pens so they never jump to the cover.
+        const split = Math.min(visible.length,Math.max(4,count-outside.length));
+        function assign(group,pool) {
+          for (const run of group) {
+            const lane = pool.reduce((a,b) => a.letters.length <= b.letters.length ? a : b);
+            lane.letters.push(...run);
           }
-          requestAnimationFrame(draw);
         }
-        document.body.append(mask);
+        assign(visible,lanes.slice(0,split));
+        assign(outside,lanes.slice(split));
+        const longest = Math.max(...lanes.map(l => l.letters.length));
+        const duration = Math.min(1700,Math.max(700,longest*12));
+        const zoom = document.querySelector("#sb-zoom-val");
+        const initialZoom = zoom?.textContent;
+        function draw() {
+          if (stopped) return;
+          try {
+            const elapsed = performance.now()-shownAt;
+            if (elapsed >= duration || zoom?.textContent !== initialZoom) return stop();
+            for (const {page,width,height} of layers) {
+              if (page.isConnected && (page.offsetWidth !== width || page.offsetHeight !== height)) return stop();
+            }
+            for (const lane of lanes) {
+              const {letters,pen} = lane;
+              const count = Math.min(letters.length,1+Math.floor(elapsed*letters.length/duration));
+              if (lane.shown === count) continue;
+              while (lane.shown < count) {
+                const {g,layer:{ctx,left,top}} = letters[lane.shown++];
+                ctx.clearRect(g.left-left,g.top-top,g.right-g.left,g.bottom-g.top);
+              }
+              const {g,layer:{mask,left,top,sx,sy}} = letters[count-1];
+              if (pen.parentNode !== mask) mask.append(pen);
+              pen.style.left = (g.inkRight-left)*sx+"px";
+              pen.style.top = (g.top-top)*sy+"px";
+              pen.style.height = Math.max(3,(g.bottom-g.top)*sy)+"px";
+            }
+            requestAnimationFrame(draw);
+          } catch { stop(); }
+        }
+        for (const {page,mask} of layers) page.offsetParent.append(mask);
         shownAt = performance.now();
-        setTimeout(stop,duration+700);
-        requestAnimationFrame(draw);
-        port.postMessage(true);
+        timer = setTimeout(stop,1950);
+        draw();
+        port.postMessage(!stopped);
       } catch { stop(); }
     }
-    for (const name of events) addEventListener(name, stop, true);
-    requestAnimationFrame(start);
+    for (const name of events) addEventListener(name, interrupt, true);
+    prepareFrame(start);
   }
 
   // Generated documents use a uniform A4 layout. Studio recycles canvases.
@@ -311,9 +370,9 @@ if (self !== top && location.origin === "http://studio.localhost") {
         const painted = page?.width && Math.round(Number(page.dataset.rhwpRenderedZoom) * 100) === zoom;
         stable = painted ? stable + 1 : 0;
         if (stable >= 3 || performance.now() >= deadline) return port.postMessage(!!painted);
-        requestAnimationFrame(ready);
+        prepareFrame(ready);
       }
-      requestAnimationFrame(ready);
+      prepareFrame(ready);
     } else if (event.data === "andomi-writing" && event.ports[0]) {
       writing(event.ports[0]);
     } else if (["andomi-writing-body", "andomi-show-body"].includes(event.data) && event.ports[0]) {
@@ -348,13 +407,13 @@ if (self !== top && location.origin === "http://studio.localhost") {
               else port.postMessage(true);
               return;
             }
-            return requestAnimationFrame(alignBody);
+            return prepareFrame(alignBody);
           }
         }
         stable = 0;
-        requestAnimationFrame(alignBody);
+        prepareFrame(alignBody);
       }
-      requestAnimationFrame(alignBody);
+      prepareFrame(alignBody);
     } else if (event.data === "andomi-before-apply") {
       try {
         clearTimeout(expiry);

@@ -224,3 +224,50 @@ impl BlockStream {
         }
     }
 }
+
+#[derive(Default)]
+pub struct ChatEvents {
+    seq: u64,
+    pending: String,
+    hidden: bool,
+}
+impl ChatEvents {
+    pub fn push(&mut self, id: &str, delta: &str) -> Option<V> {
+        if self.hidden {
+            return None;
+        }
+        self.pending.push_str(delta);
+        if self.seq == 0 {
+            let head = self.pending.trim_start();
+            if head.starts_with('{') || head.starts_with("```") {
+                self.hidden = true;
+                return None;
+            }
+            if "```".starts_with(head) {
+                return None;
+            }
+        }
+        // Keep a possible marker prefix across arbitrary UTF-8 delta boundaries.
+        let mut end = self.pending.len();
+        for (i, _) in self.pending.match_indices('[') {
+            let tail = &self.pending[i..];
+            let markers = ["[[작성]]", "[[JSON]]"];
+            if markers.iter().any(|s| tail.starts_with(s)) {
+                self.hidden = true;
+                end = i;
+                break;
+            }
+            if markers.iter().any(|s| s.starts_with(tail)) {
+                end = i;
+                break;
+            }
+        }
+        let out: String = self.pending.drain(..end).collect();
+        if out.is_empty() {
+            return None;
+        }
+        let event = json!({"id":id,"seq":self.seq,"kind":"text","text":out});
+        self.seq += 1;
+        Some(event)
+    }
+}

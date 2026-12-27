@@ -3,7 +3,19 @@ use super::V;
 fn is_name(s: &str) -> bool {
     !matches!(
         s,
-        "미정" | "없음" | "참조" | "별도" | "추후" | "전원" | "각자" | "해당" | "공란"
+        "미확인"
+            | "생략"
+            | "개인정보"
+            | "표시하지않음"
+            | "미정"
+            | "없음"
+            | "참조"
+            | "별도"
+            | "추후"
+            | "전원"
+            | "각자"
+            | "해당"
+            | "공란"
     ) && !rx!(r"(팀|부|장|과|실|단|처|국|소|센터|본부)$|^[○\s]*$").is_match(s)
 }
 fn personal(s: &str) -> bool {
@@ -32,9 +44,10 @@ fn personal(s: &str) -> bool {
     let names = rx!(r"^(?:\s*[:：]\s*([가-힣]{2,4})(?:[^가-힣]|$)|\s+([가-힣]{2,4})\s*[(（☎,/])");
     labels.find_iter(s).any(|label| {
         names.captures(&s[label.end()..]).is_some_and(|m| {
-            m.get(1)
-                .or_else(|| m.get(2))
-                .is_some_and(|name| is_name(name.as_str()))
+            m.get(1).or_else(|| m.get(2)).is_some_and(|name| {
+                let value = &s[label.end() + name.start()..];
+                !value.starts_with("표시하지 않음") && is_name(name.as_str())
+            })
         })
     })
 }
