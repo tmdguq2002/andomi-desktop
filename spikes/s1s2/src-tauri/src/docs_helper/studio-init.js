@@ -136,6 +136,7 @@ if (self !== top && location.origin === "http://studio.localhost") {
     let tries = 0, stopped = false, mask;
     const events = ["scroll","resize","pointerdown","keydown","wheel","beforeinput","compositionstart"];
     function stop() {
+      if (!mask) port.postMessage(false);
       stopped = true;
       release();
       mask?.remove();
@@ -254,31 +255,74 @@ if (self !== top && location.origin === "http://studio.localhost") {
   let expiry;
   addEventListener("message", event => {
     if (event.source !== parent || event.origin !== "http://tauri.localhost") return;
-    if (event.data === "andomi-writing" && event.ports[0]) {
+    // Keep private reply ports out of Studio’s editor handshake handler.
+    if (["andomi-fit-width", "andomi-writing", "andomi-writing-body", "andomi-show-body"].includes(event.data)) {
+      event.stopImmediatePropagation();
+    }
+    if (event.data === "andomi-fit-width" && event.ports[0]) {
+      // Ask Studio to rerasterize at the available width. CSS scaling would
+      // stretch the old bitmap and leave the editor's caret at the old zoom.
+      const port = event.ports[0];
+      const fit = document.querySelector("#sb-zoom-fit-width");
+      if (!fit) return port.postMessage(false);
+      fit.click();
+      const deadline = performance.now() + 1200;
+      let stable = 0;
+      function ready() {
+        // Zoom preserves the viewport center. Start a new file at its top
+        // before the optional report navigation or writing mask.
+        const box = document.querySelector("#scroll-container");
+        if (box?.scrollTop) {
+          box.scrollTop = 0;
+          stable = 0;
+        }
+        const page = document.querySelector(".document-page-canvas");
+        const zoom = parseInt(document.querySelector("#sb-zoom-val")?.textContent, 10);
+        const painted = page?.width && Math.round(Number(page.dataset.rhwpRenderedZoom) * 100) === zoom;
+        stable = painted ? stable + 1 : 0;
+        if (stable >= 3 || performance.now() >= deadline) return port.postMessage(!!painted);
+        requestAnimationFrame(ready);
+      }
+      requestAnimationFrame(ready);
+    } else if (event.data === "andomi-writing" && event.ports[0]) {
       writing(event.ports[0]);
     } else if (["andomi-writing-body", "andomi-show-body"].includes(event.data) && event.ports[0]) {
       // focusTarget brings the body into view but can leave part of the cover above it.
       const port = event.ports[0];
-      let attempts = 0;
+      const deadline = performance.now() + 4500;
+      let stable = 0;
       function alignBody() {
+        if (performance.now() >= deadline) return port.postMessage(false);
         const box = document.querySelector("#scroll-container");
-        // The cover may already have been unloaded. Use page coordinates
-        // instead of canvas order, which changes when Studio reuses canvases.
-        const body = [...document.querySelectorAll(".document-page-canvas")]
-          .filter(page => page.offsetHeight && page.offsetTop >= page.offsetHeight)
-          .sort((a,b) => a.offsetTop - b.offsetTop)[0];
-        if (!body || !box) {
-          if (++attempts < 12) return requestAnimationFrame(alignBody);
-          return port.postMessage(false);
+        const pages = [...document.querySelectorAll(".document-page-canvas")];
+        // Studio recycles canvases. Locate page two by its position in the
+        // uniform A4 layout, even when the cover has already been unloaded.
+        const body = pages.find(p => p.offsetHeight && p.offsetTop >= p.offsetHeight &&
+          p.offsetTop < 2 * p.offsetHeight);
+        if (box && !body) {
+          // Virtualized pages are painted only near the viewport. A pending
+          // focusTarget alone cannot make an unloaded page measurable.
+          const cover = pages.find(p => p.offsetHeight && p.offsetTop < p.offsetHeight);
+          if (cover) box.scrollTop = cover.offsetTop + cover.offsetHeight;
         }
-        const delta = body.getBoundingClientRect().top - box.getBoundingClientRect().top;
-        if (Math.abs(delta) > 1 && ++attempts < 12) {
-          box.scrollTop += delta;
-          // Wait for layout and the initial scroll before listening to user scrolls.
-          return requestAnimationFrame(alignBody);
+        if (box && body) {
+          const delta = body.getBoundingClientRect().top - box.getBoundingClientRect().top;
+          const before = box.scrollTop;
+          if (Math.abs(delta) > 1) box.scrollTop += delta;
+          // At maximum scroll a tall window can leave a small gap above page two.
+          if (before === box.scrollTop && (Math.abs(delta) <= 1 ||
+              (delta > 0 && before + box.clientHeight >= box.scrollHeight - 1)) &&
+              boxes.get(body)?.length) {
+            if (++stable >= 3) {
+              if (event.data === "andomi-writing-body") writing(port, body);
+              else port.postMessage(true);
+              return;
+            }
+            return requestAnimationFrame(alignBody);
+          }
         }
-        if (event.data === "andomi-writing-body") writing(port, body);
-        else port.postMessage(true);
+        stable = 0;
+        requestAnimationFrame(alignBody);
       }
       requestAnimationFrame(alignBody);
     } else if (event.data === "andomi-before-apply") {

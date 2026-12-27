@@ -31,7 +31,6 @@ pub fn templates() -> Vec<Template> {
         include_str!("../templates/yoji.json"),
         include_str!("../templates/result.json"),
         include_str!("../templates/gongmun.json"),
-        include_str!("../templates/cover-title.json"),
         include_str!("../templates/polish.json"),
     ]
     .iter()
@@ -54,9 +53,7 @@ pub fn render(
     if id == "polish" && selection.is_none_or(|s| s.chars().count() > 4000) {
         return Err(DocError::InvalidInput);
     }
-    if (id == "cover-title" && selection.is_some())
-        || fields.keys().any(|k| !t.fields.iter().any(|f| &f.id == k))
-    {
+    if fields.keys().any(|k| !t.fields.iter().any(|f| &f.id == k)) {
         return Err(DocError::InvalidInput);
     }
     for f in &t.fields {
@@ -184,43 +181,11 @@ pub fn clean_response(s: &str) -> String {
     }
     s.into()
 }
-#[derive(Serialize)]
-pub struct Candidate {
-    pub title: String,
-    pub subtitle: Option<String>,
-}
-pub fn candidates(s: &str) -> Result<Vec<Candidate>, DocError> {
-    let clean = clean_response(s);
-    let field = |label: &str| {
-        clean
-            .lines()
-            .find_map(|line| line.trim().strip_prefix(label))
-            .map(str::trim)
-            .filter(|s| {
-                !s.is_empty() && s.chars().count() <= 100 && !s.chars().any(char::is_control)
-            })
-            .map(str::to_string)
-    };
-    let subtitle = field("부제:");
-    ["제목1:", "제목2:", "제목3:"]
-        .iter()
-        .map(|key| {
-            Ok(Candidate {
-                title: field(key).ok_or(DocError::InvalidResponse)?,
-                subtitle: subtitle.clone(),
-            })
-        })
-        .collect()
-}
 #[test]
 fn expiry() {
     let mut store = PreviewStore::default();
     let p = store
-        .preview(
-            "cover-title",
-            &HashMap::from([("title".into(), "제목".into())]),
-            None,
-        )
+        .preview("polish", &HashMap::new(), Some("문단"))
         .unwrap();
     store.0.as_mut().unwrap().created -= Duration::from_secs(TTL);
     assert_eq!(

@@ -6,12 +6,8 @@ use crate::{
     trial,
     trial_ai::{self, AiState},
 };
-use andomi_docfmt::{
-    layout::{self, Cover},
-    md, template, DocError, DocOp, LoadedRules, RulesSource,
-};
+use andomi_docfmt::{template, DocError, LoadedRules, RulesSource};
 use andomi_hwpdoc::{skill::chat, Format};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -27,30 +23,6 @@ use tauri::{
     WindowEvent,
 };
 mod file;
-#[cfg(windows)]
-mod skill;
-
-#[tauri::command]
-pub async fn docs_auc_import(win: WebviewWindow) -> Result<String> {
-    blocking(&win, |window| {
-        #[cfg(windows)]
-        {
-            let input = rfd::FileDialog::new()
-                .set_parent(window)
-                .add_filter("auc-docs JSON", &["json"])
-                .pick_file()
-                .ok_or("cancelled")?;
-            skill::render(&input)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = window;
-            Err("auc_windows")
-        }
-    })
-    .await
-}
-mod logo;
 type Result<T> = std::result::Result<T, &'static str>;
 const LABEL: &str = "docpanel";
 #[derive(Default)]
@@ -269,57 +241,11 @@ pub async fn docs_rules(win: WebviewWindow) -> Result<Value> {
     let loaded = authorize(&win)?.rules(win.app_handle());
     let summary = loaded.rules.summary();
     let mut value = json!({"name":summary.name,"levels":summary.levels,
-        "source":if loaded.source==RulesSource::User{"user"}else{"default"},
-        "logoAvailable":loaded.rules.cover.logo.use_logo && logo::size(loaded.rules.cover.logo.width_mm).is_some()});
+        "source":if loaded.source==RulesSource::User{"user"}else{"default"}});
     if let Some(w) = loaded.warning {
         value["warning"] = json!(w)
     }
     Ok(value)
-}
-fn check(win: &WebviewWindow, markdown: &str) -> Result<md::CheckResult> {
-    let rules = &authorize(win)?.rules(win.app_handle()).rules;
-    if markdown.chars().count() > md::MAX_CHARS {
-        return Err("too_large");
-    }
-    Ok(md::parse(markdown, rules).check())
-}
-#[tauri::command]
-pub async fn docs_md_check(win: WebviewWindow, markdown: String) -> Result<md::CheckResult> {
-    check(&win, &markdown)
-}
-
-#[derive(Deserialize)]
-pub struct CoverInput {
-    title: String,
-    subtitle: Option<String>,
-    date: String,
-    org: Option<String>,
-    logo: bool,
-}
-/// Cover ops and the logo to place, if any.
-fn cover_ops(
-    loaded: &LoadedRules,
-    cover: Option<CoverInput>,
-) -> Result<(Vec<DocOp>, Option<andomi_hwpdoc::Logo>)> {
-    let Some(c) = cover else {
-        return Ok((Vec::new(), None));
-    };
-    let rules = &loaded.rules;
-    let logo = (c.logo && rules.cover.logo.use_logo)
-        .then(|| logo::load(rules.cover.logo.width_mm))
-        .flatten();
-    let cover = Cover {
-        title: c.title,
-        subtitle: c.subtitle,
-        date: c.date,
-        org: c.org,
-        logo: logo.as_ref().map(|l| andomi_docfmt::SizeHu {
-            width: l.width_hu as i32,
-            height: l.height_hu as i32,
-        }),
-    };
-    let ops = layout::cover(&cover, rules).map_err(DocError::code)?;
-    Ok((ops, logo))
 }
 /// Runs dialogs and file work off the main thread; a lock, timeout or
 /// closed window in the meantime discards the result.
@@ -359,51 +285,11 @@ fn decode(data: String) -> Result<Vec<u8>> {
     }
     STANDARD.decode(data).map_err(|_| "invalid_file")
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AucForm {
-    kind: String,
-    fields: HashMap<String, String>,
-}
-
 #[tauri::command]
-pub async fn docs_create(
-    win: WebviewWindow,
-    markdown: Option<String>,
-    form: Option<AucForm>,
-) -> Result<String> {
+pub async fn docs_create(win: WebviewWindow) -> Result<String> {
     let rules = authorize(&win)?.rules(win.app_handle()).rules.clone();
     blocking(&win, move |_| {
-        let ops = if let Some(text) = markdown {
-            if text.chars().count() > md::MAX_CHARS {
-                return Err("too_large");
-            }
-            let parsed = md::parse(&text, &rules);
-            if !parsed.ok() {
-                return Err("invalid_markdown");
-            }
-            if let Some(form) = form {
-                let id = match form.kind.as_str() {
-                    "report" | "report_b" => "result",
-                    "yoji" => "yoji",
-                    "gongmun" => "gongmun",
-                    _ => return Err("invalid_input"),
-                };
-                template::render(id, &form.fields, None).map_err(DocError::code)?;
-                let bytes = andomi_hwpdoc::auc::create(&form.kind, &form.fields, &parsed.blocks)
-                    .map_err(|err| match err {
-                        andomi_hwpdoc::Error::Unsupported | andomi_hwpdoc::Error::InvalidFile => {
-                            "auc_content"
-                        }
-                        _ => err.code(),
-                    })?;
-                return Ok(encode(&bytes));
-            }
-            layout::plan(&parsed.blocks, &rules)
-        } else {
-            Vec::new()
-        };
-        let built = andomi_hwpdoc::create(&ops, &rules, None).map_err(|e| e.code())?;
+        let built = andomi_hwpdoc::create(&[], &rules, None).map_err(|e| e.code())?;
         Ok(encode(&built.bytes))
     })
     .await
@@ -414,27 +300,6 @@ pub async fn docs_check(win: WebviewWindow, data: String) -> Result<Value> {
         andomi_hwpdoc::check::check(&decode(data)?)
             .map(|report| report.to_json())
             .map_err(|e| e.code())
-    })
-    .await
-}
-#[tauri::command]
-pub async fn docs_transform(
-    win: WebviewWindow,
-    data: String,
-    cover: Option<CoverInput>,
-) -> Result<Value> {
-    let loaded = authorize(&win)?.rules(win.app_handle());
-    let (ops, logo) = cover_ops(loaded, cover)?;
-    let rules = loaded.rules.clone();
-    blocking(&win, move |_| {
-        let bytes = decode(data)?;
-        let built = if ops.is_empty() {
-            andomi_hwpdoc::restyle(&bytes, &rules, None, None, Format::Hwpx)
-        } else {
-            andomi_hwpdoc::insert_cover(&bytes, &rules, &ops, logo.as_ref())
-        }
-        .map_err(|e| e.code())?;
-        Ok(json!({"data":encode(&built.bytes),"formatted":built.formatted,"logo":built.logo}))
     })
     .await
 }
@@ -631,7 +496,7 @@ pub async fn docs_ai_send(
             }
             prompt
         }
-        "polish" | "cover-title" => {
+        "polish" => {
             let prompt =
                 template::render(id, &fields, selection.as_deref()).map_err(DocError::code)?;
             chat::check(&Value::String(prompt.clone()))?;
@@ -650,9 +515,6 @@ pub async fn docs_ai_send(
     let answer = reply?;
     if id == "chat" {
         return chat::parse(&answer);
-    }
-    if id == "cover-title" {
-        return Ok(json!({"candidates":template::candidates(&answer).map_err(DocError::code)?}));
     }
     let markdown = template::clean_response(&answer);
     if markdown.is_empty() {

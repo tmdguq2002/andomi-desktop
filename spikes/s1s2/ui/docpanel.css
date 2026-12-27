@@ -19,10 +19,7 @@ body {
 nav,
 footer,
 .row,
-.actions,
-.inline,
-.meta,
-.labelrow {
+.actions {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -90,7 +87,9 @@ iframe,
   inset: 0;
 }
 .staging {
-  visibility: hidden;
+  /* Keep the cross-origin frame painting while effectively invisible. */
+  opacity: 0.001;
+  pointer-events: none;
 }
 footer {
   border-top: 1px solid #d5dde8;
@@ -144,6 +143,7 @@ h1 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
+#home [data-action="ai"] { grid-column: 1 / -1; }
 #home button {
   text-align: left;
   padding: 22px;
@@ -188,7 +188,6 @@ label {
   display: block;
   margin: 7px 0 3px;
 }
-input:not([type="checkbox"]),
 textarea {
   width: 100%;
   min-width: 0;
@@ -197,13 +196,6 @@ textarea {
   resize: none;
   display: block;
 }
-.inline button {
-  flex: none;
-}
-#md-text {
-  height: 32vh;
-}
-#chat-input { width: 100%; }
 #chat-log { max-height: 32vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 #chat-log p { width: fit-content; max-width: 90%; background: #edf2fa; padding: 10px 14px; border-radius: 14px; }
 #chat-log .user { margin-left: auto; color: white; background: var(--blue); }
@@ -215,10 +207,6 @@ textarea {
 }
 .actions {
   margin-top: 15px;
-}
-.meta,
-.labelrow {
-  justify-content: space-between;
 }
 pre {
   font: inherit;
@@ -233,32 +221,13 @@ pre {
 #after {
   background: #f5f2ff;
 }
-#candidates,
-#md-issues {
-  list-style: none;
-  margin: 6px 0;
-  padding: 0;
-  font-size: 13px;
-}
-#candidates button {
-  width: 100%;
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .error,
-.warn,
-.expired {
+.warn {
   color: #b72e21;
 }
-.note,
-.meta {
+.note {
   font-size: 13px;
   margin: 7px 0;
-}
-.line {
-  margin-right: 7px;
 }
 
 #before del {

@@ -204,14 +204,6 @@ pub struct Stats {
     pub paragraphs: u32,
 }
 
-/// `docs_md_check` result shape (§5.2).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CheckResult {
-    pub ok: bool,
-    pub issues: Vec<Issue>,
-    pub stats: Stats,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parsed {
     /// Blocks are produced even when there are errors (best effort); only
@@ -224,14 +216,6 @@ pub struct Parsed {
 impl Parsed {
     pub fn ok(&self) -> bool {
         !self.issues.iter().any(|i| i.severity == Severity::Error)
-    }
-
-    pub fn check(&self) -> CheckResult {
-        CheckResult {
-            ok: self.ok(),
-            issues: self.issues.clone(),
-            stats: self.stats,
-        }
     }
 }
 

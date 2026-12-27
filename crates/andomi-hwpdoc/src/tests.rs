@@ -64,7 +64,7 @@ fn reopen(bytes: &[u8]) -> DocumentCore {
     DocumentCore::from_bytes(bytes).expect("reopen")
 }
 
-fn keep(name: &str, bytes: &[u8]) {
+pub(crate) fn keep(name: &str, bytes: &[u8]) {
     if let Some(dir) = std::env::var_os("ANDOMI_HWPDOC_SAMPLES") {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(std::path::Path::new(&dir).join(name), bytes).unwrap();

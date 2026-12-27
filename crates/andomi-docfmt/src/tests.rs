@@ -314,12 +314,6 @@ fn ai_fields_and_consent() {
         template::clean_response("```markdown\n# 제목\n```"),
         "# 제목"
     );
-    assert_eq!(
-        template::candidates("제목1: 하나\n제목2: 둘\n제목3: 셋\n부제: 부제")
-            .unwrap()
-            .len(),
-        3
-    );
 }
 #[test]
 fn geometry() {

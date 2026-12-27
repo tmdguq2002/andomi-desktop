@@ -36,7 +36,7 @@ pub use driver::{
 };
 pub use error::DocError;
 pub use layout::{Align, CharFmt, ColAlign, DocOp, Merge, ParaFmt, Role, Run};
-pub use md::{parse, Block, BulletId, CheckResult, Issue, IssueCode, Parsed, Severity, Stats};
+pub use md::{parse, Block, BulletId, Issue, IssueCode, Parsed, Severity, Stats};
 pub use rules::{load_rules, LoadedRules, Rules, RulesError, RulesSource};
 
 #[cfg(test)]

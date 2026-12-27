@@ -16,9 +16,7 @@
     report: {fix:0, review:0, unfilled:0, truncated:false, items:[]},
     status: {ai: "saved", rules: "default", file: null},
     rulesWarning: null,
-    logoAvailable: true,
     subscriptions: [],
-    logoResult: "inserted",
     // What the next file dialog returns: a file name, or null for [취소].
     pickOpen: "2027 안전점검 계획(연습).hwpx",
     pickSave: null,
@@ -32,38 +30,10 @@
     for (const k of got) if (!allowed.includes(k)) throw "stub_contract:" + k;
     for (const k of required) if (!(k in (args || {}))) throw "stub_contract_missing:" + k;
   };
-  // Tiny fake parser: enough to produce each issue type by line number.
-  function check(md) {
-    if ([...md].length > 20000) throw "too_large";
-    const issues = [];
-    const stats = {headings: 0, bullets: 0, tables: 0, orgcharts: 0, paragraphs: 0};
-    let lastHeading = 1;
-    md.replace(/\r\n/g, "\n").split("\n").forEach((line, i) => {
-      const n = i + 1;
-      if (/[\u0000-\u0008\u000b-\u001f]/.test(line)) issues.push({line: n, severity: "error", code: "control_char"});
-      const h = /^(#{1,5}) /.exec(line);
-      if (h) {
-        if (h[1].length === 1 && i > 0) issues.push({line: n, severity: "error", code: "title_not_first"});
-        if (h[1].length > 1) { if (h[1].length > lastHeading + 1) issues.push({line: n, severity: "warning", code: "level_skip"}); lastHeading = h[1].length; stats.headings++; }
-      } else if (/^ *[-*] /.test(line)) {
-        if ((line.length - line.trimStart().length) % 2) issues.push({line: n, severity: "warning", code: "indent_rounded"});
-        stats.bullets++;
-      } else if (/^\|/.test(line)) { if (/^\|[-: |]+\|$/.test(line)) stats.tables++; if (line.split("|").length > 12) issues.push({line: n, severity: "error", code: "table_shape"}); }
-      else if (line.trim()) stats.paragraphs++;
-    });
-    return {ok: !issues.some(i => i.severity === "error"), issues, stats};
-  }
-  const coverGate = c => {
-    if (c === null) return;
-    const allowed = ["title", "subtitle", "date", "org", "logo"];
-    for (const k of Object.keys(c)) if (!allowed.includes(k)) throw "stub_contract:cover." + k;
-    if (typeof c.title !== "string" || !c.title || !/^\d{4}-\d\d-\d\d$/.test(c.date) || typeof c.logo !== "boolean") throw "invalid_input";
-  };
-  const logoOf = c => c && c.logo && stub.logoAvailable ? stub.logoResult : "skipped";
   const handlers = {
     docs_status: a => (keys(a, []), {...stub.status}),
 
-    docs_rules: a => (keys(a, []), {name: "임시 기본값(공사 서식 확인 전)", source: "default", logoAvailable: stub.logoAvailable,
+    docs_rules: a => (keys(a, []), {name: "임시 기본값(공사 서식 확인 전)", source: "default",
       levels: [["l1", "□", "휴먼명조", 15], ["l2", "○", "휴먼명조", 15], ["l3", "−", "휴먼명조", 15], ["l4", "·", "휴먼명조", 15], ["note", "*", "중고딕", 13], ["ref", "※", "중고딕", 13]]
         .map(([id, symbol, font, size]) => ({id, symbol, font, size})), ...(stub.rulesWarning ? {warning: stub.rulesWarning} : {})}),
     docs_check: a => {
@@ -71,9 +41,7 @@
       if (!a.data || !atob(a.data)) throw "invalid_file";
       return stub.checkReply ? stub.checkReply() : stub.report;
     },
-    docs_md_check: a => (keys(a, ["markdown"]), check(a.markdown)),
-    docs_create: a => (keys(a,["markdown","form"]),a.form ? stub.auc[a.form.kind] : a.markdown ? stub.sample : stub.blank),
-    docs_transform: a => (keys(a,["data","cover"]),coverGate(a.cover),{data:a.data,formatted:1,logo:logoOf(a.cover)}),
+    docs_create: a => (keys(a,[]), stub.blank),
     docs_polish_targets: a => (keys(a,["data"]),stub.batch.targets),
     docs_paragraph: a => (keys(a,["data","section","paragraph"]),stub.batch?.facts[a.paragraph-1] ?? stub.facts),
     docs_file_open: a => {
@@ -102,11 +70,10 @@
       await wait(sendDelay);
       if (p.templateId === "chat") {
         const {previous, turns, input} = p.conversation;
-        if (!previous && !turns.length) return {question:"결정 사항은 무엇인가요?"};
-        return {document:{type:"report",style:"b",title:input,dept:"기획부",summary:"회의",sections:[{title:"결과",blocks:[{square:"추진"}]}]}};
+        if (stub.askMore && !previous && turns.length === 3) return {question:"결정 사항은 무엇인가요?"};
+        return {document:{type:"report",style:stub.style ?? "b",title:input,dept:"기획부",summary:"회의",sections:[{title:"결과",blocks:[{square:"추진"}]}]}};
       }
       if (p.templateId==="polish") return {replacement:"시설을 점검합니다."};
-      if (p.templateId === "cover-title") return {candidates: ["2027년 시설 안전점검 추진계획", {title: "2027년 공공시설 안전점검 계획", subtitle: "노후 시설 중심"}, "<b>굵은</b> 제목"]};
       throw "invalid_input";
     },
     docs_ai_cancel: a => (keys(a, []), "ok"),

@@ -1,4 +1,4 @@
-// Document content (markdown, conversation, responses, file names) lives
+// Document content (conversation, responses, file names) lives
 // only in the DOM and in local variables: no web storage, no logging,
 // rendered as text. Full paths never reach this page.
 const $ = (id) => document.getElementById(id);
@@ -10,21 +10,15 @@ const invoke = (name, args) => {
 const listen = (name, fn) =>
   window.__TAURI__.event.listen(name, fn, { target: { kind: "WebviewWindow", label: "docpanel" } });
 
-const MD_LIMIT = 20000;
 const errors = {
   file_changed: "원본이 바뀌었어요. 다른 이름으로 저장해 주세요.",
   stale: "편집 내용이 달라졌어요. 문단을 다시 확인해 주세요.",
   target_unsupported: "서식이 한 가지인 본문 문단 하나에 커서를 놓거나 문단 전체를 선택하세요. ○○가 있으면 먼저 채워 주세요.",
   studio: "편집기를 열지 못했어요. 오프라인 번들과 문서 형식을 확인하세요.",
   too_large: "한 번에 처리하기에 너무 커요. 나눠서 해 주세요.",
-  auc_content: "첫 줄에 # 제목을 쓰고 본문을 입력해 주세요. 조직도는 원본 서식을 해제한 뒤 열 수 있어요.",
-  auc_windows: "auc-docs JSON 가져오기는 Windows에서 사용할 수 있어요.",
-  auc_size: "auc-docs JSON 파일은 256 KiB까지 가져올 수 있어요.",
-  auc_read: "선택한 JSON 파일을 읽을 수 없어요. 파일 위치와 읽기 권한을 확인하세요.",
   auc_privacy: "개인정보 검사에 걸렸어요. 이름·전화·이메일을 자리표시로 바꿔 주세요.",
-  auc_json: "문서 형식을 읽지 못했어요. 내용을 더 간단히 요청하거나 가져올 JSON을 확인하세요.",
+  auc_json: "문서 형식을 읽지 못했어요. 내용을 더 간단히 요청하고 다시 시도하세요.",
   auc_pages: "요지가 한 장을 넘어요. 내용을 줄이거나 사진 칸을 빼 주세요.",
-  invalid_markdown: "마크다운에 오류가 있어요. 아래 줄 번호와 내용을 확인해 주세요.",
   invalid_file: "열 수 없는 파일이에요. 암호나 배포용 문서인지 확인해 주세요.",
   same_file: "원본과 같은 파일에는 저장할 수 없어요. 다른 이름을 골라 주세요.",
   content_loss: "이 문서에는 안도미가 그대로 저장할 수 없는 요소가 있어 저장하지 않았어요. 원본은 그대로예요.",
@@ -48,25 +42,7 @@ const errors = {
   invalid_response: "AI 응답 형식이 예상과 다르거나 크기 한도를 넘었어요.",
 };
 const GENERIC = "요청을 처리할 수 없어요. 잠시 후 다시 시도해 주세요.";
-const issueText = {
-  control_char: "쓸 수 없는 제어 문자가 있어요",
-  title_not_first: "제목(#)은 맨 앞에 한 번만 쓸 수 있어요",
-  heading_overflow: "가나다 번호는 14개(하)까지예요",
-  table_shape: "표의 열 수가 머리 행보다 많아요",
-  table_too_large: "표는 30행 × 10열까지예요",
-  cell_too_long: "표 칸 하나는 500자까지예요",
-  orgchart_shape: "조직도 형식이 맞지 않아요(최상위 하나, 2칸 들여쓰기)",
-  orgchart_too_large: "조직도는 깊이 4, 40칸까지예요",
-  too_large: "입력이 너무 커요(20,000자, 400블록까지)",
-  level_skip: "항목 수준을 건너뛰었어요",
-  indent_rounded: "들여쓰기를 가까운 단계로 맞췄어요",
-  empty_table_cell_row: "빈 칸만 있는 표 행이 있어요",
-};
-
 let status = { ai: "none", rules: "default", file: null };
-let checked = null; // {text, ok} of the last finished check
-let checkSeq = 0;
-let checkTimer;
 let aiGen = 0; // bumps on cancel/clear so late replies are dropped
 let aiWaiting = false;
 let askResolve = null;
@@ -83,20 +59,7 @@ const make = (tag, cls, value) => {
   if (value != null) el.textContent = String(value);
   return el;
 };
-const isStr = (v) => typeof v === "string";
 const aiReady = () => status.ai === "saved";
-
-function seoulToday() {
-  const p = {};
-  for (const { type, value } of new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Seoul",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date()))
-    p[type] = value;
-  return p.year + "-" + p.month + "-" + p.day;
-}
 
 // ---------- feedback ----------
 function notify(msg, error = false) {
@@ -142,154 +105,17 @@ $("ask").addEventListener("cancel", (e) => {
   settleAsk(false);
 });
 
-function coverArgs() {
-  const title = $("cover-title").value.trim();
-  const subtitle = $("cover-subtitle").value.trim();
-  const org = $("cover-org").value.trim();
-  const date = $("cover-date").value;
-  const fix = (msg, id) => {
-    notify(msg, true);
-    $(id).focus();
-    return null;
-  };
-  if (!title || [...title].length > 100) return fix("표지 제목을 1~100자로 입력해 주세요.", "cover-title");
-  if ([...subtitle].length > 100) return fix(message("invalid_input"), "cover-subtitle");
-  if ([...org].length > 100) return fix(message("invalid_input"), "cover-org");
-  if (!/^\d{4}-\d\d-\d\d$/.test(date)) return fix("날짜를 확인해 주세요.", "cover-date");
-  const c = { title, date, logo: $("cover-logo").checked };
-  if (subtitle) c.subtitle = subtitle;
-  if (org) c.org = org;
-  return c;
-}
-function showCandidates(list) {
-  const ul = $("candidates");
-  ul.replaceChildren();
-  for (const c of list) {
-    const title = isStr(c) ? c : c && isStr(c.title) ? c.title : null;
-    if (!title) continue;
-    const subtitle = c && isStr(c.subtitle) ? c.subtitle : null;
-    const li = document.createElement("li");
-    const b = make("button", "", subtitle ? title + "\n" + subtitle : title);
-    b.type = "button";
-    b.onclick = () => {
-      $("cover-title").value = [...title].slice(0, 100).join("");
-      if (subtitle) $("cover-subtitle").value = [...subtitle].slice(0, 100).join("");
-      ul.hidden = true;
-      ul.replaceChildren();
-      notify("후보를 입력란에 채웠어요.");
-      $("cover-title").focus();
-    };
-    li.append(b);
-    ul.append(li);
-  }
-  ul.hidden = !ul.childElementCount;
-  if (ul.hidden) throw "invalid_response";
-  ul.querySelector("button").focus();
-}
-
-// ---------- markdown ----------
-function mdChanged() {
-  const n = [...$("md-text").value].length;
-  text($("md-count"), n.toLocaleString("ko-KR") + " / " + MD_LIMIT.toLocaleString("ko-KR") + "자");
-  clearTimeout(checkTimer);
-  if ($("md-text").value.trim()) checkTimer = setTimeout(runCheck, 500);
-  else {
-    checked = null;
-    checkSeq++;
-    renderIssues(null);
-  }
-  updateControls();
-}
-$("md-text").addEventListener("input", mdChanged);
-function renderIssues(result, error) {
-  const ul = $("md-issues");
-  ul.replaceChildren();
-  if (error) {
-    text($("md-summary"), message(error));
-    return;
-  }
-  if (!result) {
-    text($("md-summary"), "");
-    return;
-  }
-  const issues = result.issues.slice().sort((a, b) => a.line - b.line);
-  // Errors first, at most three rows: the panel never scrolls.
-  const shown = issues
-    .filter((i) => i.severity === "error")
-    .concat(issues.filter((i) => i.severity !== "error"))
-    .slice(0, 3)
-    .sort((a, b) => a.line - b.line);
-  for (const i of shown) {
-    const li = make("li", i.severity === "error" ? "error" : "warning");
-    li.append(
-      make("span", "line", i.line + "줄"),
-      make(
-        "span",
-        "",
-        (i.severity === "error" ? "오류: " : "경고: ") +
-          (issueText[i.code] || "확인이 필요한 부분이 있어요 (" + i.code + ")"),
-      ),
-    );
-    ul.append(li);
-  }
-  if (issues.length > shown.length)
-    ul.append(
-      make("li", "more", `외 ${issues.length - shown.length}개는 위 항목을 고친 뒤 다시 검사하면 보여요.`),
-    );
-  const errs = issues.filter((i) => i.severity === "error").length;
-  const s = result.stats || {};
-  const num = (k) => (typeof s[k] === "number" ? s[k] : 0);
-  const stats = `항목 ${num("headings")} · 글머리 ${num("bullets")} · 표 ${num("tables")} · 조직도 ${num("orgcharts")} · 본문 ${num("paragraphs")}`;
-  text(
-    $("md-summary"),
-    (errs ? `오류 ${errs}개를 고쳐야 열 수 있어요. ` : result.ok ? "검사 통과. " : "") +
-      (issues.length - errs ? `경고 ${issues.length - errs}개. ` : "") +
-      stats,
-  );
-}
-function validCheck(r) {
-  return (
-    r &&
-    typeof r.ok === "boolean" &&
-    Array.isArray(r.issues) &&
-    r.issues.every(
-      (i) => i && Number.isInteger(i.line) && isStr(i.code) && ["error", "warning"].includes(i.severity),
-    )
-  );
-}
-function acceptCheck(src, r) {
-  if (!validCheck(r)) throw "invalid_response";
-  const ok = r.ok && !r.issues.some((i) => i.severity === "error");
-  checked = { text: src, ok };
-  renderIssues(r);
-  updateControls();
-  return ok;
-}
-async function runCheck() {
-  clearTimeout(checkTimer);
-  const src = $("md-text").value;
-  if (!src.trim()) return false;
-  const seq = ++checkSeq;
-  try {
-    const r = await invoke("docs_md_check", { markdown: src });
-    if (seq !== checkSeq || src !== $("md-text").value) return false;
-    return acceptCheck(src, r);
-  } catch (e) {
-    if (seq !== checkSeq) return false;
-    checked = { text: src, ok: false };
-    renderIssues(null, codeOf(e));
-    updateControls();
-    return false;
-  }
-}
-$("md-check").onclick = async () => {
-  if (await runCheck()) notify("검사를 통과했어요.");
-};
+const questions = [
+  "이 문서를 어떤 목적으로 쓰시나요? (예: 결재 요청, 결과 공유)",
+  "누가 읽을 문서인가요? (예: 내부 직원, 외부 기관)",
+  "꼭 담을 핵심 내용은 무엇인가요?",
+];
 let turns = [];
 let lastDocument = null;
 let generatedEditor = null;
 function resetChat() {
   turns = [];
+  $("chat-skip").hidden = true;
   lastDocument = generatedEditor = null;
   $("chat-input").value = "";
   $("chat-log").replaceChildren();
@@ -308,10 +134,26 @@ $("chat-input").onkeydown = e => {
   e.preventDefault();
   if (!e.repeat) $("ai-form").requestSubmit();
 };
+function acceptInput(input) {
+  bubble(input, "user");
+  $("chat-input").value = "";
+}
 $("ai-form").onsubmit = e => {
   e.preventDefault();
-  const input = $("chat-input").value.trim();
-  if (!input || busy || aiWaiting) return;
+  if (busy || aiWaiting || !aiReady()) return;
+  const skip = e.submitter === $("chat-skip");
+  let input = $("chat-input").value.trim();
+  if (skip) input = (input ? input + "\n" : "") + "바로 작성해 주세요.";
+  if (!input) return;
+  if (!lastDocument && turns.length < questions.length && !skip && !/바로\s*작성/.test(input)) {
+    const question = questions[turns.length];
+    acceptInput(input);
+    turns.push({input, question});
+    bubble(question);
+    $("chat-skip").hidden = false;
+    $("chat-input").focus();
+    return;
+  }
   requestAI({templateId:"chat", fields:{}, conversation:{previous:lastDocument, turns, input}});
 };
 
@@ -327,29 +169,25 @@ $("ai-abort").onclick = () => {
   finishAI();
   const note = "대기를 중단했어요. 이미 보낸 요청은 취소할 수 없어요.";
   if ($("ai").open) bubble(note);
-  else if ($("cover").open) notify(note, true);
   else notify(note);
   invoke("docs_ai_cancel").catch(() => {});
 };
-for (const id of ["ai", "cover"]) {
-  $(id).oncancel = e => {
-    if (aiWaiting) {
-      e.preventDefault();
-      $("ai-abort").click();
-    }
-  };
-}
+$("ai").oncancel = e => {
+  if (aiWaiting) {
+    e.preventDefault();
+    $("ai-abort").click();
+  }
+};
 
 async function requestAI(args, batch = null) {
   if (aiWaiting || !aiReady()) return;
   const gen = ++aiGen;
   const chat = args.templateId === "chat";
-  const cover = args.templateId === "cover-title";
-  const panel = chat ? $("ai") : cover ? $("cover") : document.querySelector("footer");
+  const panel = chat ? $("ai") : document.querySelector("footer");
   const input = args.conversation?.input;
   aiWaiting = true;
   panel.append($("ai-pending"));
-  text($("ai-progress"), chat ? "생각하는 중…" : cover ? "제목 작성 중…" : "문단 다듬는 중…");
+  text($("ai-progress"), chat ? "생각하는 중…" : "문단 다듬는 중…");
   $("ai-pending").hidden = false;
   $("ai-pending").scrollIntoView({block:"nearest"});
   updateControls();
@@ -359,7 +197,7 @@ async function requestAI(args, batch = null) {
     if (gen !== aiGen) return;
     if (!consent.agreed) {
       const ok = await ask("AI 사용 전에 한 번만 확인해 주세요",
-        "일정과 공문서 대화, AI 작성본, 요청한 제목·문단을 " + consent.destination +
+        "일정과 공문서 대화, AI 작성본, 요청한 문단을 " + consent.destination +
         "에 전송합니다. 동의는 이 PC에 저장되며 이후 공문서 요청은 바로 전송됩니다.", "동의하고 계속", true);
       if (!ok || gen !== aiGen) return;
       if (!(await invoke("docs_ai_consent", {agreed:true})).agreed) throw "consent_required";
@@ -367,21 +205,18 @@ async function requestAI(args, batch = null) {
     if (gen !== aiGen) return;
     if (batch) return await collectChanges(batch, gen);
     if (chat) {
-      bubble(input, "user");
+      acceptInput(input);
       $("ai-pending").scrollIntoView({block:"nearest"});
     }
     const result = await invoke("docs_ai_send", args);
     if (gen !== aiGen) return;
-    if (cover) {
-      showCandidates(result.candidates);
-    } else if (!chat) {
+    if (!chat) {
       if (!proposal || !result.replacement) throw "invalid_response";
       proposal.command.replacement = result.replacement;
       $("review").hidden = true;
       text($("apply"), "바꾸기");
       showChanges(proposal.text, result.replacement);
     } else if (result.question) {
-      $("chat-input").value = "";
       turns.push({input, question:result.question});
       bubble(result.question);
     } else {
@@ -394,9 +229,9 @@ async function requestAI(args, batch = null) {
       if (!unchanged && !(await discard())) return;
       if (gen !== aiGen) return;
       $("ai-abort").disabled = true;
-      await load(data, "markdown", null, gen, result.document.type === "report" && result.document.style === "b");
+      await load(data, "generated", null, gen, result.document.type === "report" && result.document.style === "b");
       if (gen !== aiGen) return;
-      $("chat-input").value = "";
+      $("chat-skip").hidden = true;
       lastDocument = result.document;
       generatedEditor = editor;
       turns = [];
@@ -547,12 +382,10 @@ function updateControls() {
   });
   $("undo").disabled = blocked || !receipt;
   $("chat-send").disabled = blocked || !aiReady();
-  $("chat-input").disabled = $("ai-reset").disabled = $("auc-import").disabled = blocked;
-  for (const el of document.querySelectorAll("#ai [data-cancel], #cover [data-cancel]")) el.disabled = blocked;
-  for (const id of ["ai-form", "cover-form", "workspace"]) $(id).setAttribute("aria-busy", String(aiWaiting));
-  $("cover-ai").disabled = blocked || !aiReady();
+  $("chat-input").disabled = $("ai-reset").disabled = $("chat-skip").disabled = blocked;
+  for (const el of document.querySelectorAll("#ai [data-cancel]")) el.disabled = blocked;
+  for (const id of ["ai-form", "workspace"]) $(id).setAttribute("aria-busy", String(aiWaiting));
   $("ai-key-note").hidden = aiReady();
-  $("md-save").disabled = blocked || !checked?.ok || checked.text !== $("md-text").value;
   $("save-file").disabled = blocked;
   $("apply").disabled = blocked || !proposal || (proposal.changes ? !proposal.changes.some(c => c.include) : proposal.text === proposal.command.replacement);
   $("filename").textContent = editor ? (modified ? "● " : "") + (file?.name || "새 문서.hwpx") : "";
@@ -594,25 +427,19 @@ function encode(bytes) {
 function decode(data) {
   return Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
 }
-const writingMotion = $("writing-motion");
+const writingMotion = $("chat-motion");
 writingMotion.checked = !matchMedia("(prefers-reduced-motion: reduce)").matches;
 try {
   const saved = localStorage.getItem("writing-motion");
   if (saved !== null) writingMotion.checked = saved === "true";
 } catch { /* Per-window preference when storage is disabled. */ }
-$("chat-motion").checked = writingMotion.checked;
-$("chat-motion").onchange = () => {
-  writingMotion.checked = $("chat-motion").checked;
-  writingMotion.onchange();
-};
 writingMotion.onchange = () => {
-  $("chat-motion").checked = writingMotion.checked;
   try { localStorage.setItem("writing-motion", String(writingMotion.checked)); } catch {}
 };
 
 // Install the mask while the new frame is still hidden. Never block opening
 // a valid document if Studio cannot provide the optional animation.
-function prepareWriting(frame, hasCover) {
+function prepareView(frame, message, timeout) {
   return new Promise(resolve => {
     const {port1, port2} = new MessageChannel();
     const finish = () => {
@@ -620,10 +447,10 @@ function prepareWriting(frame, hasCover) {
       port1.close();
       resolve();
     };
-    const timer = setTimeout(finish, 500);
+    const timer = setTimeout(finish, timeout);
     port1.onmessage = finish;
-    const message = hasCover ? (writingMotion.checked ? "andomi-writing-body" : "andomi-show-body") : "andomi-writing";
-    frame.contentWindow.postMessage(message, "http://studio.localhost", [port2]);
+    try { frame.contentWindow.postMessage(message, "http://studio.localhost", [port2]); }
+    catch { finish(); }
   });
 }
 
@@ -637,20 +464,24 @@ async function load(data, kind, source = null, generation = null, hasCover = fal
     candidate = await connectStudio(next);
     await candidate.loadFile(decode(data), source?.name || "새 문서.hwpx", { skipUnsavedGuard: true });
     if (generation !== null && generation !== aiGen) throw "cancelled";
-    if (kind !== "transform") await invoke("docs_file_close", { acceptOpen: !!source });
+    await invoke("docs_file_close", { acceptOpen: !!source });
   } catch {
     candidate?.destroy();
     next.remove();
     throw "studio";
   }
+  const frame = next.querySelector("iframe");
+  // Settle the native zoom before positioning the caret or measuring ink.
+  await prepareView(frame, "andomi-fit-width", 1500);
   if (hasCover) {
     // report_b keeps the cover in section 0. Position the caret before masking.
     try {
       await candidate.focusTarget({kind:"body_paragraph", section:1, paragraph:0, charOffset:0, length:0});
     } catch { /* Keep the document usable if navigation fails. */ }
   }
-  if (kind === "markdown" && (hasCover || writingMotion.checked)) {
-    try { await prepareWriting(next.querySelector("iframe"), hasCover); } catch { /* Optional effect. */ }
+  if (kind === "generated" && (hasCover || writingMotion.checked)) {
+    const message = hasCover ? (writingMotion.checked ? "andomi-writing-body" : "andomi-show-body") : "andomi-writing";
+    await prepareView(frame, message, hasCover ? 6000 : 1000);
   }
   if (generation !== null && generation !== aiGen) {
     candidate.destroy();
@@ -663,33 +494,20 @@ async function load(data, kind, source = null, generation = null, hasCover = fal
   clearReport();
   editor?.destroy();
   surface?.remove();
-  if (kind !== "transform" && generation === null) resetChat();
+  if (generation === null) resetChat();
   surface = next;
   editor = candidate;
   next.classList.remove("staging");
   $("home").hidden = true;
-  if (kind !== "transform") file = source && { name: source.name, format: source.format };
-  modified = kind === "transform" || kind === "markdown";
+  file = source && { name: source.name, format: source.format };
+  modified = kind === "generated";
   receipt = proposal = null;
   notify("문서를 열었어요.");
 }
-async function create(markdown = null) {
+async function create() {
   if (!(await discard())) return;
-  const data = await invoke("docs_create", { markdown, form:null });
-  await load(data, markdown === null ? "new" : "markdown");
-  if (markdown !== null) autoCheck(data);
-  $("md").close();
+  await load(await invoke("docs_create"), "new");
 }
-$("auc-import").onclick = operation(async () => {
-  $("ai").close();
-  if (!(await discard())) return;
-  const gen = aiGen;
-  const data = await invoke("docs_auc_import");
-  if (gen !== aiGen) return;
-  await load(data, "markdown");
-  autoCheck(data);
-  notify("auc-docs 검사 완료 · 이름, 연락처, 문서번호, 시행일자를 확인하고 저장하세요.");
-});
 async function openFile() {
   if (!(await discard())) return;
   const source = await invoke("docs_file_open");
@@ -704,20 +522,6 @@ async function save(saveAs) {
   modified = false;
   notify("저장했어요.");
   autoCheck(data, "save");
-}
-async function transform(cover = null) {
-  if (
-    !(await ask(
-      cover ? "표지를 넣을까요?" : "글머리 문단에 규칙 서식을 적용할까요?",
-      "HWPX로 다시 열어 편집기의 되돌리기 기록이 지워져요.",
-      "적용",
-    ))
-  )
-    return;
-  const result = await invoke("docs_transform", { data: encode(await editor.exportHwpx()), cover });
-  await load(result.data, "transform");
-  $("cover").close();
-  notify(cover ? "표지를 넣었어요." : result.formatted + "개 문단에 서식을 적용했어요.");
 }
 async function polish() {
   const gen = aiGen;
@@ -969,17 +773,10 @@ const actions = {
     $("format").value = file?.format || "hwpx";
     $("saveAs").showModal();
   },
-  md: () => $("md").showModal(),
-  cover: () => $("cover").showModal(),
   ai: () => { $("ai").showModal(); $("chat-input").focus(); },
-  title: () => {
-    $("cover").showModal();
-    $("cover-title").focus();
-  },
   polish: operation(polish),
   polishAll: operation(polishAll),
   undo: operation(undo),
-  style: operation(() => transform()),
 };
 for (const dialog of document.querySelectorAll("dialog")) {
   dialog.addEventListener("close", () => {
@@ -1000,14 +797,6 @@ window.addEventListener("blur", hideMenus);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") hideMenus();
 });
-$("cover-form").onsubmit = (e) => e.preventDefault();
-$("cover-ai").onclick = () =>
-  requestAI({ templateId: "cover-title", fields: { title: $("cover-title").value.trim() } });
-$("insert").onclick = operation(async () => {
-  const c = coverArgs();
-  if (c) await transform(c);
-});
-$("md-save").onclick = operation(() => create($("md-text").value));
 $("save-file").onclick = operation(() => save(true));
 
 function clearAll() {
@@ -1019,12 +808,9 @@ function clearAll() {
   settleAsk(false);
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
   for (const input of document.querySelectorAll("textarea,input:not([type=checkbox])")) input.value = "";
-  $("cover-date").value = seoulToday();
-  $("candidates").replaceChildren();
   text($("before"), "");
   text($("after"), "");
   $("ai-pending").hidden = true;
-  mdChanged();
   notify("전송 내용과 AI 응답을 지웠어요.");
 }
 async function start() {
@@ -1041,15 +827,8 @@ async function start() {
     invoke("docs_rules"),
   ]);
   status = current;
-  $("cover-date").value = seoulToday();
-  if (!rules.logoAvailable) {
-    $("cover-logo").checked = false;
-    $("cover-logo").disabled = true;
-  }
-  $("cover-logo-note").hidden = !!rules.logoAvailable;
   text($("rules-note"), rules.warning ? "규칙 파일을 읽지 못해 기본 서식을 사용해요." : rules.name);
   updateControls();
-  mdChanged();
   document.body.inert = false;
 }
 start().catch(() => {

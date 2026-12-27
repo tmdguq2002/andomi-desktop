@@ -266,3 +266,19 @@ fn red_blanks() {
         }
     }
 }
+
+#[test]
+fn chat_studio_samples() {
+    for (name, spec) in [
+        (
+            "chat-b.hwpx",
+            json!({"type":"report","style":"b","title":"시설 점검 회의 결과보고","dept":"기획팀","summary":"시설 점검 추진 방안을 논의함","sections":[{"title":"회의 결과","blocks":[{"square":"시범 운영 결정"},{"dash":"시설별 점검 계획을 수립하고 결과를 공유한다."},{"square":"추진 일정"},{"dash":"○○월부터 시범 운영 후 확대 여부를 결정한다."}]}]}),
+        ),
+        (
+            "chat-a.hwpx",
+            json!({"type":"report","title":"시설 점검 계획","dept":"기획팀","purpose":"점검하고자 함.","sections":[{"title":"일정","blocks":[{"circle":"시설 점검을 실시한다."}]}]}),
+        ),
+    ] {
+        crate::tests::keep(name, &render(spec.to_string().as_bytes()).unwrap());
+    }
+}
