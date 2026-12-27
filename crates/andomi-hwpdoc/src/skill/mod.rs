@@ -30,13 +30,13 @@ const BODY: &str = "Contents/section1.xml";
 const HEADER: &str = "Contents/header.xml";
 
 fn list(v: &V) -> Result<&[V]> {
-    v.as_array().map(Vec::as_slice).ok_or(BAD)
+    v.as_array().map(Vec::as_slice).ok_or("auc_json_list")
 }
 fn optional<'a>(v: &'a V, key: &str) -> Result<&'a [V]> {
     v.get(key).map_or(Ok(&[][..]), list)
 }
 fn string(v: &V) -> Result<&str> {
-    v.as_str().ok_or(BAD)
+    v.as_str().ok_or("auc_json_string")
 }
 fn field<'a>(v: &'a V, key: &str, default: &'a str) -> Result<&'a str> {
     v.get(key).map_or(Ok(default), string)
@@ -46,7 +46,7 @@ fn required(v: &V, keys: &[&str]) -> Result<()> {
         match &v[*k] {
             V::String(s) if !s.is_empty() => (),
             V::Array(a) if !a.is_empty() => (),
-            _ => return Err(BAD),
+            _ => return Err("auc_json_required"),
         }
     }
     Ok(())
@@ -79,7 +79,7 @@ fn parts(v: &V) -> Result<Vec<(&str, bool)>> {
         .iter()
         .map(|pair| match list(pair)? {
             [V::String(s), V::Bool(b)] => Ok((s.as_str(), *b)),
-            _ => Err(BAD),
+            _ => Err("auc_json_parts"),
         })
         .collect()
 }
@@ -218,7 +218,7 @@ fn approvals(xml: &mut String, s: &V, letter: bool) -> Result<()> {
     ] {
         let names = optional(s, key)?;
         if names.len() > max {
-            return Err(BAD);
+            return Err("auc_json_approvals");
         }
         for i in 0..max {
             set(
@@ -261,12 +261,23 @@ fn preview(xml: &str) -> String {
 }
 /// Render and check both the JSON and the generated document before release.
 pub fn render(data: &[u8]) -> Result<Vec<u8>> {
+    render_detailed(data).map_err(|code| {
+        if code.starts_with("auc_json_") {
+            BAD
+        } else {
+            code
+        }
+    })
+}
+
+/// Same validation with fixed diagnostic codes for the local AI log.
+pub fn render_detailed(data: &[u8]) -> Result<Vec<u8>> {
     if data.len() > MAX_JSON_BYTES {
         return Err(LARGE);
     }
-    let s: V = serde_json::from_slice(data).map_err(|_| BAD)?;
+    let s: V = serde_json::from_slice(data).map_err(|_| "auc_json_decode")?;
     if !matches!(s["type"].as_str(), Some("gongmun" | "report" | "yoji")) {
-        return Err(BAD);
+        return Err("auc_json_type");
     }
     if privacy::json(&s) {
         return Err(PRIVATE);

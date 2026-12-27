@@ -63,7 +63,9 @@ try {
   // Simulate a late initial scroll reset and a slow first Studio frame.
   await page.evaluateOnNewDocument(() => {
     addEventListener("message", e => {
-      if (!e.isTrusted || e.data !== "andomi-writing-body") return;
+      if (!e.isTrusted || e.source !== parent) return;
+      if (e.data === "andomi-show-body") window.__showBody = true;
+      if (e.data !== "andomi-writing-body") return;
       document.querySelector("#scroll-container").scrollTop = 0;
       const raf = window.requestAnimationFrame;
       window.requestAnimationFrame = callback => {
@@ -433,8 +435,14 @@ try {
       await page.keyboard.press("Enter");
     };
     await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
-    await click("#chat-motion");
-    assert.equal(await page.$eval("#chat-motion", el => el.checked), true);
+    // The dialog can move as chat bubbles reflow. Target the checkbox by
+    // keyboard so a stale pointer coordinate cannot silently miss the toggle.
+    const toggleMotion = async expected => {
+      const checkbox = await visible("#chat-motion:enabled");
+      await checkbox.press("Space");
+      assert.equal(await checkbox.evaluate(el => el.checked), expected);
+    };
+    await toggleMotion(true);
     await page.setViewport({width:1200,height:1180});
     await page.evaluate(() => { __docStub.auc.report_b = __docStub.chatB; __docStub.askMore = true; });
     await chat("회의 결과보고서 써 줘");
@@ -467,7 +475,7 @@ try {
     console.log("new report_b writing motion passed");
     assert.match(await page.$eval("#fill", el => el.textContent), /결정 사항 ○○/);
     await click("#fill");
-    await click("#chat-motion");
+    await toggleMotion(false);
     await chat("시범 운영 결정");
     await page.waitForFunction(() => !document.querySelector("#ai").open);
     assert.deepEqual(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_ai_send").at(-1).args.conversation.focus.path),
@@ -481,6 +489,7 @@ try {
     await chat("제목 변경");
     await page.waitForFunction(() => !document.querySelector("#ai").open);
     const updated = page.frames().find(f => f.url().startsWith(studio));
+    assert.equal(await updated.evaluate(() => window.__showBody), true);
     assert.equal(await visiblePage(updated), 2);
     assert.equal(await updated.$(".andomi-writing"), null);
     assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_ai_send").at(-1).args.conversation.previous.sections[0].blocks[0].square), "결정 사항 시범 운영 결정");
@@ -492,6 +501,12 @@ try {
     assert.match(await page.$eval("#chat-log .error", el => el.textContent), /개인정보/);
     assert.ok(await original.evaluate(el => el.isConnected));
     assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_ai_consent" && c.args.agreed).length), 1);
+    await page.evaluate(() => { __docStub.failNext.docs_ai_send = "auc_json"; });
+    await chat("회의 보고서");
+    await page.waitForFunction(() => document.querySelector("#chat-input").value === "회의 보고서" &&
+      document.querySelector("#chat-log p:last-child").textContent.includes("문서 서식"));
+    assert.ok(await original.evaluate(el => el.isConnected));
+    await page.$eval("#chat-input", el => { el.value = ""; });
     await page.evaluate(() => __docStub.setDelay(0, 350));
     await chat("취소 시험");
     await page.waitForFunction(() => __docStub.sent === 6);
@@ -515,7 +530,7 @@ try {
       __docStub.style = "a";
       __docStub.auc.report = __docStub.chatA;
     });
-    await click("#chat-motion");
+    await toggleMotion(true);
     await chat("내부 점검 계획");
     await click("#ask-yes");
     await page.waitForFunction(() => !document.querySelector("#ai").open);

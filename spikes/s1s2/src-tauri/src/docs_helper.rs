@@ -454,10 +454,20 @@ pub async fn docs_ai_consent(win: WebviewWindow, agreed: bool) -> Result<Value> 
     )
 }
 
+fn document_error(code: &'static str) -> &'static str {
+    if code.starts_with("auc_json") {
+        crate::ai_http::log(200, code, "");
+        "auc_json"
+    } else {
+        code
+    }
+}
+
 #[tauri::command]
 pub async fn docs_chat_render(win: WebviewWindow, document: Value) -> Result<String> {
     blocking(&win, move |_| {
-        andomi_hwpdoc::skill::render(document.to_string().as_bytes())
+        andomi_hwpdoc::skill::render_detailed(document.to_string().as_bytes())
+            .map_err(document_error)
             .map(|bytes| STANDARD.encode(bytes))
     })
     .await
@@ -505,16 +515,34 @@ pub async fn docs_ai_send(
         _ => return Err("invalid_input"),
     };
     let epoch = lock(&p.consent).epoch;
-    let app = win.app_handle().clone();
-    let reply = trial_ai::document(app.clone(), message, move || {
-        app.state::<AiState>().provider() == provider
-            && lock(&panel(&app).consent).current(epoch).is_ok()
-    })
-    .await;
+    let send = |prompt| {
+        let app = win.app_handle().clone();
+        trial_ai::document(app.clone(), prompt, move || {
+            app.state::<AiState>().provider() == provider
+                && lock(&panel(&app).consent).current(epoch).is_ok()
+        })
+    };
+    let reply = send(message.clone()).await;
     lock(&p.consent).current(epoch)?;
     let answer = reply?;
     if id == "chat" {
-        return chat::parse(&answer);
+        return match chat::parse(&answer) {
+            Ok(doc) => Ok(doc),
+            Err(code) => {
+                let error = document_error(code);
+                if error != "auc_json" || !win.state::<Settings>().get().ai_consent {
+                    return Err(error);
+                }
+                // Never feed the rejected answer back to the provider.
+                let retry = format!("{message}\n이전 형식 오류 {code}. 예시대로 필수 배열과 본문을 포함한 문서 JSON 하나만 다시 작성한다.");
+                if retry.chars().count() > 16000 {
+                    return Err(error);
+                }
+                let reply = send(retry).await;
+                lock(&p.consent).current(epoch)?;
+                chat::parse(&reply?).map_err(document_error)
+            }
+        };
     }
     let markdown = template::clean_response(&answer);
     if markdown.is_empty() {

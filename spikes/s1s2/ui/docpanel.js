@@ -17,7 +17,7 @@ const errors = {
   studio: "편집기를 열지 못했어요. 오프라인 번들과 문서 형식을 확인하세요.",
   too_large: "한 번에 처리하기에 너무 커요. 나눠서 해 주세요.",
   auc_privacy: "개인정보 검사에 걸렸어요. 이름·전화·이메일을 자리표시로 바꿔 주세요.",
-  auc_json: "문서 형식을 읽지 못했어요. 내용을 더 간단히 요청하고 다시 시도하세요.",
+  auc_json: "AI 답변이 문서 서식과 맞지 않아 편집기를 그대로 두었어요. 요청에 요지·보고서·시행문 중 하나를 지정해 다시 보내세요.",
   auc_pages: "요지가 한 장을 넘어요. 내용을 줄이거나 사진 칸을 빼 주세요.",
   invalid_file: "열 수 없는 파일이에요. 암호나 배포용 문서인지 확인해 주세요.",
   same_file: "원본과 같은 파일에는 저장할 수 없어요. 다른 이름을 골라 주세요.",
@@ -151,11 +151,9 @@ $("chat-skip").onclick = () => {
   showField();
   $("chat-input").focus();
 };
-let turns = [];
 let lastDocument = null;
 let generatedEditor = null;
 function resetChat() {
-  turns = [];
   skipped.clear();
   focusField = null;
   $("fill").hidden = $("chat-skip").hidden = true;
@@ -188,7 +186,7 @@ $("ai-form").onsubmit = e => {
   const input = $("chat-input").value.trim();
   if (!input) return;
   const focus = focusField && {path:focusField.path, question:focusField.question};
-  requestAI({templateId:"chat", fields:{}, conversation:{previous:lastDocument, turns, input, focus}});
+  requestAI({templateId:"chat", fields:{}, conversation:{previous:lastDocument, input, focus}});
 };
 
 function finishAI() {
@@ -250,9 +248,6 @@ async function requestAI(args, batch = null) {
       $("review").hidden = true;
       text($("apply"), "바꾸기");
       showChanges(proposal.text, result.replacement);
-    } else if (result.question) {
-      turns.push({input, question:result.question});
-      bubble(result.question);
     } else {
       if (!result.document) throw "invalid_response";
       text($("ai-progress"), "문서 만드는 중…");
@@ -267,7 +262,6 @@ async function requestAI(args, batch = null) {
       if (gen !== aiGen) return;
       lastDocument = result.document;
       generatedEditor = editor;
-      turns = [];
       showField();
       $("ai").close();
       notify("AI 작성본을 열었어요. 이름·연락처·문서번호와 날짜를 확인하세요.");
@@ -276,6 +270,7 @@ async function requestAI(args, batch = null) {
   } catch (e) {
     if (gen !== aiGen) return;
     if (chat) {
+      if (codeOf(e) === "auc_json") $("chat-input").value = input;
       bubble(message(codeOf(e)), "error");
     } else notify(message(codeOf(e)), true);
   } finally {
