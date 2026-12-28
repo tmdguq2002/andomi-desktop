@@ -65,6 +65,18 @@ async fn call(app: AppHandle, q: Value) -> Result<Value, &'static str> {
         "docs_chat" => {
             out(docs_helper::docs_chat(win, s("id"), a["state"].clone(), a["text"].clone()).await)
         }
+        "docs_create" => out(docs_helper::docs_create(win).await),
+        "docs_check" => out(docs_helper::docs_check(win, s("data")).await),
+        "docs_file_close" => {
+            out(docs_helper::docs_file_close(win, a["acceptOpen"] == true).await)
+        }
+        "docs_live_warm" => out(docs_helper::docs_live_warm(win).await),
+        "docs_draft_view" => {
+            out(
+                docs_helper::docs_draft_view(win, s("id"), a["after"].as_u64().unwrap_or_default())
+                    .await,
+            )
+        }
         "docs_draft" => {
             out(docs_helper::docs_draft(win, s("id"), a["state"].clone(), a["text"].clone()).await)
         }

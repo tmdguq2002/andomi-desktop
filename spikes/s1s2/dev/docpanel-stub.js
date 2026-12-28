@@ -22,7 +22,7 @@
     pickSave: null,
     setDelay(ms, sendMs) { delay = ms; if (sendMs != null) sendDelay = sendMs; },
     setStatus(partial, emitIt = true) { Object.assign(stub.status, partial); if (emitIt) stub.emit("docs://status", {...stub.status}); },
-    emit(name, payload) { for (const fn of listeners[name] || []) fn({event: name, payload}); },
+    emit(name, payload) { if (name === "docs://cleared") live = null; for (const fn of listeners[name] || []) fn({event: name, payload}); },
   };
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const keys = (args, allowed, required = allowed) => {
@@ -36,7 +36,7 @@
     return Array.isArray(a) === Array.isArray(b) && Object.keys(a).length === Object.keys(b).length &&
       Object.keys(a).every(k => Object.hasOwn(b,k) && same(a[k],b[k]));
   }
-  let previousDraft;
+  let previousDraft, live;
   async function replay(args, writing) {
     keys(args,["id","state","text"]);
     const {id,state,text} = args;
@@ -48,13 +48,19 @@
       same(state,i ? turns[i-1].result.state : null) && text === t.text);
     if (!item || item.text !== text) throw "stub_contract";
     const {draftError,holdDraft} = stub;
+    if (writing) live = {id,rev:0,views:item.views};
     if (writing && holdDraft) await holdDraft;
     for (const {after,event} of item.events) {
       if (after) await wait(after);
+      if (writing && live?.id !== id) throw "cancelled";
+      if (writing && event.kind === "rev") live.rev = event.rev;
       stub.emit(writing ? "docs://draft" : "docs://chat",{...event,id});
     }
     if (writing) {
+      if (stub.holdResult) await stub.holdResult;
       await wait(sendDelay);
+      if (live?.id !== id) throw "cancelled";
+      live = null;
       if (draftError) throw draftError;
       previousDraft = item.result.state;
     }
@@ -90,6 +96,12 @@
       if (agreed) stub.agreed = true;
       return {agreed:!!stub.agreed, destination:"AI"};
     },
+    docs_live_warm: a => (keys(a,[]),stub.warm ?? stub.flow.draft.views[0].data),
+    docs_draft_view: a => {
+      keys(a,["id","after"]);
+      if (live?.id !== a.id || !stub.agreed) return null;
+      return live.views.findLast(v => v.rev > a.after && v.rev <= live.rev) ?? null;
+    },
     docs_chat: args => replay(args,false),
     docs_draft: args => replay(args,true),
     docs_ai_send: async p => {
@@ -100,7 +112,7 @@
       if (p.templateId==="polish") return {replacement:"시설을 점검합니다."};
       throw "invalid_input";
     },
-    docs_ai_cancel: a => (keys(a, []), "ok"),
+    docs_ai_cancel: a => (keys(a, []), live = null, "ok"),
     docs_close: a => (keys(a, []), stub.closed = (stub.closed || 0) + 1, "ok")
   };
   window.__docStub = stub;

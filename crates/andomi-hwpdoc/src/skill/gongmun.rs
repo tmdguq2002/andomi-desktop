@@ -91,13 +91,24 @@ fn flat(header: &mut String) -> String {
         .into_owned();
     format!(r#"paraPrIDRef="{id}""#)
 }
-pub(super) fn build(s: &V, p: &[&str], header: &mut String, out: &mut String) -> Result<()> {
-    required(s, &["title", "body"])?;
+pub(super) fn build(
+    s: &V,
+    p: &[&str],
+    header: &mut String,
+    out: &mut String,
+    mode: Render,
+) -> Result<()> {
+    let partial = matches!(mode, Render::Preview { .. });
+    let pending = mode == Render::Preview { body_closed: false };
+    if !partial {
+        required(s, &["title", "body"])?;
+    }
     let body = list(&s["body"])?;
-    if body[0].get("box").is_some() {
+    if !body.is_empty() && body[0].get("box").is_some() {
         return Err(BAD);
     }
-    let numbered = body.iter().filter(|v| v.get("box").is_none()).count() != 1
+    let numbered = partial
+        || body.iter().filter(|v| v.get("box").is_none()).count() != 1
         || !optional(&body[0], "sub")?.is_empty();
     let mut lines = Vec::new();
     let mut n = 0;
@@ -123,28 +134,33 @@ pub(super) fn build(s: &V, p: &[&str], header: &mut String, out: &mut String) ->
             subs(optional(block, "sub")?, 0, &mut lines)?
         }
     }
-    let att = optional(s, "attachments")?;
-    for (i, v) in att.iter().enumerate() {
-        let mut label = if i == 0 { "붙임  " } else { "      " }.to_owned();
-        if att.len() > 1 {
-            label.push_str(&format!("{}. ", i + 1))
-        }
-        let name = string(v)?.trim().trim_end_matches('.');
-        let count = if rx!(r"\d+\s*부$").is_match(name) {
-            ""
-        } else {
-            " 1부"
-        };
-        lines.push(Line::Text(vec![(false, format!("{label}{name}{count}."))]))
+    if lines.is_empty() {
+        lines.push(Line::Text(vec![]))
     }
-    if let Some(Line::Text(r)) = lines.last_mut() {
-        if let Some((false, last)) = r.last_mut() {
-            last.push_str("  끝.")
-        } else {
-            r.push((false, "  끝.".into()))
+    if !pending {
+        let att = optional(s, "attachments")?;
+        for (i, v) in att.iter().enumerate() {
+            let mut label = if i == 0 { "붙임  " } else { "      " }.to_owned();
+            if att.len() > 1 {
+                label.push_str(&format!("{}. ", i + 1))
+            }
+            let name = string(v)?.trim().trim_end_matches('.');
+            let count = if rx!(r"\d+\s*부$").is_match(name) {
+                ""
+            } else {
+                " 1부"
+            };
+            lines.push(Line::Text(vec![(false, format!("{label}{name}{count}."))]))
         }
-    } else {
-        lines.push(Line::Text(vec![(false, "끝.".into())]))
+        if let Some(Line::Text(r)) = lines.last_mut() {
+            if let Some((false, last)) = r.last_mut() {
+                last.push_str("  끝.")
+            } else {
+                r.push((false, "  끝.".into()))
+            }
+        } else {
+            lines.push(Line::Text(vec![(false, "끝.".into())]))
+        }
     }
     let style = (!numbered).then(|| flat(header));
     for (i, l) in lines.into_iter().enumerate() {
@@ -190,13 +206,16 @@ pub(super) fn build(s: &V, p: &[&str], header: &mut String, out: &mut String) ->
         .unwrap()
         .as_str();
     append(out, &format!(r#"<hp:run charPrIDRef="7">{ctrl}</hp:run>"#));
+    if pending {
+        return Ok(());
+    }
     let mut foot = p[4].to_owned();
     approvals(&mut foot, s, true)?;
     let sender = field(s, "sender", "")?;
     set(
         &mut foot,
         "발신명의",
-        if sender.is_empty() {
+        if !partial && sender.is_empty() {
             "안양도시공사사장"
         } else {
             sender

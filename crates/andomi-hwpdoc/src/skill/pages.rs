@@ -25,11 +25,13 @@ fn photo(proto: &str, v: &V) -> Result<String> {
             .into_owned(),
     )
 }
-pub(super) fn yoji(s: &V, p: &[&str], out: &mut String) -> Result<()> {
+pub(super) fn yoji(s: &V, p: &[&str], out: &mut String, partial: bool) -> Result<()> {
     if s.get("pages").is_some() {
         return Err(BAD);
     }
-    required(s, &["title", "blocks"])?;
+    if !partial {
+        required(s, &["title", "blocks"])?;
+    }
     let blocks = list(&s["blocks"])?;
     let (circle, dash) = if blocks.iter().any(|b| b.get("table").is_some()) {
         (20, 24)
@@ -272,16 +274,19 @@ pub(super) fn report(
     b: bool,
     cover: &mut String,
     out: &mut String,
+    partial: bool,
 ) -> Result<V> {
-    required(
-        s,
-        &[
-            "title",
-            "dept",
-            if b { "summary" } else { "purpose" },
-            "sections",
-        ],
-    )?;
+    if !partial {
+        required(
+            s,
+            &[
+                "title",
+                "dept",
+                if b { "summary" } else { "purpose" },
+                "sections",
+            ],
+        )?;
+    }
     let sections = list(&s["sections"])?;
     if sections.len() > 10 {
         return Err(BAD);

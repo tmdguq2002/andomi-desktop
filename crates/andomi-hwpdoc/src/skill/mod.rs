@@ -289,10 +289,21 @@ pub fn render_with_start(data: &[u8]) -> Result<(Vec<u8>, V)> {
     if privacy::json(&s) {
         return Err(PRIVATE);
     }
-    build(&s, true)
+    build(&s, Render::Final)
 }
 
-fn build(s: &V, color: bool) -> Result<(Vec<u8>, V)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Render {
+    #[cfg(test)]
+    Original,
+    Final,
+    Preview {
+        body_closed: bool,
+    },
+}
+
+fn build(s: &V, mode: Render) -> Result<(Vec<u8>, V)> {
+    let partial = matches!(mode, Render::Preview { .. });
     let kind = string(&s["type"])?;
     let b = kind == "report" && s["style"] == "b";
     let template: &[u8] = match kind {
@@ -322,9 +333,9 @@ fn build(s: &V, color: bool) -> Result<(Vec<u8>, V)> {
     let mut xml = source.split_once(p[0]).unwrap().0.to_owned();
     let mut start = V::Null;
     match kind {
-        "gongmun" => gongmun::build(s, &p, &mut header, &mut xml)?,
-        "yoji" => pages::yoji(s, &p, &mut xml)?,
-        _ => start = pages::report(s, &p, b, &mut cover, &mut xml)?,
+        "gongmun" => gongmun::build(s, &p, &mut header, &mut xml, mode)?,
+        "yoji" => pages::yoji(s, &p, &mut xml, partial)?,
+        _ => start = pages::report(s, &p, b, &mut cover, &mut xml, partial)?,
     }
     xml.push_str(source.rsplit_once(p.last().unwrap()).unwrap().1);
     let mut sections = if b {
@@ -347,7 +358,7 @@ fn build(s: &V, color: bool) -> Result<(Vec<u8>, V)> {
         .chars()
         .take(1024)
         .collect();
-    if color {
+    if mode == Render::Final || partial {
         blank::apply(&mut header, &mut sections)?;
     }
     let mut out = ZipWriter::new(Cursor::new(Vec::new()));

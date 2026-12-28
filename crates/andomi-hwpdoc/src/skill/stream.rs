@@ -1,6 +1,6 @@
 //! A best-effort preview only. Decode complete values at canonical paths.
 //! The final parser sees the original bytes, independently of this scanner.
-use super::{parts, privacy, V};
+use super::{privacy, V};
 use serde_json::json;
 
 pub enum Update<'a> {
@@ -15,33 +15,51 @@ pub enum Update<'a> {
 pub struct Events {
     seq: u64,
     writing: bool,
+    rev: u64,
+    minimum: usize,
     scanner: BlockStream,
 }
 impl Events {
-    pub fn update(&mut self, id: &str, update: Update<'_>) -> Vec<V> {
-        let mut events = match update {
-            Update::Thinking => vec![json!({"kind":"stage","stage":"thinking"})],
-            Update::Rendering => vec![json!({"kind":"stage","stage":"rendering"})],
-            Update::Restart => {
-                self.writing = false;
-                self.scanner = BlockStream::default();
-                vec![json!({"kind":"restart"})]
-            }
-            Update::Text(delta) => {
-                let mut blocks = self.scanner.push(delta);
-                if !self.writing && !blocks.is_empty() {
-                    self.writing = true;
-                    blocks.insert(0, json!({"kind":"stage","stage":"writing"}));
-                }
-                blocks
-            }
-        };
-        for event in &mut events {
+    pub fn update(
+        &mut self,
+        id: &str,
+        update: Update<'_>,
+        mut emit: impl FnMut(V, Option<(&V, bool)>),
+    ) {
+        let mut send = |mut event: V, doc: Option<(&V, bool)>| {
             event["id"] = json!(id);
             event["seq"] = json!(self.seq);
             self.seq += 1;
+            emit(event, doc)
+        };
+        match update {
+            Update::Thinking => send(json!({"kind":"stage","stage":"thinking"}), None),
+            Update::Rendering => send(json!({"kind":"stage","stage":"rendering"}), None),
+            Update::Restart => {
+                self.writing = false;
+                self.scanner = BlockStream::default();
+                send(json!({"kind":"restart"}), None)
+            }
+            Update::Text(delta) => {
+                for c in delta.chars() {
+                    if !self.scanner.push(c.encode_utf8(&mut [0; 4]))
+                        || self.scanner.blocks < self.minimum
+                    {
+                        continue;
+                    }
+                    if !self.writing {
+                        self.writing = true;
+                        send(json!({"kind":"stage","stage":"writing"}), None);
+                    }
+                    self.minimum = self.scanner.blocks;
+                    self.rev += 1;
+                    send(
+                        json!({"kind":"rev","rev":self.rev}),
+                        Some((&self.scanner.doc, self.scanner.done)),
+                    );
+                }
+            }
         }
-        events
     }
 }
 struct Frame {
@@ -55,16 +73,30 @@ pub struct BlockStream {
     quoted: Option<usize>,
     escaped: bool,
     stopped: bool,
+    doc: V,
+    blocks: usize,
+    done: bool,
+    ready: bool,
 }
 impl BlockStream {
-    pub fn push(&mut self, delta: &str) -> Vec<V> {
-        let mut events = vec![];
+    pub fn document(&self) -> Option<&V> {
+        self.ready.then_some(&self.doc)
+    }
+    pub fn done(&self) -> bool {
+        self.done
+    }
+    pub fn push(&mut self, delta: &str) -> bool {
+        let mut changed = false;
         for c in delta.chars() {
             if self.stopped {
                 break;
             }
             if self.stack.is_empty() && c != '{' {
                 continue;
+            }
+            if self.buf.len() >= super::MAX_JSON_BYTES {
+                self.stopped = true;
+                break;
             }
             let pos = self.buf.len();
             self.buf.push(c);
@@ -78,7 +110,7 @@ impl BlockStream {
                     if let Some(top) = self.stack.last_mut().filter(|f| f.key.is_null()) {
                         top.key = serde_json::from_str(&self.buf[start..]).unwrap_or_default()
                     } else {
-                        self.complete(start, &mut events)
+                        changed |= self.complete(start)
                     }
                 }
                 continue;
@@ -105,123 +137,125 @@ impl BlockStream {
                         if self.stack.is_empty() {
                             self.stopped = true
                         } else {
-                            self.complete(f.start, &mut events)
+                            changed |= self.complete(f.start)
                         }
                     }
                 }
                 _ => (),
             }
         }
-        events
+        changed
     }
-    fn complete(&mut self, start: usize, out: &mut Vec<V>) {
+    fn complete(&mut self, start: usize) -> bool {
         if self.stack.len() > 4 {
-            return;
+            return false;
         }
-        let path: Vec<_> = self.stack.iter().map(|f| f.key.clone()).collect();
-        let role = match path.as_slice() {
-            [key]
-                if matches!(
-                    key.as_str(),
-                    Some("title" | "subtitle" | "purpose" | "summary" | "receiver")
-                ) =>
-            {
-                key.as_str().unwrap()
-            }
-            [k, i, t] if k == "sections" && i.is_number() && t == "title" => "heading",
-            [k, i] if k == "attachments" && i.is_number() => "attachment",
-            [k, i] if k == "blocks" && i.is_number() => "",
-            [k, i, b, j] if k == "sections" && i.is_number() && b == "blocks" && j.is_number() => {
-                ""
-            }
-            [k, i] if k == "body" && i.is_number() => "body",
-            _ => return,
-        };
+        let path: Vec<_> = self.stack.iter().map(|f| &f.key).collect();
+        let key = path[0].as_str().unwrap_or_default();
+        let section = key == "sections" && path.len() > 2 && path[1].is_u64();
+        let block = matches!(key, "blocks" | "body") && path.len() == 2 && path[1].is_u64()
+            || section && path.len() == 4 && path[2] == "blocks" && path[3].is_u64();
+        let heading = section && path.len() == 3 && path[2] == "title";
+        if !block
+            && !heading
+            && (path.len() != 1
+                || !matches!(
+                    key,
+                    "type"
+                        | "label"
+                        | "mode"
+                        | "style"
+                        | "title"
+                        | "subtitle"
+                        | "dept"
+                        | "purpose"
+                        | "summary"
+                        | "receiver"
+                        | "receivers"
+                        | "via"
+                        | "sender"
+                        | "attachments"
+                        | "approvers"
+                        | "cooperators"
+                        | "date"
+                        | "disclosure"
+                        | "doc_no"
+                        | "body"
+                        | "sections"
+                        | "blocks"
+                ))
+        {
+            return false;
+        }
+        // Only decode values at renderable paths. The closing body bracket
+        // unlocks the footer even if its last item arrived in another delta.
+        if matches!(key, "sections" | "blocks") && !block && !heading && self.doc.get(key).is_some()
+        {
+            return false;
+        }
         let Ok(v) = serde_json::from_str::<V>(&self.buf[start..]) else {
             self.stopped = true;
-            return;
+            return false;
         };
-        if role == "body" && v.get("box").is_none() {
-            self.body(v, path, out);
-            return;
+        if block
+            && ![
+                "circle", "square", "num", "dash", "bullet", "note", "agenda", "table", "photo",
+                "text", "box",
+            ]
+            .iter()
+            .any(|k| v.get(k).is_some())
+        {
+            self.stopped = true;
+            return false;
         }
         if privacy::json(&v) {
             self.stopped = true;
-            return;
+            return false;
         }
-        let mut event = json!({"kind":"block","path":path});
-        let (role, value) = match role {
-            "" => {
-                let Some(key) = [
-                    "num", "circle", "square", "agenda", "dash", "bullet", "note", "table",
-                ]
-                .into_iter()
-                .find(|k| v.get(k).is_some()) else {
-                    return;
-                };
-                if key == "table" {
-                    let t = &v[key];
-                    if t["header"].is_array() && t["rows"].is_array() {
-                        out.push(json!({"kind":"block","path":path,"role":"table","header":t["header"],"rows":t["rows"]}))
-                    }
-                    return;
-                }
-                (key, &v[key])
+        if section {
+            let i = path[1].as_u64().unwrap() as usize;
+            if self.doc[key].is_null() {
+                self.doc[key] = json!([])
             }
-            "body" => {
-                let b = &v["box"];
-                let mut runs = vec![];
-                for item in
-                    std::iter::once(&b["title"]).chain(b["items"].as_array().into_iter().flatten())
-                {
-                    if !runs.is_empty() {
-                        runs.push(("\n", false))
-                    }
-                    runs.extend(parts(item).unwrap_or_default())
-                }
-                out.push(json!({"kind":"block","path":path,"role":"box","runs":runs}));
-                return;
+            let Some(secs) = self.doc[key].as_array_mut() else {
+                return false;
+            };
+            if i > secs.len() {
+                return false;
             }
-            _ => (role, &v),
-        };
-        if let Ok(mut runs) = parts(value) {
-            if let Some(when) = v["when"].as_str() {
-                runs.extend([(" ", false), (when, false)])
+            if i == secs.len() {
+                secs.push(json!({"title":"","blocks":[]}))
             }
-            event["role"] = json!(role);
-            event["runs"] = json!(runs);
-            out.push(event)
-        }
-    }
-
-    // Subitems close before their parent. Visit the completed tree in reading
-    // order so a private parent also suppresses all following subitems.
-    fn body(&mut self, mut v: V, mut path: Vec<V>, out: &mut Vec<V>) {
-        let Some(object) = v.as_object_mut() else {
-            return;
-        };
-        let children = object.remove("sub");
-        if privacy::json(&v) {
-            self.stopped = true;
-            return;
-        }
-        if let Ok(runs) = parts(&v["text"]) {
-            out.push(json!({"kind":"block","role":"text","path":path,"level":path.len()/2-1,"runs":runs}));
-        }
-        if path.len() >= 12 {
-            return;
-        }
-        if let Some(V::Array(children)) = children {
-            path.push(json!("sub"));
-            for (i, item) in children.into_iter().enumerate() {
-                path.push(json!(i));
-                self.body(item, path.clone(), out);
-                if self.stopped {
-                    return;
-                }
-                path.pop();
+            if !secs[i].is_object() {
+                return false;
             }
+            if heading {
+                secs[i]["title"] = v
+            } else if let Some(items) = secs[i]["blocks"].as_array_mut() {
+                items.push(v)
+            } else {
+                return false;
+            }
+        } else if block {
+            if self.doc[key].is_null() {
+                self.doc[key] = json!([])
+            }
+            let Some(items) = self.doc[key].as_array_mut() else {
+                return false;
+            };
+            items.push(v);
+        } else {
+            if key == "body" {
+                self.done = true
+            }
+            self.doc[key] = v;
         }
+        self.blocks += usize::from(block);
+        self.ready = matches!(
+            self.doc["type"].as_str(),
+            Some("report" | "yoji" | "gongmun")
+        ) && self.doc.as_object().unwrap().len() > 1;
+        self.ready
     }
 }
 
@@ -250,14 +284,18 @@ impl ChatEvents {
         // Keep a possible marker prefix across arbitrary UTF-8 delta boundaries.
         let mut end = self.pending.len();
         for (i, _) in self.pending.match_indices('[') {
-            let tail = &self.pending[i..];
-            let markers = ["[[작성]]", "[[JSON]]"];
+            let tail: String = self.pending[i..]
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .take(8)
+                .collect();
+            let markers = ["[[작성]]", "[[JSON]]", "[[선택"];
             if markers.iter().any(|s| tail.starts_with(s)) {
                 self.hidden = true;
                 end = i;
                 break;
             }
-            if markers.iter().any(|s| s.starts_with(tail)) {
+            if markers.iter().any(|s| s.starts_with(&tail)) {
                 end = i;
                 break;
             }

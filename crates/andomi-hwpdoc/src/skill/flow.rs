@@ -82,10 +82,57 @@ pub fn chat(s: &V, user: &V) -> Result<Vec<V>> {
     input.pop();
     Ok(input)
 }
+fn choices(raw: &str) -> (String, Vec<V>) {
+    let mut lines = raw.lines();
+    let topic = lines.next().unwrap_or_default().trim();
+    let topic = if chat::check(&json!(topic)).is_ok() {
+        topic.chars().take(80).collect()
+    } else {
+        String::new()
+    };
+    let mut options = Vec::<V>::new();
+    let mut unknown = false;
+    for line in lines {
+        let line = rx!(r"^(?:[-*•①-⑩]|[A-E][.)])\s*").replace(line.trim(), "");
+        let (label, hint) = line.split_once('|').unwrap_or((&line, ""));
+        let label = label.trim();
+        if matches!(label, "" | "직접 입력" | "기타")
+            || label.chars().count() > 60
+            || options.iter().any(|v| v["label"] == label)
+            || chat::check(&json!(line)).is_err()
+            || chat::check(&json!(label)).is_err()
+        {
+            continue;
+        }
+        let undecided = label.contains("미정") || label.contains("모름");
+        let hint = if undecided && hint.trim().is_empty() {
+            "○○로 두고 한글에서 채우시게 합니다."
+        } else {
+            hint.trim()
+        };
+        let option = json!({"label":label,"hint":hint.chars().take(80).collect::<String>()});
+        if options.len() < 4 {
+            options.push(option)
+        } else if undecided && !unknown {
+            options[3] = option
+        }
+        unknown |= undecided;
+    }
+    if options.len() < 2 {
+        options.clear()
+    }
+    (topic, options)
+}
 pub fn accept(s: &V, user: &V, reply: &str) -> Result<V> {
-    let write =
-        (reply.contains(WRITE) && !reply.contains(['?', '？'])) || chat::parse(reply).is_ok();
-    let reply = if write {
+    let (body, raw) = rx!(r"\[\s*\[\s*선\s*택(?:\s*지)?\s*\]\s*\]")
+        .find(reply)
+        .map_or((reply, None), |m| {
+            (&reply[..m.start()], Some(&reply[m.end()..]))
+        });
+    let marker = reply.contains(WRITE);
+    let reply = body;
+    let write = (marker && !reply.contains(['?', '？'])) || chat::parse(reply).is_ok();
+    let mut reply = if write {
         String::new()
     } else {
         reply
@@ -101,9 +148,47 @@ pub fn accept(s: &V, user: &V, reply: &str) -> Result<V> {
     } else {
         "ask"
     };
-    let state = conversation(s, user, if write { WRITE } else { &reply })?;
-    let messages = state["messages"].as_array().unwrap();
-    let kinds = messages.len() == 2 && next == "ask" && reply.contains(['①', '②', '③']);
+    if next == "ask" && reply.is_empty() && raw.is_some() {
+        reply = "다음 중에서 골라 주세요.".into()
+    }
+    let mut state = conversation(s, user, if write { WRITE } else { &reply })?;
+    let mut card = V::Null;
+    if next == "ask" {
+        let messages = state["messages"].as_array().unwrap();
+        let number = messages
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .filter(|m| {
+                let body = text(&m["text"]).split("[[선택]]").next().unwrap().trim();
+                body != WRITE && !body.contains("이렇게 쓰겠습니다")
+            })
+            .count();
+        let (topic, mut options) = choices(raw.unwrap_or_default());
+        if messages.len() == 2
+            && options.is_empty()
+            && ['①', '②', '③'].iter().all(|c| reply.contains(*c))
+        {
+            options = ["① 요지로 해 줘", "② 공문서로 해 줘", "③ 보고서로 해 줘"]
+                .map(|label| json!({"label":label,"hint":""}))
+                .to_vec();
+        }
+        if !options.is_empty() {
+            let mut saved = format!("{reply}\n[[선택]] {topic}");
+            for o in &options {
+                saved.push_str(&format!("\n- {}", text(&o["label"])));
+                if !text(&o["hint"]).is_empty() {
+                    saved.push_str(&format!(" | {}", text(&o["hint"])))
+                }
+            }
+            let i = messages.len() - 1;
+            state["messages"][i]["text"] = json!(saved);
+            if validate(&state).is_err() {
+                state["messages"][i]["text"] = json!(reply)
+            }
+        }
+        card = json!({"topic":topic,"number":number,"options":options});
+    }
     let private =
         rx!(r"(성함|성명|이름|전화번호|연락처|이메일)[^.?？\n]{0,15}(알려|적어|입력|무엇|어떻게)")
             .find_iter(&reply)
@@ -112,7 +197,7 @@ pub fn accept(s: &V, user: &V, reply: &str) -> Result<V> {
                     && !rx!(r"^[^,.?？!\n]{0,12}(않|마세요)").is_match(&reply[m.end()..])
             });
     Ok(
-        json!({"state":state,"reply":reply,"next":next,"kinds":kinds,"notice":if private{"privacy"}else{""}}),
+        json!({"state":state,"reply":reply,"next":next,"card":card,"notice":if private{"privacy"}else{""}}),
     )
 }
 fn prepare(s: &V, user: &V) -> Result<V> {
@@ -259,6 +344,43 @@ fn notes(mut decided: V, d: &V, dropped: &[V]) -> V {
     }
     json!({"decided":decided,"fill":fill})
 }
+pub fn preview(state: &V, doc: &V, done: bool) -> Result<(Vec<u8>, V)> {
+    if doc.to_string().len() > super::MAX_JSON_BYTES {
+        return Err(super::LARGE);
+    }
+    chat::check(doc)?;
+    let mut d = doc.clone();
+    let Some(obj) = d.as_object_mut() else {
+        return Err(super::BAD);
+    };
+    for k in [
+        "title",
+        "dept",
+        "purpose",
+        "summary",
+        "receiver",
+        "doc_no",
+        "disclosure",
+    ] {
+        obj.entry(k).or_insert(json!(""));
+    }
+    for k in ["sections", "body", "blocks"] {
+        obj.entry(k).or_insert(json!([]));
+    }
+    if d["style"] == "B" {
+        d["style"] = json!("b")
+    }
+    if state.is_null() {
+        d["attachments"] = json!([])
+    } else {
+        validate(state)?;
+        attachments(state, &mut d);
+    }
+    chat::normalize(&mut d);
+    chat::check(&d)?;
+    super::build(&d, super::Render::Preview { body_closed: done })
+}
+
 pub fn finish(
     state: &V,
     user: &V,

@@ -4,8 +4,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const { default: puppeteer } = await import(
   process.env.PUPPETEER ? pathToFileURL(process.env.PUPPETEER).href : "puppeteer-core"
 );
+const part = process.argv.includes("--part") ? process.argv[process.argv.indexOf("--part")+1] : "all";
+assert(["live","rest","all"].includes(part));
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME,
+  ignoreDefaultArgs: ["--hide-scrollbars"],
   args: process.env.NO_SANDBOX ? ["--no-sandbox"] : [],
 });
 const ui = fileURLToPath(new URL("../ui/", import.meta.url));
@@ -22,7 +25,7 @@ try {
   await page.setViewport({ width: 960, height: 600 });
   page.on("pageerror", (e) => errors.push(String(e)));
   page.on("console", (m) => {
-    if (/^stage=(studio_ready|studio|motion) ms=\d+$/.test(m.text())) console.log(m.text());
+    if (/^stage=(studio_ready|studio|motion|live_\w+) ms=\d+$/.test(m.text())) console.log(m.text());
     if (m.type() === "error") errors.push(m.text().slice(0, 160));
   });
   await page.setRequestInterception(true);
@@ -64,6 +67,27 @@ try {
   // Simulate a late initial scroll reset and a slow first Studio frame.
   await page.evaluateOnNewDocument(() => {
     if (self !== top) {
+      // Inspect the renderer in its own origin. No pixels cross the IPC boundary.
+      let watching = false;
+      function checkPage() {
+        if (!watching) return;
+        const box = document.querySelector("#scroll-container").getBoundingClientRect();
+        const center = box.top+box.height/2;
+        const ink = [...document.querySelectorAll(".document-page-canvas")].some(canvas => {
+          const rect = canvas.getBoundingClientRect();
+          return canvas.width && canvas.dataset.rhwpRenderedZoom && rect.top < center+20 && rect.bottom > center-20;
+        });
+        if (!ink) throw Error("blank live frame");
+        requestAnimationFrame(checkPage);
+      }
+      addEventListener("message", e => {
+        if (e.source !== parent) return;
+        if (["andomi-live-idle","andomi-live-play","andomi-live-still"].includes(e.data)) {
+          watching = true;
+          checkPage();
+        }
+        if (["andomi-live-settle","andomi-live-end"].includes(e.data)) watching = false;
+      });
       new MutationObserver(() => {
         const mask = document.querySelector(".andomi-writing");
         if (mask && (!window.startedWriting || window.motionMs)) {
@@ -161,6 +185,7 @@ try {
   }
   const samples = process.env.ANDOMI_HWPDOC_SAMPLES;
   if (samples) {
+    if (part !== "live") {
     if (process.env.STUDIO_SHOTS) {
       await page.evaluate(async (data) => {
         const el = document.querySelector("iframe");
@@ -249,6 +274,7 @@ try {
     assert(await page.evaluate(async n => (await editor.getDocumentState()).changeSeq > n,beforeEdit),"U10");
     await page.setViewport({width:960,height:600});
     assert.equal(await frame.$(".andomi-writing"), null);
+    }
     const auc = {};
     for (const kind of ["yoji", "report", "report_b", "gongmun"]) {
       auc[kind] = read(samples + "/auc-" + kind + ".hwpx").toString("base64");
@@ -313,6 +339,17 @@ try {
         {...base, kind:"unfilled", severity:"review", at:body, text:"○○", count:3},
       ],
     };
+    const checkZoom = async child => {
+      const [zoom, width, pixels, available] = await child.evaluate(() => {
+        const canvas = document.querySelector(".document-page-canvas");
+        return [Number(canvas.dataset.rhwpRenderedZoom), canvas.getBoundingClientRect().width,
+          canvas.width, document.querySelector("#scroll-container").clientWidth];
+      });
+      console.log("Studio zoom, CSS width, raster width, viewport", zoom, width, pixels, available);
+      assert(zoom > 1 && width <= available && width >= available - 45);
+      assert(pixels >= 2 * width - 1);
+    };
+    if (part !== "live") {
     const originalSample = await page.evaluate(() => __docStub.sample);
     await page.evaluate(async (sample, report) => {
       const {RhwpEditor} = await import("/editor/index.js");
@@ -425,16 +462,6 @@ try {
     await click("#home [data-action=open]");
     // The first paragraph contains section controls. Send navigation to Studio's
     // real input, independent of page layout, DPI and the host's menu focus.
-    const checkZoom = async child => {
-      const [zoom, width, pixels, available] = await child.evaluate(() => {
-        const canvas = document.querySelector(".document-page-canvas");
-        return [Number(canvas.dataset.rhwpRenderedZoom), canvas.getBoundingClientRect().width,
-          canvas.width, document.querySelector("#scroll-container").clientWidth];
-      });
-      console.log("Studio zoom, CSS width, raster width, viewport", zoom, width, pixels, available);
-      assert(zoom > 1 && width <= available && width >= available - 45);
-      assert(pixels >= 2 * width - 1);
-    };
     const focusDocument = async () => {
       const iframe = await visible(".surface:not(.staging) iframe");
       const child = await iframe.contentFrame();
@@ -502,8 +529,17 @@ try {
     await menu("close");
     await click("#ask-no");
     assert.equal(await page.evaluate(() => __docStub.closed || 0), 0);
+    } else {
+      await page.evaluate(report => Object.assign(__docStub,{report,agreed:true}),report);
+      await menu("new");
+      await page.waitForSelector(".surface:not(.staging) iframe");
+      const blank = await (await visible(".surface iframe")).contentFrame();
+      await blank.focus('[aria-label="문서 편집 입력"]');
+      await page.keyboard.type("draft");
+    }
+    if (part !== "rest") {
     await menu("ai");
-    await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
+    await page.emulateMediaFeatures([]);
     // The dialog can move as chat bubbles reflow. Target the checkbox by
     // keyboard so a stale pointer coordinate cannot silently miss the toggle.
     const toggleMotion = async expected => {
@@ -521,12 +557,25 @@ try {
       if (!visible || Math.abs(visible.getBoundingClientRect().top - view.top) > 16) return 0;
       return 1 + Math.floor(visible.offsetTop / visible.offsetHeight);
     });
-    const flows = Object.fromEntries(["gongmun","report","report_b","yoji","fast","retry","revise"].map(name =>
+    // Observe the bytes at the real Studio boundary, before transport takes ownership.
+    await page.evaluate(async () => {
+      const {RhwpEditor} = await import("/editor/index.js");
+      const load = RhwpEditor.prototype.loadFile;
+      RhwpEditor.prototype.loadFile = function(bytes,...args) {
+        const final = atob(__docStub.flow.draft.result.data);
+        this._iframe.dataset.final = String(bytes.length === final.length &&
+          bytes.every((v,i) => v === final.charCodeAt(i)));
+        this._iframe.testEditor = this;
+        return load.call(this,bytes,...args);
+      };
+    });
+    const flows = Object.fromEntries(["gongmun","report","report_b","yoji","fast","retry","revise","long"].map(name =>
       [name,JSON.parse(read(samples + "/flow-" + name + ".json"))]));
     const setup = async (flow,delay = 100) => page.evaluate((flow,delay) => {
       __docStub.flow = flow;
       __docStub.setDelay(0,delay);
     },flow,delay);
+    await page.evaluate(data => { __docStub.warm = data; },flows.report.draft.views[0].data);
     const draftCount = () => page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_draft").length);
     const sendText = async value => {
       await visible("#chat-input:enabled");
@@ -545,21 +594,26 @@ try {
       await setup({...flow,turns},delay);
       for (const {text,result} of flow.turns) {
         const kind = ["① 요지로 해 줘","② 공문서로 해 줘","③ 보고서로 해 줘"].indexOf(text);
-        if (kind >= 0) await click("#turn .kind:nth-child("+(kind+1)+"):enabled");
-        else if (text === "모름") await click("#turn .skip:enabled");
+        if (kind >= 0) await click("#answer-"+kind);
+        else if (text === "아직 미정") await click("#answer-1");
         else if (text.startsWith("더 묻지")) await click("#turn .fast:enabled");
         else await sendText(text);
         if (result.next === "write") break;
         await visible("#chat-send:enabled");
-        const reply = await page.$eval("#chat-log p:last-child",el => el.textContent);
+        const reply = await page.$$eval("#chat-log .reply",els => els.at(-1).textContent);
         assert.equal(reply,result.reply.replaceAll("**",""));
-        if (result.kinds) assert.equal(await page.$$eval("#turn .kind",els => els.length),3);
+        if (result.card) {
+          assert.equal(await page.$$eval(".question [role=option]",els => els.length),result.card.options.length);
+          assert.equal(await page.$eval(".question form .letter",el => el.textContent),"E");
+          assert((await page.$eval(".question header",el => el.textContent)).includes("질문 "+result.card.number));
+          assert.equal(await page.$eval("#chat-input",el => el.value),"");
+        }
         if (reply.includes("<b>")) {
           assert.equal(await page.$("#chat-log b"),null);
           assert.equal(await page.$eval("#chat-log strong",el => el.textContent),"작성 부서");
         }
       }
-      assert.equal(await draftCount(),before);
+      if (flow.turns.at(-1).result.next !== "write") assert.equal(await draftCount(),before);
     }
     const summary = async (flow,delay) => {
       await chatTurns(flow,delay);
@@ -572,21 +626,23 @@ try {
     const confirm = async () => {
       await click("#turn .primary:enabled");
       await click("#ask[open] #ask-yes");
-      await visible("#draft-sheet");
+      await visible("#ai-pending");
     };
     const complete = async (expected,writing = false) => {
       await visible("#ai[open] #chat-send:enabled");
       assert.equal(await page.$("#draft-sheet"),null);
       assert.equal(await page.$("#turn button"),null);
       assert.match(await page.$eval("#chat-log p:last-child",el => el.textContent),/한글에서 채울 칸/);
-      const frame = await (await visible(".surface:not(.staging) iframe")).contentFrame();
-      assert.equal(await visiblePage(frame),expected);
+      const iframe = await visible(".surface:not(.staging) iframe");
+      assert.equal(await iframe.evaluate(el => el.dataset.final),"true");
+      const frame = await iframe.contentFrame();
+      if (expected != null) assert.equal(await visiblePage(frame),expected);
       await checkZoom(frame);
       if (!writing) assert.equal(await frame.$(".andomi-writing"),null);
       return frame;
     };
     const probe = structuredClone(flows.report);
-    probe.turns[0].events[1].after = 350;
+    probe.turns[0].events[1].after = 1700;
     await setup(probe);
     await page.evaluate(() => {
       window.leaked = false;
@@ -597,20 +653,38 @@ try {
     await sendText(probe.turns[0].text);
     await page.waitForFunction(() => document.querySelector(".reply")?.textContent.length);
     await page.evaluate(() => {
-      const {id} = __docStub.calls.at(-1).args;
+      const {id} = __docStub.calls.findLast(c => c.cmd === "docs_chat").args;
       window.sendDelta = (key,seq) => __docStub.emit("docs://chat",{id:key,seq,kind:"text",text:"오류"});
       sendDelta("other",99);
       sendDelta(id,0);
       window.lateChat = () => sendDelta(id,99);
     });
     assert.equal(await page.$eval(".reply",p => p.textContent),probe.turns[0].events[0].event.text);
-    await visible("#turn .kind:enabled");
+    await visible("#answer-0");
     await page.evaluate(() => lateChat());
     assert.equal(await page.$eval(".reply",p => p.textContent),probe.turns[0].result.reply);
     await page.evaluate(() => { __docStub.failNext.docs_chat = "auc_privacy"; });
-    await click("#turn .kind:nth-child(3)");
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.$eval("[role=listbox]",el => el.getAttribute("aria-activedescendant")),"answer-1");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("c");
+    assert.equal(await page.$eval("[role=listbox]",el => el.getAttribute("aria-activedescendant")),"answer-2");
+    assert.equal(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_chat").length),1);
+    await page.keyboard.press("Enter");
     await visible("#chat-log .error");
     assert.match(await page.$eval("#chat-log .error",el => el.textContent),/이름·전화·이메일/);
+    await visible(".question");
+    await page.keyboard.press("e");
+    await page.keyboard.press("a");
+    await page.$eval("#chat-input",el => el.dispatchEvent(new KeyboardEvent("keydown",
+      {key:"Enter",isComposing:true,bubbles:true})));
+    assert.equal(await page.$eval("#chat-input",el => el.value),"a");
+    await page.evaluate(() => { __docStub.failNext.docs_chat = "auc_privacy"; });
+    await click("#chat-send");
+    await visible(".question");
+    assert.equal(await page.$eval("#chat-input",el => el.value),"a");
+    assert.deepEqual(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_chat").map(c => c.args.text)),
+      [probe.turns[0].text,probe.turns[1].text,"a"]);
     await click("#ai-reset");
     const chats = () => page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_chat").map(c => c.args.text));
     for (const [input, action, expected] of [
@@ -626,7 +700,10 @@ try {
       ["사업코드 010-2027-0001", null],
     ]) {
       const before = await chats();
-      await page.evaluate(() => { __docStub.failNext.docs_chat = "auc_privacy"; });
+      await page.evaluate(() => {
+        __docStub.failNext.docs_chat = "auc_privacy";
+        __docStub.failNext.docs_live_warm = "studio";
+      });
       await sendText(input);
       if (action) {
         await visible("#ask-original");
@@ -647,93 +724,79 @@ try {
       }
       await click("#ai-reset");
     }
+    const wide = structuredClone(flows.report);
+    wide.turns[0].events = [];
+    wide.turns[0].result.card.options = Array.from({length:4},(_,i) =>
+      ({label:"<b>"+i+"가".repeat(55),hint:"설명".repeat(40)}));
+    await setup(wide);
+    await page.setViewport({width:960,height:600,deviceScaleFactor:1.5});
+    await sendText(wide.turns[0].text);
+    await visible("#answer-3");
+    assert.equal(await page.$(".question b"),null);
+    assert((await page.$eval("#answer-0",el => el.textContent)).includes("<b>"));
+    assert(await page.$eval(".question",el => el.scrollWidth <= el.clientWidth &&
+      el.getBoundingClientRect().right <= innerWidth));
+    await click("#ai-reset");
     const delayed = structuredClone(flows.gongmun);
-    const blocks = delayed.draft.events.filter(e => e.event.kind === "block");
-    blocks[0].after = 2100;
-    blocks.at(-1).after = 1000;
-    await summary(delayed,30);
+    const revisions = delayed.draft.events.filter(e => e.event.kind === "rev");
+    revisions[1].after = 900;
+    revisions.at(-1).after = 1050;
+    await summary(delayed,500);
     await click("#turn .primary");
     await click("#ask-no");
     assert.equal(await draftCount(),0);
     await toggleMotion(true);
-    await page.evaluate(() => {
-      const emit = __docStub.emit;
-      const invoke = __TAURI__.core.invoke;
-      window.blockTimes = [];
-      __docStub.emit = (name,event) => {
-        const start = performance.now();
-        emit(name,event);
-        if (name !== "docs://draft" || event.role !== "text") return;
-        const block = [...document.querySelectorAll("#draft-sheet .text")].find(el =>
-          JSON.stringify(el.blockPath) === JSON.stringify(event.path));
-        if (!block) return;
-        const expected = event.runs.map(([value]) => value).join("");
-        const observer = new MutationObserver(() => {
-          if (block.textContent !== expected) return;
-          blockTimes.push(performance.now()-start);
-          observer.disconnect();
-        });
-        observer.observe(block,{subtree:true,childList:true});
-      };
-      __TAURI__.core.invoke = async (...args) => {
-        const result = await invoke(...args);
-        if (args[0] === "docs_draft") {
-          __TAURI__.core.invoke = invoke;
-          __docStub.emit = emit;
-          const start = performance.now();
-          const title = document.querySelector("#draft-sheet .title");
-          const observer = new MutationObserver(() => {
-            if (title.textContent !== result.document.title) return;
-            window.titleMs = performance.now()-start;
-            observer.disconnect();
-          });
-          observer.observe(title,{subtree:true,childList:true});
-        }
-        return result;
-      };
-    });
+    await page.waitForFunction(() => __docStub.calls.findLastIndex(c => c.cmd === "docs_create") >
+      __docStub.calls.findLastIndex(c => c.cmd === "docs_live_warm"));
+    await new Promise(r => setTimeout(r,900));
     await confirm();
-    assert.equal(await page.$$eval(".draft-pen.idle",els => els.length),3);
-    await page.waitForFunction(() => document.querySelectorAll(".draft-pen:not(.idle)").length >= 4);
-    await page.evaluate(() => {
-      const id = __docStub.calls.find(c => c.cmd === "docs_draft").args.id;
-      const block = {kind:"block",role:"box",runs:[["무시",false]],path:["fake"]};
-      for (const [key,seq] of [["other",300],[id,0],[id,-1]]) __docStub.emit("docs://draft",{...block,id:key,seq});
-      window.late = () => __docStub.emit("docs://draft",{...block,id,seq:999});
-    });
-    const growth = await page.evaluate(async () => {
-      const sheet = document.querySelector("#draft-sheet");
-      const pens = [...sheet.querySelectorAll(".draft-pen")];
-      const rows = new Set(pens.map(p => p.getBoundingClientRect().top));
-      sheet.style.height = "110px";
-      sheet.scrollTop = 15;
-      sheet.dispatchEvent(new WheelEvent("wheel",{deltaY:-10}));
-      const start = sheet.textContent.length;
-      await new Promise(r => setTimeout(r,260));
-      return [rows.size,sheet.textContent.length-start,sheet.scrollTop];
-    });
-    assert(growth[0] >= 3 && growth[1] > 0 && growth[2] === 15,"U6/U7 "+growth);
-    assert.equal(await page.$("#draft-sheet .box"),null);
-    await page.waitForSelector(".draft-pen",{hidden:true,timeout:850});
-    await visible("#draft-sheet .title");
-    await page.waitForSelector(".draft-pen",{hidden:true,timeout:530});
-    await complete(1);
-    const times = await page.evaluate(() => [blockTimes,window.titleMs]);
-    console.log("sheet block and finish ms",times);
-    assert(times[0].length >= 3 && times[0].every(ms => ms <= 900) && times[1] <= 500,"U6");
-    await page.evaluate(() => late());
+    const front = async () => (await visible(".live-front iframe")).contentFrame();
+    const idle = await front();
+    assert.equal(await idle.$$eval(".andomi-idle",els => els.length),3);
     assert.equal(await page.$("#draft-sheet"),null);
+    const changeSeq = () => page.$eval(".live-front iframe",async el => (await el.testEditor.getDocumentState()).changeSeq);
+    const seq = await changeSeq();
+    await idle.focus('[aria-label="문서 편집 입력"]');
+    await page.keyboard.type("x");
+    assert.equal(await changeSeq(),seq);
+    const zoom = await idle.$eval("#sb-zoom-val",el => el.textContent);
+    await page.mouse.move(420,240);
+    await page.keyboard.down("Control");
+    await page.mouse.wheel({deltaY:120});
+    await page.keyboard.up("Control");
+    assert.equal(await idle.$eval("#sb-zoom-val",el => el.textContent),zoom);
+    await page.focus("#chat-input");
+    await page.waitForFunction(() => __docStub.calls.filter(c => c.cmd === "docs_draft_view").length >= 2);
+    assert.equal(await page.evaluate(() => document.activeElement.id),"chat-input");
+    const partial = await front();
+    assert(partial !== idle,"revision swapped Studio frames");
+    assert(partial.url().startsWith(studio));
+    assert(await page.$eval(".live-back",el => el.inert && getComputedStyle(el).opacity === "1"));
+    assert(!await page.evaluate(() => performance.getEntriesByType("resource").some(r => r.name.endsWith("draft-sheet.js"))));
+    const geometry = frame => frame.evaluate(() => {
+      const canvas = document.querySelector(".document-page-canvas");
+      const r = canvas.getBoundingClientRect();
+      const box = document.querySelector("#scroll-container");
+      return [r.left,r.width,canvas.dataset.rhwpRenderedZoom,box.scrollLeft,box.scrollTop];
+    });
+    const completed = await complete(null,true);
+    assert.equal(await completed.$(".andomi-idle"),null);
+    assert.equal(await page.$$eval(".surface",els => els.length),1);
     await setup(flows.revise,350);
     await sendText(flows.revise.draft.text);
-    await page.waitForFunction(() => __docStub.calls.at(-1).cmd === "docs_draft");
+    await page.waitForFunction(() => __docStub.calls.filter(c => c.cmd === "docs_draft").length >= 2);
     assert.equal(await page.$("#draft-sheet"),null);
     await visible(".surface:not(.staging) iframe");
-    const revision = await complete(1,true);
-    await revision.waitForSelector(".andomi-writing",{visible:true});
+    const beforeRevision = await geometry(completed);
+    const revision = await complete(null,true);
+    assert.deepEqual(await geometry(revision),beforeRevision);
+    // An edit can move every original glyph without appending a line.
     await revision.focus('[aria-label="문서 편집 입력"]');
     await page.keyboard.type("x");
     assert.equal(await revision.$(".andomi-writing"),null);
-    console.log("chat, discard, preview, event ordering and revision passed");
+    assert(await page.$eval(".surface iframe",async el => (await el.testEditor.getDocumentState()).dirty),
+      "completed editor accepts input");
+    console.log("chat, discard, live writing, event ordering and revision passed");
 
     await click("#ai-reset");
     const silent = structuredClone(flows.report_b);
@@ -755,7 +818,7 @@ try {
       await click("#ai [data-cancel]");
       await frame.waitForFunction(() => {
         const canvas = document.querySelector(".document-page-canvas");
-        return window.fitDone && canvas?.width >= 2 * (innerWidth - 65) &&
+        return window.fitDone && canvas?.width >= 2 * (document.querySelector("#scroll-container").clientWidth - 45) &&
           canvas.getBoundingClientRect().width >= document.querySelector("#scroll-container").clientWidth - 45;
       });
       await checkZoom(frame);
@@ -788,32 +851,114 @@ try {
       assert.equal(await page.$eval(".surface",el => el.clientHeight),height - 62 - 90);
     }
     await toggleMotion(false);
-    for (const name of ["report","yoji","retry","fast"]) {
-      await click("#ai-reset");
-      const flow = flows[name];
-      if (name === "retry") await page.evaluate(() => {
-        const send = __docStub.emit;
-        __docStub.emit = (name,e) => {
-          send(name,e);
-          if (e?.kind === "restart") window.kept = document.querySelector("#draft-sheet .circle")?.textContent;
-        };
+    async function captureBody(frame) {
+      const rect = await (await frame.$("#scroll-container")).boundingBox();
+      // Exclude scrollbars and the status bar, retain the document pixels.
+      // Studio's native caret blinks independently of the writing masks.
+      const caret = await frame.$(".caret");
+      const original = await caret?.evaluate(el => {
+        const value = el.style.visibility;
+        el.style.visibility = "hidden";
+        return value;
       });
+      try {
+        return await page.screenshot({captureBeyondViewport:false,clip:{
+          x:rect.x+40,y:rect.y+10,width:rect.width-80,height:Math.min(255,rect.height-30)
+        }});
+      } finally {
+        await caret?.evaluate((el,value) => { el.style.visibility = value; },original);
+        await caret?.dispose();
+      }
+    }
+    for (const name of ["report","report_b","yoji","retry","fast","long"]) {
+      await click("#ai-reset");
+      const flow = structuredClone(flows[name]);
+      if (name === "retry") {
+        await page.evaluate(() => { __docStub.warm = ""; });
+      }
+      const paced = ["long","report","report_b","yoji"].includes(name);
+      if (paced) {
+        await page.evaluate(() => {
+          __docStub.holdResult = new Promise(resolve => { window.releaseResult = resolve; });
+        });
+        const revs = flow.draft.events.filter(e => e.event.kind === "rev");
+        revs[1].after = 950;
+        revs.at(-1).after = 900;
+        flow.draft.events.find(e => e.event.stage === "rendering").after = 950;
+      }
       if (flow.turns.at(-1).result.next === "write") {
         await chatTurns(flow,500);
         await click("#ask-yes");
       } else {
         await summary(flow,500);
+        if (paced) {
+          await page.waitForFunction(() => __docStub.calls.findLastIndex(c => c.cmd === "docs_create") >
+            __docStub.calls.findLastIndex(c => c.cmd === "docs_live_warm"));
+          await new Promise(r => setTimeout(r,800));
+        }
         await confirm();
       }
-      await visible("#draft-sheet :is(.circle,.dash)");
-      assert.equal(await page.$(".draft-pen"),null);
-      await complete(name === "report" ? 2 : 1);
-      if (name === "retry") assert.match(await page.evaluate(() => window.kept),/점검대상/);
+      if (name === "retry") {
+        await complete(1);
+        await page.evaluate(data => { __docStub.warm = data; },flows.report.draft.views[0].data);
+        continue;
+      }
+      const blank = await front();
+      assert.equal(await blank.$(".andomi-idle"),null);
+      if (name === "fast") await complete(1);
+      else {
+        await page.waitForFunction(() => document.querySelector(".live-front iframe")?.dataset.final === "false" &&
+          __docStub.calls.findLastIndex(c => c.cmd === "docs_draft_view") > __docStub.calls.findLastIndex(c => c.cmd === "docs_draft"));
+        await new Promise(r => setTimeout(r,1100));
+        if (name === "long") {
+          await page.mouse.move(450,280);
+          for (let i = 0; i < 6; i++) {
+            await page.mouse.wheel({deltaY:45});
+            await new Promise(r => setTimeout(r,200));
+          }
+        } else await new Promise(r => setTimeout(r,1300));
+        await page.waitForFunction(() => document.querySelector("#ai-progress").textContent.includes("한글 문서로 만드는 중"));
+        // The last view may still be loading when rendering starts.
+        await new Promise(r => setTimeout(r,1100));
+        const prior = await front();
+        if (name === "long") {
+          const track = await (await prior.$("#scroll-container")).boundingBox();
+          const fraction = await prior.$eval("#scroll-container",box =>
+            (box.scrollTop + box.clientHeight/2) / box.scrollHeight);
+          const x = track.x+track.width-6, y = track.y+track.height*fraction;
+          await page.mouse.move(x,y);
+          await page.mouse.down();
+          await page.mouse.move(x,y+10,{steps:4});
+          await new Promise(r => setTimeout(r,150));
+        }
+        const before = await geometry(prior);
+        if (name === "long") assert(before[4] > 1300, "wheel scrolled into the body");
+        const pixels = await captureBody(prior);
+        const views = await page.evaluate(() => {
+          const calls = __docStub.calls;
+          return calls.slice(calls.findLastIndex(c => c.cmd === "docs_draft"))
+            .filter(c => c.cmd === "docs_draft_view").length;
+        });
+        await page.evaluate(() => { releaseResult(); __docStub.holdResult = null; });
+        if (name === "long") {
+          await page.waitForFunction(() => document.querySelector(".live-back iframe")?.dataset.final === "true");
+          await new Promise(r => setTimeout(r,1000));
+          assert(await front() === prior,"drag defers the final swap");
+          await page.mouse.up();
+        }
+        const done = await complete(name === "long" ? null : name === "yoji" ? 1 : 2);
+        assert.deepEqual(await geometry(done),before);
+        // After a >1.5s first load the last partial can still be the empty
+        // template. Its newly filled body must not be compared as old ink.
+        if (views > 1) assert(Buffer.from(pixels).equals(Buffer.from(await captureBody(done))),
+          name+" changed previously painted pixels");
+        else console.log(name,"slow first load, geometry only");
+      }
     }
     await click("#ai-reset");
     assert.equal(await page.evaluate(() => leaked),false);
     await summary(flows.yoji,0);
-    await page.evaluate(() => { window.previous = document.querySelector(".surface iframe"); });
+    await page.evaluate(() => { window.previous = document.querySelector(".surface:not(.live-back) iframe"); });
     for (const outcome of ["error","cancel","clear"]) {
       await page.evaluate(outcome => {
         __docStub.draftError = outcome === "error" ? "stream_interrupted" : null;
@@ -824,7 +969,7 @@ try {
       if (outcome === "cancel") await click("#ai-abort:enabled");
       if (outcome === "clear") await page.evaluate(() => __docStub.emit("docs://cleared"));
       await page.evaluate(() => resumeDraft());
-      await page.waitForSelector("#draft-sheet",{hidden:true});
+      await page.waitForSelector(".live-front,.live-back",{hidden:true});
       assert(await page.evaluate(() => previous.isConnected),outcome);
       if (outcome !== "clear") await visible("#turn .primary:enabled");
     }
@@ -837,7 +982,9 @@ try {
     await (await visible("#ask[open] #ask-yes:enabled")).press("Enter");
     await page.waitForFunction(() => __docStub.closed === 1);
     console.log("save as, blank, dirty guard, chat, lock passed");
+    }
   }
+  if (part !== "live") {
   await page.evaluateOnNewDocument(() => {
     if (!location.pathname.endsWith("/trial.html")) return;
     window.requests = [];
@@ -1037,6 +1184,7 @@ try {
   await page.waitForFunction(() => !document.querySelector(".date .entry"));
   assert.equal(await page.$eval("body", el => el.textContent.includes("달력 시험")), false);
   console.log("calendar completion and lock passed");
+  }
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
 } catch (e) {

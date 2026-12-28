@@ -1,4 +1,4 @@
-import * as sheet from "./draft-sheet.js";
+import * as live from "./live-editor.js";
 // Document content (conversation, responses, file names) lives
 // only in the DOM and in local variables: no web storage, no logging,
 // rendered as text. Full paths never reach this page.
@@ -139,7 +139,21 @@ let summarized = false, chatStream;
 let draft = null;
 const turn = $("turn");
 const placeholder = $("chat-input").placeholder;
+let question, restoreAnswer;
+function collapse() {
+  if (!question) return;
+  const {box,entry} = question;
+  turn.parentElement.after($("ai-form"));
+  $("ai-form").querySelector(".actions").prepend($("ai-reset"),$("ai").querySelector("[data-cancel]"));
+  $("ai-form").querySelector(".letter").remove();
+  text($("chat-send"),"보내기");
+  box.replaceWith(entry);
+  question = null;
+}
 function resetChat() {
+  live.dispose();
+  restoreAnswer = null;
+  collapse();
   flow = null;
   summarized = false;
   turn.replaceChildren();
@@ -207,10 +221,70 @@ async function send(input, typed = false) {
       if (answer === true) input = masked;
     }
   }
+  const original = $("chat-input").value;
   if (typed) $("chat-input").value = "";
-  requestAI({input,typed});
+  requestAI({input,typed,original});
 }
-function showTurn({next,kinds}) {
+function focusAnswer() {
+  const input = $("chat-input");
+  const list = question?.box.querySelector("[role=listbox]");
+  (input.value || !list ? input : list).focus();
+}
+function cardFor(entry,card) {
+  const box = make("section","question");
+  const number = "질문 " + (card?.number ?? 1);
+  const title = card?.topic ? card.topic+" ("+number+")" : number;
+  const options = card?.options;
+  const choices = Array.isArray(options) && options.length >= 2 && options.length <= 4 &&
+    options.every(o => typeof o?.label === "string" && o.label.trim()) ? options : [];
+  entry.replaceWith(box);
+  box.append(make("header","",title),entry);
+  question = {box,entry,card};
+  if (choices.length) {
+    const list = make("div");
+    list.setAttribute("role","listbox");
+    list.setAttribute("aria-label",title);
+    list.tabIndex = 0;
+    let selected = 0;
+    function select(i) {
+      selected = i;
+      for (const row of list.children) row.setAttribute("aria-selected",String(row === list.children[i]));
+      list.setAttribute("aria-activedescendant",list.children[i].id);
+    }
+    choices.forEach(({label,hint},i) => {
+      const row = make("div");
+      row.id = "answer-"+i;
+      row.setAttribute("role","option");
+      row.append(make("span","letter","ABCD"[i]),make("span","",label));
+      if (hint) row.append(make("small","",hint));
+      row.onclick = () => send(label);
+      list.append(row);
+    });
+    list.onkeydown = e => {
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      const index = ["KeyA","KeyB","KeyC","KeyD"].indexOf(e.code);
+      if (e.code === "KeyE") $("chat-input").focus();
+      else if (e.key === "Enter") {
+        if (!e.repeat && !e.isComposing) send(choices[selected].label);
+      } else if (e.key === "ArrowDown") select((selected+1)%choices.length);
+      else if (e.key === "ArrowUp") select((selected+choices.length-1)%choices.length);
+      else if (index >= 0 && index < choices.length) select(index);
+      else return;
+      e.preventDefault();
+      if (e.code !== "KeyE" && list.isConnected) list.children[selected].scrollIntoView({block:"nearest"});
+    };
+    select(0);
+    box.append(list);
+  }
+  const form = $("ai-form");
+  turn.after($("ai-reset"),form.querySelector("[data-cancel]"));
+  form.prepend(make("label","letter","E"));
+  form.firstChild.htmlFor = "chat-input";
+  text($("chat-send"),"↑").setAttribute("aria-label","보내기");
+  box.append(form);
+  log.scrollTop = log.scrollHeight;
+}
+function showTurn({next,card},entry) {
   turn.replaceChildren();
   turn.hidden = false;
   function button(label, input, cls) {
@@ -223,11 +297,8 @@ function showTurn({next,kinds}) {
     $("chat-input").placeholder = "바꿀 내용을 입력하세요";
     button("이대로 만들기",null,"primary");
   } else {
-    $("chat-input").placeholder = "답을 입력하세요";
-    if (kinds) {
-      for (const kind of ["① 요지","② 공문서","③ 보고서"]) button(kind,kind+"로 해 줘","kind");
-    }
-    button("모름","모름","skip");
+    $("chat-input").placeholder = "답을 입력하세요. 모르면 '모름'";
+    cardFor(entry,card);
     button("바로 만들기","더 묻지 말고 지금까지 내용으로 바로 만들어 줘","fast");
   }
 }
@@ -280,15 +351,14 @@ function onDraft({payload:e}) {
   if (!draft || !draft.id || e.id !== draft.id || e.seq <= draft.seq) return;
   draft.seq = e.seq;
   if (e.kind === "stage") draft.stage = stages[e.stage];
-  if (e.kind === "block") {
-    draft.streamed = true;
-    sheet.block(e);
-  }
-  if (e.kind === "restart") sheet.restart();
+  if (e.kind === "rev") live.revision(e.rev);
+  if (e.stage === "rendering") live.revision(null);
+  if (e.kind === "restart") live.revision(0);
   progress();
 }
 async function advance({input},gen) {
   const revise = !!lastDocument;
+  live.prepare({invoke,decode,revise,original:editor && {editor,surface},motion:motionEnabled});
   let state = flow;
   if (!revise && input !== null) {
     const id = crypto.randomUUID();
@@ -307,7 +377,7 @@ async function advance({input},gen) {
       if (result.notice === "privacy") bubble("이름·전화·이메일은 적지 마세요. 한글에서 직접 채우시면 됩니다.");
       summarized ||= result.reply.includes("이렇게 쓰겠습니다");
       flow = state;
-      showTurn(result);
+      showTurn(result,entry);
       return;
     }
     endStream();
@@ -317,15 +387,14 @@ async function advance({input},gen) {
   if (!unchanged && !(await discard())) return;
   if (gen !== aiGen) return;
   const id = crypto.randomUUID();
-  draft = {id,seq:-1,started:performance.now(),stage:stages.thinking,streamed:false,timer:setInterval(progress,1000)};
+  draft = {id,seq:-1,started:performance.now(),stage:stages.thinking,timer:setInterval(progress,1000)};
   progress();
   if ($("ai").matches(":modal")) {
     $("ai").close();
     $("ai").show();
   }
   turn.hidden = true;
-  pendingStudio = stageStudio(true);
-  if (!revise) sheet.open();
+  live.begin(id);
   updateControls();
   const done = await invoke("docs_draft",{id,state,text:revise ? input : null});
   if (gen !== aiGen) return;
@@ -333,7 +402,13 @@ async function advance({input},gen) {
   draft.stage = "편집기에 문서를 여는 중…";
   progress();
   $("ai-abort").disabled = true;
-  await load(done.data,"generated",null,gen,done.start,sheet.finish(),revise || !draft.streamed);
+  const ready = await live.finish(done.data,done.start);
+  if (gen !== aiGen) {
+    ready?.editor.destroy();
+    ready?.surface.remove();
+    return;
+  }
+  await load(done.data,"generated",null,gen,done.start,ready);
   if (gen !== aiGen) return;
   flow = done.state;
   lastDocument = done.document;
@@ -347,23 +422,18 @@ async function advance({input},gen) {
   autoCheck(done.data,"ai");
 }
 
-let pendingStudio;
+
 function finishAI() {
   endStream();
   if (draft) {
     clearInterval(draft.timer);
     draft = null;
-    sheet.close();
+    live.dispose();
     if (!lastDocument) {
       $("ai").close();
       $("ai").showModal();
       turn.hidden = !turn.childElementCount;
     }
-  }
-  if (pendingStudio) {
-    pendingStudio.next.remove();
-    pendingStudio.ready.then(candidate => candidate?.destroy());
-    pendingStudio = null;
   }
   aiWaiting = false;
   text($("ai-retry"), "");
@@ -376,6 +446,8 @@ $("ai-abort").onclick = () => {
   aiGen++;
   proposal = null;
   finishAI();
+  restoreAnswer?.();
+  restoreAnswer = null;
   const note = "대기를 중단했어요. 이미 보낸 요청은 취소할 수 없어요.";
   if ($("ai").open) bubble(note);
   else notify(note);
@@ -440,6 +512,17 @@ async function requestAI(args, batch = null) {
   const gen = ++aiGen;
   const chat = Object.hasOwn(args,"input");
   const previous = flow;
+  const saved = chat && question;
+  if (chat) restoreAnswer = () => {
+    if (flow !== previous) return;
+    if (saved) showTurn({next:"ask",card:saved.card},saved.entry);
+    if (!$("chat-input").value) $("chat-input").value = args.original;
+  };
+  if (saved) {
+    collapse();
+    turn.hidden = true;
+    $("chat-input").value = "";
+  }
   if (chat) log.querySelector(".error")?.remove();
   const panel = chat ? $("ai") : document.querySelector("footer");
   aiWaiting = true;
@@ -484,9 +567,12 @@ async function requestAI(args, batch = null) {
   } finally {
     if (gen === aiGen) {
       finishAI();
+      if (chat) {
+        restoreAnswer?.();
+        restoreAnswer = null;
+      }
       if (chat && $("ai").open) {
-        if (args.typed && flow === previous && !$("chat-input").value) $("chat-input").value = args.input;
-        $("chat-input").focus();
+        focusAnswer();
       }
     }
   }
@@ -674,6 +760,7 @@ function decode(data) {
   return Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
 }
 const writingMotion = $("chat-motion");
+const motionEnabled = () => writingMotion.checked && !matchMedia("(prefers-reduced-motion: reduce)").matches;
 writingMotion.checked = !matchMedia("(prefers-reduced-motion: reduce)").matches;
 try {
   const saved = localStorage.getItem("writing-motion");
@@ -702,8 +789,7 @@ function prepareView(frame, message, timeout) {
   });
 }
 
-// Start only a blank editor while AI is working. The document stays in the
-// current editor until the reply has passed validation and discard checks.
+// Single Studio for ordinary files and fallback after a failed live session.
 function stageStudio(chat) {
   const next = make("div", "surface staging");
   if (chat) next.classList.add("with-chat");
@@ -721,21 +807,15 @@ function stageStudio(chat) {
 }
 
 // Keep the original editor and its Rust write target until loading succeeds.
-async function load(data, kind, source = null, generation = null, start = null, finished = null, animate = true) {
+async function load(data, kind, source = null, generation = null, start = null, prepared = null) {
   const started = performance.now();
-  const staged = generation !== null ? pendingStudio : null;
-  if (staged) pendingStudio = null;
-  let {next, ready} = staged ?? stageStudio(generation !== null);
-  let candidate = await ready;
-  if (!candidate && staged && generation === aiGen) {
-    next.remove();
-    ({next, ready} = stageStudio(true));
-    candidate = await ready;
-  }
+  const staged = prepared ? null : stageStudio(generation !== null);
+  const next = prepared?.surface ?? staged.next;
+  const candidate = prepared?.editor ?? await staged.ready;
   try {
     if (!candidate || (generation !== null && generation !== aiGen)) throw "studio";
     next.inert = generation !== null;
-    await candidate.loadFile(decode(data), source?.name || "새 문서.hwpx", { skipUnsavedGuard: true });
+    if (!prepared) await candidate.loadFile(decode(data), source?.name || "새 문서.hwpx", { skipUnsavedGuard: true });
     if (generation !== null && generation !== aiGen) throw "cancelled";
     await invoke("docs_file_close", { acceptOpen: !!source });
   } catch {
@@ -743,19 +823,20 @@ async function load(data, kind, source = null, generation = null, start = null, 
     next.remove();
     throw "studio";
   }
-  const frame = next.querySelector("iframe");
-  // Settle the native zoom before positioning the caret or measuring ink.
-  await prepareView(frame, "andomi-fit-width", 1500);
-  if (start) {
-    try {
-      await candidate.focusTarget({kind:"body_paragraph", ...start, charOffset:0, length:0});
-    } catch { /* Keep the document usable if navigation fails. */ }
-  }
-  await finished;
-  const motion = animate && writingMotion.checked;
-  if (kind === "generated" && (start || motion)) {
-    const message = start ? (motion ? "andomi-writing-body" : "andomi-show-body") : "andomi-writing";
-    await prepareView(frame, message, start ? 6000 : 1000);
+  if (!prepared) {
+    const frame = next.querySelector("iframe");
+    // Settle the native zoom before positioning the caret or measuring ink.
+    await prepareView(frame, "andomi-fit-width", 1500);
+    if (start) {
+      try {
+        await candidate.focusTarget({kind:"body_paragraph", ...start, charOffset:0, length:0});
+      } catch { /* Keep the document usable if navigation fails. */ }
+    }
+    const motion = motionEnabled();
+    if (kind === "generated" && (start || motion)) {
+      const message = start ? (motion ? "andomi-writing-body" : "andomi-show-body") : "andomi-writing";
+      await prepareView(frame, message, start ? 6000 : 1000);
+    }
   }
   if (generation !== null && generation !== aiGen) {
     candidate.destroy();
@@ -775,7 +856,7 @@ async function load(data, kind, source = null, generation = null, start = null, 
   surface = next;
   editor = candidate;
   next.classList.remove("staging");
-  if (generation !== null) console.info("stage=studio ms=" + Math.round(performance.now() - started));
+  if (!prepared && generation !== null) console.info("stage=studio ms=" + Math.round(performance.now() - started));
   $("home").hidden = true;
   file = source && { name: source.name, format: source.format };
   modified = kind === "generated";
@@ -1033,7 +1114,7 @@ async function undo() {
   }
 }
 const close = operation(async () => {
-  if (await discard()) await invoke("docs_close");
+  if (await discard()) { live.dispose(); await invoke("docs_close"); }
 });
 async function nativeClose() {
   if (askResolve || $("ai-abort").disabled) return;
@@ -1058,7 +1139,7 @@ const actions = {
         return resizeForChat(true);
       } else $("ai").showModal();
     }
-    $("chat-input").focus();
+    focusAnswer();
   },
   polish: operation(polish),
   polishAll: operation(polishAll),
@@ -1091,7 +1172,7 @@ async function resizeForChat(open) {
   if (surface === current) await prepareView(frame, "andomi-refit-width", 1500);
 }
 $("ai").addEventListener("close", () => {
-  if (!$("ai").open) resizeForChat(false);
+  if (!$("ai").open) { live.dispose(); resizeForChat(false); }
 });
 function hideMenus() {
   for (const d of document.querySelectorAll("details")) d.open = false;
@@ -1102,6 +1183,7 @@ document.addEventListener("click", (event) => {
   if (button?.hasAttribute("data-cancel")) button.closest("dialog").close();
   if (button?.dataset.action) actions[button.dataset.action]();
 });
+window.addEventListener("pagehide",live.dispose);
 window.addEventListener("blur", hideMenus);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") hideMenus();

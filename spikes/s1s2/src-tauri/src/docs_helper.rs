@@ -18,7 +18,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
-        Mutex, MutexGuard, OnceLock,
+        Arc, Mutex, MutexGuard, OnceLock,
     },
 };
 use tauri::{
@@ -59,6 +59,7 @@ pub struct Panel {
     opening: AtomicBool,
     session: AtomicU64,
     consent: Mutex<Consent>,
+    live: Mutex<Option<Live>>,
     host_key: Mutex<Option<String>>,
     pending: Mutex<Option<Opened>>,
     opened: Mutex<Option<Opened>>,
@@ -112,9 +113,13 @@ impl Panel {
             andomi_docfmt::load_rules(contents.as_deref())
         })
     }
+    fn cancel(&self) {
+        lock(&self.consent).cancel();
+        *lock(&self.live) = None;
+    }
     fn revoke(&self) {
         self.session.fetch_add(1, SeqCst);
-        lock(&self.consent).cancel();
+        self.cancel();
         *lock(&self.pending) = None;
         *lock(&self.opened) = None;
     }
@@ -122,7 +127,7 @@ impl Panel {
 pub fn clear(app: &AppHandle) {
     let p = panel(app);
     p.session.fetch_add(1, SeqCst);
-    lock(&p.consent).cancel();
+    p.cancel();
     *lock(&p.pending) = None;
     emit(app, "docs://cleared", Value::Null);
     refresh(app);
@@ -595,6 +600,76 @@ pub async fn docs_chat(win: WebviewWindow, id: String, state: Value, text: Value
     flow::accept(&state, &text, &reply)
 }
 
+struct Live {
+    id: String,
+    rev: u64,
+    doc: Value,
+    done: bool,
+    state: Arc<Value>,
+}
+impl Live {
+    fn newer(&self, id: &str, after: u64) -> bool {
+        self.id == id && self.rev > after
+    }
+}
+// The state allocation also identifies this invocation if an id is reused.
+struct DraftGuard<'a>(&'a Panel, Arc<Value>);
+impl Drop for DraftGuard<'_> {
+    fn drop(&mut self) {
+        let mut slot = lock(&self.0.live);
+        if slot
+            .as_ref()
+            .is_some_and(|v| Arc::ptr_eq(&v.state, &self.1))
+        {
+            *slot = None
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn docs_live_warm(win: WebviewWindow) -> Result<String> {
+    blocking(&win, |_| {
+        flow::preview(&Value::Null, &json!({"type":"report","style":"a"}), false)
+            .map(|(bytes, _)| STANDARD.encode(bytes))
+            .map_err(document_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn docs_draft_view(win: WebviewWindow, id: String, after: u64) -> Result<Value> {
+    let p = authorize(&win)?;
+    let (state, rev, doc, done) = {
+        let slot = lock(&p.live);
+        let Some(live) = slot.as_ref().filter(|v| v.newer(&id, after)) else {
+            return Ok(Value::Null);
+        };
+        (live.state.clone(), live.rev, live.doc.clone(), live.done)
+    };
+    let Ok(session) = Session::begin(&win) else {
+        return Ok(Value::Null);
+    };
+    let source = state.clone();
+    let result = blocking(&win, move |_| {
+        Ok(match flow::preview(&source, &doc, done) {
+            Ok((bytes, start)) => json!({"rev":rev,"data":STANDARD.encode(bytes),"start":start}),
+            Err(code) => {
+                document_error(code);
+                Value::Null
+            }
+        })
+    })
+    .await?;
+    if session.check().is_err()
+        || !lock(&p.live)
+            .as_ref()
+            .is_some_and(|v| Arc::ptr_eq(&state, &v.state))
+    {
+        return Ok(Value::Null);
+    }
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn docs_draft(
     win: WebviewWindow,
@@ -605,19 +680,46 @@ pub async fn docs_draft(
     authorize(&win)?;
     uuid::Uuid::parse_str(&id).map_err(|_| "invalid_input")?;
     let session = Session::begin(&win)?;
-    let sequence = std::sync::Arc::new(Mutex::new(stream::Events::default()));
+    let p = panel(win.app_handle());
+    let source = Arc::new(state.clone());
+    let _cleanup = DraftGuard(p, source.clone());
+    {
+        let consent = lock(&p.consent);
+        consent.current(session.epoch)?;
+        *lock(&p.live) = Some(Live {
+            id: id.clone(),
+            rev: 0,
+            doc: Value::Null,
+            done: false,
+            state: source.clone(),
+        });
+    }
+    let initial = text.is_null();
+    let sequence = Arc::new(Mutex::new(stream::Events::default()));
     let guard = session.clone();
     use stream::Update;
     let publish = move |update: Update<'_>, start: std::time::Instant| {
-        for event in lock(&sequence).update(&id, update) {
+        lock(&sequence).update(&id, update, |event, view| {
             if guard.check().is_err() {
-                break;
+                return;
+            }
+            if let Some((doc, done)) = view {
+                if !initial {
+                    return;
+                }
+                let mut slot = lock(&panel(&guard.app).live);
+                let Some(live) = slot.as_mut().filter(|v| Arc::ptr_eq(&v.state, &source)) else {
+                    return;
+                };
+                live.rev = event["rev"].as_u64().unwrap();
+                live.doc = doc.clone();
+                live.done = done;
             }
             if event["stage"] == "writing" {
                 crate::ai_http::timing("draft_first_block", start)
             }
             emit(&guard.app, "docs://draft", event);
-        }
+        })
     };
     let mut retry = None;
     loop {
@@ -656,7 +758,7 @@ pub async fn docs_draft(
 
 #[tauri::command]
 pub async fn docs_ai_cancel(win: WebviewWindow) -> Result<&'static str> {
-    lock(&authorize(&win)?.consent).cancel();
+    authorize(&win)?.cancel();
     Ok("ok")
 }
 #[tauri::command]
@@ -699,6 +801,30 @@ pub async fn docs_ai_send(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_only_serves_new_revisions_until_cleanup() {
+        let panel = Panel::default();
+        for finish in 0..3 {
+            let state = Arc::new(Value::Null);
+            let live = Live {
+                id: "current".into(),
+                rev: 2,
+                doc: Value::Null,
+                done: false,
+                state: state.clone(),
+            };
+            assert!(live.newer("current", 1));
+            assert!(!live.newer("current", 2));
+            assert!(!live.newer("other", 0));
+            *lock(&panel.live) = Some(live);
+            match finish {
+                0 => panel.cancel(),
+                1 => panel.revoke(),
+                _ => drop(DraftGuard(&panel, state)),
+            }
+            assert!(lock(&panel.live).is_none());
+        }
+    }
     #[test]
     fn panel_requires_label_origin_and_exact_page() {
         for url in [

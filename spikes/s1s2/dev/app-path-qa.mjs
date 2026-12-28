@@ -2,6 +2,7 @@
 //   node app-path-qa.mjs                 working tree
 //   node app-path-qa.mjs --before <rev>  sources of <rev>; checks that the reported screen is reproduced
 //   --only <text>                        scenarios whose name contains <text>
+//   --skip <text>                        leave those scenarios out (run "작성" on an idle machine: it measures time)
 // The "화면" scenarios drive the real docpanel.html / trial.html in Chromium against the same
 // Rust process. They need PUPPETEER=<puppeteer-core.js> CHROME=<chrome> (and NO_SANDBOX=1 here).
 // The app sources are compiled unchanged except for the substitutions in app-path/build.rs.
@@ -16,7 +17,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, isDeepStrictEqual } from "node:util";
 
-const { values: opt } = parseArgs({ options: { before: { type: "string" }, only: { type: "string" } } });
+const { values: opt } = parseArgs({ options: { before: { type: "string" }, only: { type: "string" }, skip: { type: "string" } } });
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const crate = fileURLToPath(new URL("app-path/", import.meta.url));
 const tmp = mkdtempSync(join(tmpdir(), "andomi-app-path-"));
@@ -75,7 +76,10 @@ async function serve(ctx) {
     let r = Array.isArray(list) ? (list.length > 1 ? list.shift() : list[0]) : list;
     if (typeof r === "function") r = await r(body);
     r ??= json(500, {});
-    res.writeHead(r.status, r.headers).end(r.body);
+    if (!r.chunks) return res.writeHead(r.status, r.headers).end(r.body);
+    res.writeHead(r.status, r.headers);
+    for (const [ms, chunk] of r.chunks) { await sleep(ms); if (res.destroyed) return; res.write(chunk); }
+    r.cut ? res.destroy() : res.end();
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   ctx.proxy = "http://127.0.0.1:" + server.address().port;
@@ -391,19 +395,24 @@ const browser = () => (chrome ??= import(pathToFileURL(process.env.PUPPETEER).hr
   executablePath: process.env.CHROME,
   args: [...(process.env.NO_SANDBOX ? ["--no-sandbox"] : []), "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"],
 })));
-async function open(a, win) {
+async function open(a, win, live) {
   const page = await (await (await browser()).createBrowserContext()).newPage();
   page.setDefaultTimeout(8000);
   const csp = JSON.parse(readFileSync(UI + "../src-tauri/tauri.conf.json", "utf8")).app.security.csp;
   await page.setRequestInterception(true);
+  if (live) await live.before(page);
   page.on("request", (r) => {
+    if (/^(data|blob):/.test(r.url())) return r.continue();
     const { origin, pathname } = new URL(r.url()), path = UI + pathname.slice(1);
+    live?.requests.push(r.url());
+    if (live && origin === "http://studio.localhost") return live.studio(r, pathname);
     if (origin !== "http://tauri.localhost" || !existsSync(path)) return r.respond({ status: 404 });
     const type = { html: "text/html", js: "text/javascript", css: "text/css", png: "image/png" }[pathname.split(".").pop()];
     r.respond({ body: readFileSync(path), contentType: type, headers: { "Content-Security-Policy": csp } });
   });
   await page.exposeFunction("__call", (cmd, args) => a.call(cmd, args, win));
   await page.evaluateOnNewDocument(() => {
+    if (self !== top) return;
     const on = {};
     window.__emit = (event, payload) => (on[event] ?? []).forEach((f) => f({ event, payload }));
     // The schedule store and bubble are outside the harness.
@@ -565,22 +574,296 @@ after("429 · 다른 제공자의 과부하는 ai_unavailable, 한도는 제공�
   eq((await a.chat()).err, "ai_unavailable", "과부하"); a.stop(); await sleep(200); a.start(); cur().routes.gemini = limit({ "retry-after": "60" }); eq((await a.chat()).err, "gemini_limit", "한도");
 });
 
+// ---------- R33: writing in the real Studio, question cards ----------
+const PRIVATE_TEXT = ["체육시설 안전점검", "돌출물"];
+const EDITOR_SETUP = { cred: SLOT.chatgpt, token: true };
+const long = "시설 이용객의 안전을 위하여 전 구역을 점검하고 미비 사항은 즉시 조치한 뒤 결과를 공유";
+const table = { header: ["구 분", "내 용", "비 고"], rows: [["바닥", "돌출물 확인", "즉시"], ["조명", "점멸 여부", "○○"], ["전기", "누전 차단", "매월"]] };
+const REPORT = { type: "report", style: "a", dept: "안전감사팀", title: "체육시설 안전점검 추진계획", purpose: "겨울철 체육시설 안전사고를 예방하고자 함",
+  sections: ["추진배경", "점검개요", "세부계획", "행정사항", "향후계획"].map((title, i) => ({ title, blocks: [{ num: `점검 개요 ${i + 1}` }, { circle: `점검 대상: 체육시설 전체 (${long})` }, { dash: "돌출물, 누수, 조명, 전기설비를 구분하여 확인" }, { table }, { circle: [["중점 사항", true], [" 이용 시간 외 점검으로 불편 최소화", false]] }, { note: "세부 일정은 부서별 협의" }] })), decided: ["점검 순서"] };
+const DOCS = {
+  "보고서 A": REPORT,
+  "보고서 B": { type: "report", style: "b", dept: "전략기획부", subtitle: "-협력 활성화를 위한-", title: [["제2회 ", false], ["협의회", true], [" 결과보고", false]], summary: [["협의체를 구성", true], ["하고 우수사례를 공유함", false]],
+    sections: ["관련근거", "추진결과", "향후일정"].map((title) => ({ title, blocks: [{ square: long }, { agenda: "[안건1] 성과공유제" }, { dash: "제도 개정사항 안내" }, { bullet: "신기술 제도만 과업연장 가능" }, { table: { header: ["기 관", "참 석 자"], rows: [["안양도시공사", "○○○ 대리"]] } }] })), decided: [] },
+  "공문": { type: "gongmun", receiver: "수신자참조", title: "풋살장 안전점검 실시 요청", body: [{ text: `최근 ${long}하고자 합니다.` }, { text: [["안전점검을 철저히 이행", true], ["하여 주시기 바랍니다.", false]], sub: [{ text: "점검기간: ○○" }, { text: "점검대상: 전 구역" }] }, { box: { title: "주요 점검 사항", items: ["돌출물 점검", "조명 점검"] } }, { text: "적극 협조하여 주시기 바랍니다." }], attachments: ["안전점검표"], receivers: ["체육사업부장"], approvers: ["★담당자", "팀장"], sender: "안양도시공사사장", decided: [] },
+  "요지(가운데 표)": { type: "yoji", dept: "안전감사팀", title: "체육시설 안전점검 요지", blocks: [{ circle: long }, { dash: "돌출물 확인" }, { circle: "점검기간 : ○○" }, { dash: long }, { table }, { circle: "협조사항" }, { dash: "부서별 결과 회신" }], decided: [] },
+};
+const START = "안전점검표 붙임으로 체육시설 문서 작성";
+const CARD = "점검은 언제 하실 예정인가요? 결재받는 계획이라 짐작해서 쓸 수 없습니다.\n[[선택]] 체육시설 안전점검\n- 2027년 1월\n- 2027년 1분기 중 | 1~3월 사이로 여유 있게 적습니다.\n- 2027년 상반기 중\n- 아직 미정 | ○○로 두고 한글에서 채우시게 합니다.";
+const SUMMARY = "이렇게 쓰겠습니다.\n제목 체육시설 안전점검\n붙임 안전점검표";
+// About the measured pace of gpt-6.1-terra: first text after 1.5 s, then roughly 600 characters a second.
+const paced = (text, { first = 1500, size = 12, gap = 20, cut } = {}) => {
+  const parts = text.match(new RegExp(`[^]{1,${size}}`, "g")), line = (e) => `data: ${JSON.stringify(e)}\n\n`;
+  const chunks = parts.map((p, i) => [i ? gap : first, line(delta(p))]);
+  return { status: 200, headers: { "content-type": "text/event-stream" }, chunks: cut ? chunks.slice(0, Math.floor(chunks.length * cut)) : [...chunks, [0, line({ type: "response.completed" })]], cut };
+};
+const script = (...replies) => ({ ...GPT, gpt: [gpt(CARD), gpt(SUMMARY), ...replies] });
+const median = (v) => [...v].sort((a, b) => a - b)[v.length >> 1];
+
+class Live {
+  requests = []; samples = []; shots = []; stages = [];
+  async before(page) {
+    this.page = page;
+    await page.setViewport({ width: 1100, height: 1000 });
+    page.on("console", (m) => { const s = m.text().match(/^stage=(\S+) ms=(\d+)$/); if (s) this.stages.push([s[1], Number(s[2])]); });
+    page.on("pageerror", (e) => this.stages.push(["pageerror " + String(e).slice(0, 80), 0]));
+    await page.exposeFunction("__samples", (list) => { this.samples.push(...list); });
+    // Same order as the app: the all-frames initialization script runs before Studio.
+    await page.evaluateOnNewDocument(readFileSync(UI + "../src-tauri/src/docs_helper/studio-init.js", "utf8"));
+    await page.evaluateOnNewDocument(() => {
+      if (self !== top) {
+        if (location.origin !== "http://studio.localhost") return;
+        let id, list = [];
+        addEventListener("message", (e) => { if (e.data?.qa) { id = e.data.qa; e.stopImmediatePropagation(); } }, true);
+        setInterval(() => {
+          const box = document.querySelector("#scroll-container"); if (!id || !box) return;
+          const pages = [...document.querySelectorAll(".document-page-canvas")].filter((p) => { const r = p.getBoundingClientRect(); return p.width && r.bottom > 40 && r.top < innerHeight - 40; }), p = pages[0], r = p?.getBoundingClientRect();
+          list.push({ id, t: Date.now(), pages: pages.length, left: r?.left, width: r?.width, zoom: p?.dataset.rhwpRenderedZoom, top: box.scrollTop, height: box.scrollHeight, masks: document.querySelectorAll(".andomi-writing").length, pens: document.querySelectorAll(".andomi-writing span").length, idle: document.querySelectorAll(".andomi-idle").length });
+          if (list.length >= 8) window.__samples(list.splice(0));
+        }, 25);
+        return;
+      }
+      const qa = window.__qa = { fronts: [], calls: [], loads: [], ids: new WeakMap(), n: 0 };
+      const idOf = (el) => { if (!qa.ids.has(el)) qa.ids.set(el, ++qa.n); return qa.ids.get(el); };
+      const sha = async (data) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map((b) => b.toString(16)).join("");
+      const look = () => {
+        for (const f of document.querySelectorAll(".surface iframe")) f.contentWindow.postMessage({ qa: idOf(f.parentElement) }, "http://studio.localhost");
+        const on = [...document.querySelectorAll(".surface")].filter((s) => !s.matches(".live-back,.staging") && s.style.visibility !== "hidden").map(idOf);
+        if (JSON.stringify(on) !== JSON.stringify(qa.fronts.at(-1)?.on)) qa.fronts.push({ t: Date.now(), on });
+      };
+      addEventListener("DOMContentLoaded", async () => {
+        new MutationObserver(look).observe(document.querySelector("#workspace"), { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style"] });
+        setInterval(look, 100);
+        const { RhwpEditor } = await import("/editor/index.js"), load = RhwpEditor.prototype.loadFile;
+        RhwpEditor.prototype.loadFile = async function (data, ...rest) { const row = { id: idOf(this._iframe.parentElement), t: Date.now(), sha: await sha(data) }; const r = await load.call(this, data, ...rest); qa.loads.push({ ...row, end: Date.now() }); return r; };
+        const invoke = window.__TAURI__.core.invoke;
+        window.__TAURI__.core.invoke = async (cmd, args, o) => {
+          const row = { cmd, t: Date.now(), after: args?.after }; qa.calls.push(row);
+          try { const r = await invoke(cmd, args, o); row.end = Date.now(); if (r?.data) row.sha = await sha(Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0))); row.rev = r?.rev; return r; }
+          catch (e) { row.end = Date.now(); row.err = e; throw e; }
+        };
+      });
+    });
+  }
+  studio(r, pathname) {
+    const path = UI + "studio" + decodeURIComponent(pathname);
+    if (!existsSync(path)) return r.respond({ status: 404 });
+    const type = { html: "text/html", js: "text/javascript", css: "text/css", wasm: "application/wasm", svg: "image/svg+xml" }[pathname.split(".").pop()] ?? "application/octet-stream";
+    r.respond({ body: readFileSync(path), contentType: type, headers: { "Content-Security-Policy": readFileSync(UI + "../src-tauri/src/docs_helper/studio.csp", "utf8").trim() } });
+  }
+  async record() {
+    const c = await this.page.createCDPSession();
+    c.on("Page.screencastFrame", (f) => { this.shots.push({ t: f.metadata.timestamp * 1000, data: f.data }); c.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => {}); });
+    await c.send("Page.startScreencast", { format: "png", everyNthFrame: 1 });
+    return () => c.send("Page.stopScreencast");
+  }
+  qa() { return this.page.evaluate(() => ({ fronts: __qa.fronts, calls: __qa.calls, loads: __qa.loads, surfaces: document.querySelectorAll(".surface").length })); }
+  async front() { return (await this.page.waitForSelector(".surface:not(.live-back):not(.staging) iframe")).contentFrame(); }
+}
+// Composited frames, decoded in a blank page: paper, ink and page edges in the document area.
+async function pixels(shots, view) {
+  const page = await (await browser()).newPage();
+  try {
+    const out = [];
+    for (const s of shots) out.push({ t: s.t, ...(await page.evaluate(async (data, v) => {
+      const img = new Image(); img.src = "data:image/png;base64," + data; await img.decode();
+      const k = document.createElement("canvas"); k.width = img.width; k.height = img.height; const g = k.getContext("2d", { willReadFrequently: true }); g.drawImage(img, 0, 0);
+      const s = img.width / v.w, y0 = Math.round((v.y + 30) * s), y1 = Math.round((v.y + v.h - 40) * s), d = g.getImageData(0, y0, img.width, y1 - y0).data, w = img.width, n = d.length / 4;
+      let ink = 0, paper = 0, left = w, right = 0;
+      for (let i = 0; i < n; i++) { const a = d[4 * i], b = d[4 * i + 1], c = d[4 * i + 2]; if (a > 250 && b > 250 && c > 250) { paper++; const x = i % w; if (x < left) left = x; if (x > right) right = x; } else if (a < 110 && b < 110 && c < 110) ink++; }
+      const before = window.last; window.last = d; let lost = 0;
+      if (before?.length === d.length) for (let i = 0; i < d.length; i += 4) if (before[i] < 90 && before[i + 1] < 90 && before[i + 2] < 90 && d[i] > 200 && d[i + 1] > 200 && d[i + 2] > 200) lost++;
+      return { ink, paper: paper / n, left, right, lost };
+    }, s.data, view)) });
+    return out;
+  } finally { await page.close(); }
+}
+const live = process.env.PUPPETEER && process.env.CHROME ? (name, setup, routing, run) => add(fixed)("작성 · " + name, setup, routing, run) : () => {};
+async function studio(a) { const l = new Live(), t = await open(a, "docpanel", l); return Object.assign(t, { l }); }
+const listbox = (t) => t.page.waitForSelector(".question [role=listbox]", { visible: true });
+const toSummary = async (t) => { await t.say(START); await listbox(t); await t.page.keyboard.press("Enter"); await t.page.waitForSelector("#turn .primary:enabled", { visible: true }); };
+// The pair warms up while a person reads the summary.
+const warm = async (t) => { await t.page.waitForFunction(() => document.querySelectorAll(".surface.live-back").length >= 2 && __qa.loads.length >= 3, { timeout: 15000 }); await sleep(500); };
+const make = async (t) => { t.t0 = Date.now(); await t.page.click("#turn .primary"); };
+const ready = async (t, timeout = 30000) => { await t.page.waitForSelector("#ai[open] #chat-send:enabled", { visible: true, timeout }); t.t1 = Date.now(); };
+const done = async (t) => { await ready(t); const e = await t.page.$("#chat-log .error"); check(!e, "화면 오류: " + (e && await t.text("#chat-log .error"))); await sleep(2300); };
+function visibleSamples(l, q, from, to) {
+  const rows = []; for (const s of l.samples) { if (s.t < from || s.t > to) continue; const f = q.fronts.filter((x) => x.t <= s.t).at(-1); if (f?.on.includes(s.id)) rows.push(s); } return rows.sort((x, y) => x.t - y.t);
+}
+// The checks every finished draft must pass; returns the measured times.
+async function verify(t, s) {
+  const { l } = t, q = await l.qa(), draft = q.calls.findLast((c) => c.cmd === "docs_draft"), id = q.fronts.at(-1).on[0];
+  check(!l.requests.some((u) => u.includes("draft-sheet")) && !(await t.page.$("#draft-sheet")), "옛 미리보기 종이를 씀");
+  eq(q.surfaces, 1, "남은 편집기 수"); eq(q.fronts.at(-1).on.length, 1, "보이는 편집기 수");
+  eq(q.loads.findLast((x) => x.id === id).sha, draft.sha, "열린 문서와 완성본 바이트");
+  const swap = q.fronts.at(-1).t, step = l.stages.filter(([n]) => n === "live_step").map(([, ms]) => ms), final = l.stages.findLast(([n]) => n === "live_final")?.[1], first = l.stages.findLast(([n]) => n === "live_first")?.[1];
+  const errors = l.stages.filter(([n]) => n.startsWith("pageerror")); check(!errors.length, "페이지 오류 " + errors);
+  const seen = visibleSamples(l, q, t.t0 + 400, Date.now()), typing = seen.filter((x) => x.masks && x.t >= swap);
+  const motion = typing.length ? typing.at(-1).t - swap : 0;
+  const m = { first, steps: step.length, step: median(step), stepMax: step.length ? Math.max(...step) : undefined, ai: draft.end - t.t0, final, edit: t.t1 - t.t0, after: t.t1 - draft.end, motion };
+  s.note = `부분 전환 ${m.steps}회(중앙 ${m.step ?? "–"}/최대 ${m.stepMax ?? "–"}ms) · 첫 전환 ${m.first ?? "–"}ms · AI 끝 ${m.ai}ms · 편집 가능 ${m.edit}ms(AI 끝 +${m.after}) · 완성 뒤 타자 ${m.motion}ms`;
+  check(motion <= 2000, `완성 뒤 타자 ${motion}ms`);
+  return { q, swap, seen, draft, m };
+}
+const self = (name) => fixed.find((s) => s.name === "작성 · " + name);
+
+for (const [kind, doc] of Object.entries(DOCS)) {
+  const name = `실제 편집기에서 써지고 완성 때 화면이 그대로임: ${kind}`;
+  live(name, EDITOR_SETUP, script(paced(JSON.stringify(doc))), async (a) => {
+    const t = await studio(a), { l } = t; await toSummary(t); await warm(t);
+    const stop = await l.record(); await make(t); await done(t); await stop();
+    const { q, swap, seen, m } = await verify(t, self(name));
+    check(m.steps >= 2, `부분 전환이 ${m.steps}회뿐`);
+    const blank = seen.filter((x) => !x.pages); check(!blank.length, `보이는 편집기에 쪽이 없는 순간 ${blank.length}개/${seen.length}`);
+    const before = seen.filter((x) => x.t < swap).at(-1), after = seen.filter((x) => x.t > swap);
+    for (const k of ["left", "width", "zoom"]) { const bad = after.filter((x) => Math.abs(x[k] - before[k]) > 1); check(!bad.length, `완성 때 ${k} ${before[k]} → ${bad[0]?.[k]}`); }
+    const widths = [...new Set(seen.map((x) => Math.round(x.width)))]; eq(widths.length, 1, "작성 중 쪽 너비 " + widths);
+    const jump = Math.max(...after.map((x) => Math.abs(x.top - before.top))); check(jump <= 1, `완성 때 화면 위치 ${jump}px 이동`);
+    const view = await t.page.$eval(".surface", (e) => { const r = e.getBoundingClientRect(); return { y: r.y, h: r.height, w: innerWidth }; });
+    const shown = l.shots.filter((x) => x.t > (q.fronts.find((f) => f.t > t.t0)?.t ?? 0) + 150), px = await pixels(shown, view);
+    const typed = px.findIndex((p) => p.ink > 300); check(typed >= 0, "글자가 보인 화면 없음");
+    const empty = px.slice(typed).filter((p) => p.ink < 100 || p.paper < 0.35); check(!empty.length, `합성 화면이 빈 프레임 ${empty.length}/${px.length}`);
+    const last = shown.filter((x) => x.t < swap).at(-1), [, end] = await pixels([last, shown.at(-1)], view);
+    self(name).note += ` · 글자 보임 ${Math.round(px[typed].t - t.t0)}ms · 합성 프레임 ${px.length}개 · 완성 때 사라진 획 ${end.lost}px`;
+    check(end.lost < 150, `완성 전환 뒤 사라진 글자 획 ${end.lost}px`);
+    check(m.after <= 1500, `AI가 끝난 뒤 편집까지 ${m.after}ms`);
+  });
+}
+const NAMES = {
+  fast: "첫 말에 바로 작성(편집기 준비 전)", whole: "한 번에 오는 EXAONE 답도 실제 편집기에서 완성", retry: "형식 오류로 다시 써도 보이던 글이 지워지지 않음", cut: "도중 끊김 → 이전 문서 복귀 → 다시 시도로 완성",
+  scroll: "쓰는 동안 계속 스크롤해도 써지고 위치가 유지됨", lock: "쓰는 동안 편집·확대가 막히고 끝나면 바로 입력됨", still: "모션을 끄면 커서 없이 완성", resize: "쓰는 동안 창 크기를 바꿔도 너비 맞춤 유지", revise: "완성 뒤 수정은 보던 문서에서 달라진 글자만 씀", slow: "4배 느린 PC에서도 빈 화면 없이 완성",
+};
+live(NAMES.fast, EDITOR_SETUP, { ...GPT, gpt: [gpt("[[작성]]"), paced(JSON.stringify(REPORT))] }, async (a) => {
+  const t = await studio(a); t.t0 = Date.now(); await t.say(START); await done(t); const { m, seen } = await verify(t, self(NAMES.fast)); check(m.final, "예비 경로로 완성됨"); check(!seen.slice(seen.findIndex((x) => x.pages)).some((x) => !x.pages), "빈 화면");
+});
+live(NAMES.whole, { cred: SLOT.exaone }, { exaone: [exaone(CARD), exaone(SUMMARY), exaone(JSON.stringify(REPORT))] }, async (a) => {
+  const t = await studio(a); await toSummary(t); await warm(t); await make(t); await done(t); const { m, seen } = await verify(t, self(NAMES.whole)); eq(m.steps, 0, "부분 전환"); check(m.final, "예비 경로로 완성됨"); check(m.motion >= 500, "타자 효과 없음 " + m.motion); check(!seen.some((x) => !x.pages), "빈 화면");
+});
+live(NAMES.retry, EDITOR_SETUP, script(paced(JSON.stringify({ ...REPORT, sections: [...REPORT.sections.slice(0, 2), { title: "세부계획", blocks: [{ photo: { bad: 1 } }] }] })), paced(JSON.stringify(REPORT))), async (a) => {
+  const t = await studio(a); await toSummary(t); await warm(t); await make(t); await done(t); const { seen } = await verify(t, self(NAMES.retry)); eq(count("gpt"), 4, "요청 수");
+  let peak = 0; for (const x of seen) { check(x.height >= peak - 2, `문서 높이가 ${peak} → ${x.height}로 줄어듦`); peak = Math.max(peak, x.height); } check(!seen.some((x) => !x.pages), "빈 화면");
+});
+live(NAMES.cut, EDITOR_SETUP, script(paced(JSON.stringify(DOCS["공문"])), gpt(CARD), gpt(SUMMARY), paced(JSON.stringify(REPORT), { cut: 0.6 }), paced(JSON.stringify(REPORT))), async (a) => {
+  const t = await studio(a), { page, l } = t; await toSummary(t); await warm(t); await make(t); await done(t); const id = (await l.qa()).fronts.at(-1).on[0];
+  await t.click("#ai-reset"); await page.waitForFunction(() => !document.querySelector("#chat-log").textContent); await t.say(START); await listbox(t); await page.keyboard.press("Enter"); await page.waitForSelector("#turn .primary:enabled", { visible: true }); await sleep(3500);
+  await make(t); await t.click("#ask-yes"); await t.has("#chat-log .error", /도중 연결이 끊겼습니다/, 20000); await sleep(400);
+  let q = await l.qa(); eq([q.fronts.at(-1).on, q.surfaces], [[id], 1], "되돌아온 문서·편집기 수"); check(q.loads.length > 4, "부분 문서가 보이지 않음");
+  await t.click("#chat-log .error button"); if (await page.$("#ask[open]")) await t.click("#ask-yes"); await sleep(300); if (await page.$("#ask[open]")) await t.click("#ask-yes"); await done(t); await verify(t, self(NAMES.cut));
+});
+for (const [what, act, back] of [
+  ["취소", (t) => t.page.$eval("#ai-abort", (e) => e.click()), true],
+  ["키 삭제로 연결이 바뀜", (t, a) => a.call("account_action", { provider: "chatgpt", action: "logout" }), false],
+  ["창 닫기", (t) => t.page.evaluate(() => window.__emit("docs://close")), true],
+]) live(`쓰는 도중 ${what} → 편집기와 부분 문서가 남지 않음`, EDITOR_SETUP, { ...script(paced(JSON.stringify(REPORT), { gap: 40 })), ...REVOKE }, async (a) => {
+  const t = await studio(a); await toSummary(t); await warm(t); await make(t); await t.page.waitForFunction(() => __qa.calls.some((c) => c.cmd === "docs_draft_view" && c.rev >= 2), { timeout: 15000 }); await sleep(300);
+  await act(t, a); await sleep(1500); const q = await t.l.qa(); eq(q.surfaces, 0, "남은 편집기"); const id = randomUUID(); eq((await a.call("docs_draft_view", { id, after: 0 })).ok, null, "부분 문서");
+  check(await t.page.$eval("#home", (e) => getComputedStyle(e).visibility === "visible"), "처음 화면이 보이지 않음"); if (back && what === "취소") await t.page.waitForSelector("#turn .primary:enabled", { visible: true });
+});
+live(NAMES.scroll, EDITOR_SETUP, script(paced(JSON.stringify(REPORT))), async (a) => {
+  const t = await studio(a), { page, l } = t; await toSummary(t); await warm(t); await make(t); await page.waitForFunction(() => __qa.calls.filter((c) => c.cmd === "docs_draft_view" && c.rev).length >= 4, { timeout: 15000 });
+  await page.mouse.move(500, 400); let n = 0; while (await page.$("#chat-send:disabled")) { await page.mouse.wheel({ deltaY: n++ % 4 === 3 ? -60 : 90 }); await sleep(200); }
+  t.t1 = Date.now(); const top = await (await l.front()).evaluate(() => document.querySelector("#scroll-container").scrollTop); await sleep(2300);
+  const { q, swap, seen, m } = await verify(t, self(NAMES.scroll)); const end = seen.at(-1); check(m.steps >= 3, "스크롤 중 부분 전환 " + m.steps); check(n >= 5, "스크롤 횟수 " + n);
+  eq(Math.abs(end.top - top) <= 1, true, `완성 뒤 위치 ${top} → ${end.top}`);
+  for (let i = 1; i < q.fronts.length; i++) { const f = q.fronts[i]; if (f.t < t.t0 + 3000 || f.t > swap) continue; const x = seen.filter((s) => s.t < f.t).at(-1), y = seen.find((s) => s.t > f.t); if (x && y) check(Math.abs(x.top - y.top) <= 200, `전환 때 위치 ${x.top} → ${y.top}`); }
+  check(!seen.some((x) => !x.pages), "빈 화면");
+});
+live(NAMES.lock, EDITOR_SETUP, script(paced(JSON.stringify(REPORT))), async (a) => {
+  const t = await studio(a), { page, l } = t; await toSummary(t); await warm(t); await make(t); await page.waitForFunction(() => __qa.calls.some((c) => c.cmd === "docs_draft_view" && c.rev >= 3), { timeout: 15000 });
+  for (let i = 0; i < 6; i++) { await page.mouse.click(480, 420); await page.keyboard.type("침입"); await page.keyboard.press("Delete"); await page.keyboard.down("Control"); await page.mouse.wheel({ deltaY: -200 }); await page.keyboard.up("Control"); await sleep(200); }
+  await done(t); const { seen, draft } = await verify(t, self(NAMES.lock)); eq(new Set(seen.map((x) => x.zoom)).size, 1, "배율 종류");
+  const f = await l.front(), state = () => page.evaluate(async () => { const { RhwpEditor } = await import("/editor/index.js"); return RhwpEditor && document.querySelector("#filename").textContent; });
+  await state(); check(!(await f.evaluate(() => document.body.innerText)).includes("침입"), "입력이 들어감");
+  const probe = () => f.evaluate(() => document.querySelector("#sb-page, #sb-message")?.textContent); await probe();
+  await page.evaluate(async () => { const { RhwpEditor } = await import("/editor/index.js"); const p = RhwpEditor.prototype, g = p.getDocumentState; p.getDocumentState = function () { window.__ed = this; return g.call(this); }; });
+  await t.page.$eval("#check-open", (e) => e.click()); await page.waitForFunction(() => window.__ed, { timeout: 5000 }); const st = () => page.evaluate(async () => { const s = await __ed.getDocumentState(); return [s.dirty, s.changeSeq]; });
+  const s0 = await st(); eq(s0[0], false, "완성 직후 수정됨 표시"); await f.focus('[aria-label="문서 편집 입력"]'); await page.keyboard.type("x"); await sleep(300); const s1 = await st(); check(s1[1] > s0[1], "완성 뒤 입력이 들어가지 않음"); check(draft.sha, "완성본");
+});
+live(NAMES.still, EDITOR_SETUP, script(paced(JSON.stringify(REPORT))), async (a) => {
+  const t = await studio(a); await toSummary(t); await warm(t); await t.page.$eval("#chat-motion", (e) => e.click()); eq(await t.page.$eval("#chat-motion", (e) => e.checked), false, "모션"); await make(t); await done(t);
+  const { seen, m } = await verify(t, self(NAMES.still)); check(m.steps >= 2, "부분 전환"); check(!seen.some((x) => x.pens || x.idle), "커서가 보임"); check(!seen.some((x) => !x.pages), "빈 화면");
+});
+live(NAMES.resize, EDITOR_SETUP, script(paced(JSON.stringify(REPORT))), async (a) => {
+  const t = await studio(a), { page } = t; await toSummary(t); await warm(t); await make(t); await page.waitForFunction(() => __qa.calls.some((c) => c.cmd === "docs_draft_view" && c.rev >= 3), { timeout: 15000 }); await page.setViewport({ width: 940, height: 760 }); await done(t);
+  const { seen, m } = await verify(t, self(NAMES.resize)); const end = seen.at(-1); check(m.final, "예비 경로로 완성됨"); check(end.width <= 940 && end.width >= 940 - 60, `쪽 너비 ${end.width} (창 940)`);
+});
+live(NAMES.revise, EDITOR_SETUP, script(paced(JSON.stringify(REPORT)), paced(JSON.stringify({ ...REPORT, title: "체육시설 겨울 안전점검 계획" }))), async (a) => {
+  const t = await studio(a), { page, l } = t; await toSummary(t); await warm(t); await make(t); await done(t); const q0 = await l.qa(), id = q0.fronts.at(-1).on[0]; l.stages.length = 0;
+  t.t0 = Date.now(); await t.say("제목만 ‘체육시설 겨울 안전점검 계획’으로"); await sleep(2500); eq((await l.qa()).fronts.at(-1).on, [id], "보던 문서"); await done(t);
+  const { q, seen, m } = await verify(t, self(NAMES.revise)); check(!q.calls.slice(q0.calls.length).some((c) => c.cmd === "docs_draft_view" && c.rev), "부분 문서를 씀"); check(m.final, "예비 경로로 완성됨"); check(!seen.some((x) => !x.pages), "빈 화면"); eq(new Set(seen.map((x) => Math.round(x.width))).size, 1, "너비 종류");
+});
+live(NAMES.slow, EDITOR_SETUP, script(paced(JSON.stringify(REPORT))), async (a) => {
+  const t = await studio(a), { page, l } = t; await toSummary(t); await sleep(6000);
+  for (const f of page.frames()) await (f === page.mainFrame() ? page.emulateCPUThrottling(4) : f.client?.send("Emulation.setCPUThrottlingRate", { rate: 4 }).catch(() => {}));
+  await make(t); await ready(t, 45000); await sleep(2500); const { seen } = await verify(t, self(NAMES.slow)); const from = seen.findIndex((x) => x.pages); check(!seen.slice(from).some((x) => !x.pages), "빈 화면"); eq(await page.$("#chat-log .error"), null, "오류"); check(l.stages.length, "단계");
+});
+
+// ---------- question cards ----------
+const lastUser = () => JSON.parse(cur().hits.at(-1).body).input.filter((m) => m.role === "user").at(-1).content;
+const users = () => cur().hits.filter((h) => h.name === "gpt").length;
+const choice = (n, act) => async (a) => { const t = await studio(a); await t.say(START); await listbox(t); const before = users(); await act(t); await t.page.waitForFunction((n) => __qa.calls.filter((c) => c.cmd === "docs_chat").length > n, {}, before); await sleep(400); eq(users(), before + 1, "보낸 횟수"); eq(lastUser(), n, "보낸 답"); return t; };
+const card = (name, routing, run) => screen("카드 · " + name, EDITOR_SETUP, { ...GPT, ...routing }, run);
+card("제목·번호·추천·설명·직접 입력이 보이고 표시는 새지 않음", { gpt: gpt(CARD) }, async (a) => {
+  const t = await studio(a); await t.say(START); await listbox(t); eq(await t.text(".question header"), "체육시설 안전점검 (질문 1)", "제목");
+  eq(await t.page.$$eval(".question [role=option]", (r) => r.map((e) => [e.querySelector(".letter").textContent, e.children[1].textContent, e.querySelector("small")?.textContent ?? ""])), [["A", "2027년 1월", ""], ["B", "2027년 1분기 중", "1~3월 사이로 여유 있게 적습니다."], ["C", "2027년 상반기 중", ""], ["D", "아직 미정", "○○로 두고 한글에서 채우시게 합니다."]], "선택지");
+  check(!(await t.text("#ai")).includes("[["), "표시가 보임"); eq(await t.page.$eval(".question form .letter", (e) => e.textContent), "E", "직접 입력");
+  const look = await t.page.evaluate(() => { const c = (s) => getComputedStyle(document.querySelector(s)); return [c(".question .reply").fontWeight, c(".question [role=option]").backgroundColor !== c(".question [role=option]:nth-child(2)").backgroundColor, c(".question").borderRadius !== "0px"]; }); eq(look, ["700", true, true], "굵기·추천 강조·모서리");
+});
+card("B를 누르면 그 답이 한 번 전송되고 카드가 말풍선으로 접힘", { gpt: [gpt(CARD), gpt(CARD.replace("점검은", "보고는"))] }, async (a) => {
+  const t = await choice("2027년 1분기 중", (t) => t.page.click(".question [role=option]:nth-child(2)"))(a); await listbox(t); eq(await t.page.$$eval(".question", (e) => e.length), 1, "카드 수"); eq(await t.text(".question header"), "체육시설 안전점검 (질문 2)", "번호");
+  eq(await t.page.$$eval("#chat-log p.user", (e) => e.map((x) => x.textContent)), [START, "2027년 1분기 중"], "사용자 말풍선"); eq(await t.page.$eval("#chat-input", (e) => e.value), "", "입력칸");
+});
+card("C 키와 Enter로 보냄, 글자 키만으로는 보내지 않음", { gpt: gpt(CARD) }, async (a) => { await choice("2027년 상반기 중", async (t) => { await t.page.keyboard.press("KeyC"); await sleep(500); eq(users(), 1, "글자 키만 눌렀을 때"); await t.page.keyboard.press("Enter"); })(a); });
+card("화살표와 Enter", { gpt: gpt(CARD) }, async (a) => { await choice("아직 미정", async (t) => { await t.page.keyboard.press("ArrowUp"); await t.page.keyboard.press("Enter"); })(a); });
+card("E로 직접 입력, 입력칸의 A·C는 글자로 들어감", { gpt: gpt(CARD) }, async (a) => { await choice("ACT 3월", async (t) => { await t.page.keyboard.press("KeyE"); eq(await t.page.evaluate(() => document.activeElement.id), "chat-input", "초점"); await t.page.keyboard.type("ACT 3월"); await t.page.keyboard.press("Enter"); })(a); });
+card("↑ 버튼으로 직접 입력을 보냄", { gpt: gpt(CARD) }, async (a) => { await choice("4월 예정", async (t) => { await t.page.type("#chat-input", "4월 예정"); await t.page.click("#chat-send"); })(a); });
+for (const [what, reply, want] of [
+  ["표시 없음", "점검은 언제 하나요?", 0], ["빈 묶음", "점검은 언제 하나요?\n[[선택]]", 0], ["선택지 1개", "점검은 언제 하나요?\n[[선택]] 점검\n- 1월", 0],
+  ["선택지 6개", "점검은 언제 하나요?\n[[선택]] 점검\n" + [1, 2, 3, 4, 5].map((n) => `- ${n}월`).join("\n") + "\n- 아직 미정", 4], ["전화번호가 든 선택지", "점검은 언제 하나요?\n[[선택]] 점검\n- 010-1234-5678로 문의\n- 1월\n- 2월", 2],
+  ["표시가 어긋남", "점검은 언제 하나요?\n[[선택지]]\nA) 1월\n② 2월 | 설명 | 더", 2], ["HTML과 60자 넘는 답", "점검은 언제 하나요?\n[[선택]] <b>점검</b>\n- <img src=x onerror=alert(1)>\n- 2월\n- " + "가".repeat(61), 2], ["묶음 안에 JSON", "점검은 언제 하나요?\n[[선택]]\n{\"options\":[\"1월\",\"2월\"]}", 0],
+]) card(`어긋난 형식도 오류 없이 질문이 보임: ${what}`, { gpt: [gpt(reply), gpt(SUMMARY)] }, async (a) => {
+  const t = await studio(a); await t.say(START); await t.page.waitForSelector(".question #chat-input", { visible: true }); check(/점검은 언제 하나요\?/.test(await t.text(".question .reply")), "질문"); eq(await t.page.$$eval(".question [role=option]", (e) => e.length), want, "선택지 수");
+  check(!/\[\[|010-1234/.test(await t.text("#ai")), "표시나 번호가 보임"); eq([await t.page.$("#chat-log .error"), await t.page.$(".question img")], [null, null], "오류·태그");
+  await t.page.type("#chat-input", "1월 중"); await t.page.keyboard.press("Enter"); await t.page.waitForSelector("#turn .primary:enabled", { visible: true }); eq(lastUser(), "1월 중", "보낸 답");
+});
+card("첫 답에 ①②③만 있어도 종류를 고를 수 있음", { gpt: gpt(ASK) }, async (a) => { await choice("③ 보고서로 해 줘", (t) => t.page.click(".question [role=option]:nth-child(3)"))(a); });
+card("전송이 실패하면 카드와 입력한 글이 돌아오고 다시 보내면 이어짐", { gpt: [gpt(CARD), json(503, {}), gpt(SUMMARY)] }, async (a) => {
+  const t = await studio(a); await t.say(START); await listbox(t); await t.page.type("#chat-input", "5월 예정"); await t.page.keyboard.press("Enter"); await t.page.waitForSelector("#chat-log .error"); await sleep(200); eq([await t.page.$$eval(".question [role=option]", (e) => e.length), await t.page.$eval("#chat-input", (e) => e.value)], [4, "5월 예정"], "카드·입력");
+  await t.page.waitForSelector("#chat-log .error button:enabled", { timeout: 17000 }); await t.click("#chat-log .error button"); await t.page.waitForSelector("#turn .primary:enabled", { visible: true }); eq(lastUser(), "5월 예정", "보낸 답"); eq(await t.page.$(".question"), null, "카드"); eq(await t.page.$eval("#chat-input", (e) => e.value), "", "입력칸");
+});
+card("이름이 든 직접 입력은 가려 보낼지 묻고 카드가 유지됨", { gpt: gpt(CARD) }, async (a) => {
+  const t = await studio(a); await t.say(START); await listbox(t); await t.page.type("#chat-input", "담당자 홍길동"); await t.page.keyboard.press("Enter"); await t.has("#ask-text", /담당자 ○○/); await t.click("#ask-no"); await sleep(200); eq([users(), await t.page.$$eval(".question [role=option]", (e) => e.length), await t.page.$eval("#chat-input", (e) => e.value)], [1, 4, "담당자 홍길동"], "취소 뒤");
+});
+card("작은 창과 긴 답에서도 카드와 입력칸을 쓸 수 있음", { gpt: gpt("점검은 언제 하나요? ".repeat(6) + "\n[[선택]] 점검\n" + ["가", "나", "다", "라"].map((c) => `- ${c.repeat(58)} | ${c.repeat(78)}`).join("\n")) }, async (a) => {
+  const t = await studio(a); await t.page.setViewport({ width: 760, height: 520, deviceScaleFactor: 1.5 }); await t.say(START); await listbox(t); await sleep(200);
+  for (const s of [".question [role=option]:nth-child(4)", "#chat-input", "#chat-send", "#turn .fast"]) { const ok = await t.page.$eval(s, (e) => { e.scrollIntoView({ block: "nearest" }); const r = e.getBoundingClientRect(), h = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return r.left >= 0 && r.right <= innerWidth && (h === e || e.contains(h)); }); check(ok, s + "이 가려짐"); }
+});
+live("아직 미정 → 완성본에 빨간 ○○가 남고 안내에 나옴", EDITOR_SETUP, { ...GPT, gpt: [gpt(CARD), gpt(SUMMARY), paced(JSON.stringify(DOCS["공문"]))] }, async (a) => {
+  const t = await studio(a); await t.say(START); await listbox(t); await t.page.click(".question [role=option]:nth-child(4)"); await t.page.waitForSelector("#turn .primary:enabled", { visible: true }); eq(lastUser(), "아직 미정", "보낸 답"); await warm(t); await make(t); await done(t); await verify(t, self("아직 미정 → 완성본에 빨간 ○○가 남고 안내에 나옴"));
+  await t.has("#chat-log", /한글에서 채울 칸/); await t.has("#feedback", /빨간 ○○ \d+곳/); const d = await a.call("docs_live_warm"); check(d.ok, "골격");
+});
+
 async function runOne(s) {
   const ctx = { hits: [], routes: Object.fromEntries(Object.entries(s.routing).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v])) };
   const close = await serve(ctx);
+  const began = Date.now();
   s.error = await store.run(ctx, async () => {
     const app = new App(s.setup);
     try {
       await Promise.race([s.run(app), sleep(60000).then(() => { throw Error("60초 초과"); })]);
-      for (const secret of [KEY, ACCESS, REFRESH, "llm wiki", "client-1"]) check(!app.log.includes(secret), "ai.log에 비밀 또는 내용");
+      for (const secret of [KEY, ACCESS, REFRESH, "llm wiki", "client-1", ...PRIVATE_TEXT]) check(!app.log.includes(secret), "ai.log에 비밀 또는 내용");
     } catch (e) { return e.message; } finally { app.stop(); }
   });
+  s.ms = Date.now() - began;
   close();
 }
-const list = [...(opt.before ? repro : fixed), ...both].filter((s) => !opt.only || s.name.includes(opt.only));
-const queue = [...list];
+const list = [...(opt.before ? repro : fixed), ...both].filter((s) => (!opt.only || s.name.includes(opt.only)) && !(opt.skip && s.name.includes(opt.skip)));
+// Studio scenarios measure frames and time, so they run alone after the others.
+const alone = (s) => s.name.startsWith("작성");
+const queue = list.filter((s) => !alone(s));
 await Promise.all(Array.from({ length: 6 }, async () => { while (queue.length) await runOne(queue.shift()); }));
-for (const s of list) console.log((s.error ? "실패  " : "통과  ") + s.name + (s.error ? "\n      " + s.error : ""));
+for (const s of list.filter(alone)) await runOne(s);
+for (const s of list) console.log((s.error ? "실패  " : "통과  ") + s.name + ` (${(s.ms / 1000).toFixed(1)}초)` + (s.note ? "\n      " + s.note : "") + (s.error ? "\n      " + s.error : ""));
 if (chrome) await (await chrome).close();
 if (screen !== after && !opt.before) console.log("건너뜀  화면 시나리오(PUPPETEER, CHROME 없음)");
 const fail = list.filter((s) => s.error).length;

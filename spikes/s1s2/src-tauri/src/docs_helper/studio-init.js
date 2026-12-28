@@ -106,14 +106,14 @@ if (self !== top && location.origin === "http://studio.localhost") {
     });
     return result;
   }
-  let safety;
+  let safety, locked = false;
   function capture() {
     if (proto.fillText !== fillText && proto.fillText !== paint) return;
     if (proto.clearRect !== clearRect && proto.clearRect !== clear) return;
     proto.fillText = paint;
     proto.clearRect = clear;
     clearTimeout(safety);
-    safety = setTimeout(release, 15000);
+    if (!locked) safety = setTimeout(release, 15000);
   }
   function release() {
     if (proto.fillText === paint) proto.fillText = fillText;
@@ -215,7 +215,7 @@ if (self !== top && location.origin === "http://studio.localhost") {
     const timer = setTimeout(run,80);
   }
 
-  function writing(port, bodyPage) {
+  function writing(port, bodyPage, previous) {
     let tries = 0, stopped = false, shownAt, timer;
     const layers = [];
     const events = ["beforeinput","compositionstart","keydown","visibilitychange"];
@@ -232,11 +232,12 @@ if (self !== top && location.origin === "http://studio.localhost") {
       if (stopped) return;
       stopped = true;
       clearTimeout(timer);
-      release();
+      if (!locked) release();
+      if (animation?.stop === stop) animation = null;
       for (const {mask} of layers) mask.remove();
       for (const name of events) removeEventListener(name, interrupt, true);
       if (shownAt == null) port.postMessage(false);
-      else console.info("stage=motion ms=" + Math.round(performance.now() - shownAt));
+      else if (!previous) console.info("stage=motion ms=" + Math.round(performance.now() - shownAt));
     }
     function start() {
       if (stopped) return;
@@ -246,12 +247,13 @@ if (self !== top && location.origin === "http://studio.localhost") {
           const r = page.getBoundingClientRect();
           return {page,r,runs:r.width ? runsFor(page,r) : []};
         });
-        if (!painted.some(p => (!bodyPage || p.page === bodyPage) && p.runs.length)) {
+        if (!previous && !painted.some(p => (!bodyPage || p.page === bodyPage) && p.runs.length)) {
           if (++tries < 15) prepareFrame(start);
           else stop();
           return;
         }
-        release();
+        if (previous) keepNew(painted,previous);
+        else release();
         const visible = [], outside = [];
         for (const {page,r,runs} of painted) {
           if (!runs.length) continue;
@@ -266,35 +268,44 @@ if (self !== top && location.origin === "http://studio.localhost") {
         }
         const runs = visible.concat(outside);
         const total = runs.reduce((n,run) => n+run.length,0);
-        const count = Math.min(runs.length,10,Math.max(6,Math.ceil(total/90)));
-        const lanes = Array.from({length:count}, (_,index) => {
-          const pen = document.createElement("span");
-          pen.style.cssText = "position:absolute;width:2px;background:#7533eb;pointer-events:none";
-          const arrow = document.createElement("i");
-          const color = ["#1865ce","#d34b20","#008272","#b42d73","#956500","#404aad"][index%6];
-          arrow.style.cssText = `position:absolute;left:2px;top:85%;width:13px;height:17px;background:${color};
-            clip-path:polygon(0 0,100% 60%,57% 63%,82% 94%,62% 100%,38% 69%,6% 92%)`;
-          pen.append(arrow);
-          return {pen, letters:[], shown:0};
-        });
-        // Give visible lines dedicated pens so they never jump to the cover.
-        const split = Math.min(visible.length,Math.max(4,count-outside.length));
-        function assign(group,pool) {
-          for (const run of group) {
-            const lane = pool.reduce((a,b) => a.letters.length <= b.letters.length ? a : b);
-            lane.letters.push(...run);
-          }
+        if (!total) {
+          shownAt = performance.now();
+          stop();
+          port.postMessage(true);
+          return;
         }
-        assign(visible,lanes.slice(0,split));
-        assign(outside,lanes.slice(split));
-        const longest = Math.max(...lanes.map(l => l.letters.length));
-        const duration = Math.min(1700,Math.max(700,longest*12));
+        let lanes, duration, accelerated = 0;
+        function allocate(partial) {
+          const count = Math.min(runs.length,partial ? 6 : 10,Math.max(6,Math.ceil(total/90)));
+          lanes = Array.from({length:count}, (_,index) => {
+            const pen = document.createElement("span");
+            pen.style.cssText = "position:absolute;width:2px;background:#7533eb;pointer-events:none";
+            const arrow = document.createElement("i");
+            const color = ["#1865ce","#d34b20","#008272","#b42d73","#956500","#404aad"][index%6];
+            arrow.style.cssText = `position:absolute;left:2px;top:85%;width:13px;height:17px;background:${color};
+              clip-path:polygon(0 0,100% 60%,57% 63%,82% 94%,62% 100%,38% 69%,6% 92%)`;
+            pen.append(arrow);
+            return {pen, letters:[], shown:0};
+          });
+          // Give visible lines dedicated pens so they never jump to the cover.
+          const split = Math.min(visible.length,Math.max(4,count-outside.length));
+          function assign(group,pool) {
+            for (const run of group) {
+              const lane = pool.reduce((a,b) => a.letters.length <= b.letters.length ? a : b);
+              lane.letters.push(...run);
+            }
+          }
+          assign(visible,lanes.slice(0,split));
+          assign(outside,lanes.slice(split));
+          const longest = Math.max(...lanes.map(l => l.letters.length));
+          duration = Math.min(partial ? 700 : 1700,Math.max(partial ? 250 : 700,longest*12));
+        }
         const zoom = document.querySelector("#sb-zoom-val");
         const initialZoom = zoom?.textContent;
         function draw() {
           if (stopped) return;
           try {
-            const elapsed = performance.now()-shownAt;
+            const elapsed = performance.now()-shownAt+accelerated;
             if (elapsed >= duration || zoom?.textContent !== initialZoom) return stop();
             for (const {page,width,height} of layers) {
               if (page.isConnected && (page.offsetWidth !== width || page.offsetHeight !== height)) return stop();
@@ -317,24 +328,231 @@ if (self !== top && location.origin === "http://studio.localhost") {
           } catch { stop(); }
         }
         for (const {page,mask} of layers) page.offsetParent.append(mask);
-        shownAt = performance.now();
-        timer = setTimeout(stop,1950);
-        draw();
+        function play() {
+          shownAt = performance.now();
+          // The host sends end immediately after play on the final swap.
+          function begin() {
+            if (stopped || document.hidden) return stop();
+            const partial = previous && locked;
+            allocate(partial);
+            timer = setTimeout(stop,(partial ? 950 : 1950)-(performance.now()-shownAt));
+            if (partial && following) {
+              const last = runs.flat().reduce((a,b) =>
+                a.layer.page.offsetTop+a.g.bottom*a.layer.sy > b.layer.page.offsetTop+b.g.bottom*b.layer.sy ? a : b);
+              const {page,sy} = last.layer;
+              const delta = page.getBoundingClientRect().top + last.g.bottom*sy - view.bottom + 48;
+              if (delta > 0) scrollBox().scrollBy({top:delta,behavior:"smooth"});
+            }
+            draw();
+          }
+          if (previous) prepareFrame(begin);
+          else begin();
+        }
+        if (previous) animation = {stop,play,settle() {
+          if (!duration) return stop();
+          accelerated = Math.max(0,duration-250-(performance.now()-shownAt));
+          clearTimeout(timer);
+          timer = setTimeout(stop,250);
+        }};
+        else play();
         port.postMessage(!stopped);
       } catch { stop(); }
     }
     for (const name of events) addEventListener(name, interrupt, true);
-    prepareFrame(start);
+    if (previous) start();
+    else prepareFrame(start);
   }
 
   // Generated documents use a uniform A4 layout. Studio recycles canvases.
   const pages = () => [...document.querySelectorAll(".document-page-canvas")];
   const pageIndex = p => Math.round(p.offsetTop / p.offsetHeight);
+  let peer, animation, following = true, drag = false, wheelAt = -Infinity;
+  const scrollBox = () => document.querySelector("#scroll-container");
+  const frameTick = () => new Promise(prepareFrame);
+  const idle = [];
+  function clearIdle() {
+    for (const pen of idle.splice(0)) pen.remove();
+  }
+  function lockInput(e) {
+    if (!locked || !e.isTrusted) return;
+    const box = scrollBox();
+    if (e.type === "wheel" && !e.ctrlKey && !e.metaKey) {
+      wheelAt = performance.now();
+      following = false;
+      return;
+    }
+    if (["pointerup","pointercancel","mouseup"].includes(e.type)) {
+      drag = false;
+      return;
+    }
+    if (e.type === "scroll") {
+      if (drag || performance.now()-wheelAt < 200)
+        following = box.scrollTop + box.clientHeight >= box.scrollHeight-2;
+      return;
+    }
+    if (box && (e.type === "mousedown" || e.type === "pointerdown")) {
+      const r = box.getBoundingClientRect();
+      if (e.target === box && (e.clientX >= Math.min(r.right-12,r.left+box.clientWidth) || e.clientY >= Math.min(r.bottom-12,r.top+box.clientHeight))) {
+        drag = true;
+        following = false;
+        return;
+      }
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (box && e.type === "keydown") {
+      const distance = {ArrowUp:-40,ArrowDown:40,PageUp:-box.clientHeight,PageDown:box.clientHeight,
+        Home:-box.scrollHeight,End:box.scrollHeight}[e.key];
+      if (distance) {
+        wheelAt = performance.now();
+        following = false;
+        box.scrollTop += distance;
+      }
+    }
+  }
+  const blockedEvents = ("wheel scroll keydown keypress keyup beforeinput input compositionstart paste cut " +
+    "dragstart dragover drop pointerdown pointerup pointercancel mousedown mouseup click dblclick contextmenu").split(" ");
+  for (const type of blockedEvents) addEventListener(type,lockInput,{capture:true,passive:false});
+
+  const glyphKey = g => [g.left,g.right,g.baseline];
+  function viewState() {
+    const box = scrollBox();
+    const painted = pages().filter(p => p.offsetHeight && p.width && p.dataset.rhwpRenderedZoom);
+    const page = painted[0];
+    if (!page) return null;
+    const ink = painted.map(p => [pageIndex(p),runsFor(p,p.getBoundingClientRect()).flat().map(glyphKey)]);
+    return {top:box.scrollTop,left:box.scrollLeft,zoom:page.dataset.rhwpRenderedZoom,
+      width:page.offsetWidth, count:Math.round(box.scrollHeight/page.offsetHeight),
+      following,ink};
+  }
+  function keepNew(painted,previous) {
+    const old = new Map(previous.ink);
+    // A table or renumbering can move an entire prefix, even across a
+    // page break. Compare only pages rendered by both Studio instances.
+    const moved = painted.some(({page,runs}) => {
+      const before = old.get(pageIndex(page));
+      if (!before?.length) return false;
+      const after = new Set(runs.flat().map(g => String(glyphKey(g))));
+      return before.some(key => !after.has(String(key)));
+    });
+    const lastPage = Math.max(...previous.ink.filter(([,ink]) => ink.length).map(([index]) => index));
+    const last = old.get(lastPage)?.at(-1);
+    for (const item of painted) {
+      const index = pageIndex(item.page);
+      const before = old.get(index);
+      if (!before) {
+        if (index < previous.count) item.runs = [];
+        continue;
+      }
+      const keys = new Set(before.map(String));
+      function added(g) {
+        if (keys.has(String(glyphKey(g)))) return false;
+        if (!moved || index > lastPage) return true;
+        return index === lastPage && (g.baseline > last[2] ||
+          (g.baseline === last[2] && g.left > last[0]));
+      }
+      item.runs = item.runs.map(run => run.filter(added)).filter(run => run.length);
+    }
+  }
+  function askPeer() {
+    return new Promise(resolve => {
+      const {port1,port2} = new MessageChannel();
+      port1.onmessage = e => {
+        port1.close();
+        resolve(e.data);
+      };
+      peer.postMessage("view",[port2]);
+    });
+  }
+  function pair(port) {
+    peer?.close();
+    peer = port;
+    port.onmessage = e => {
+      if (e.data === "view") e.ports[0].postMessage(viewState());
+    };
+  }
+  async function prepareLive() {
+    animation?.stop();
+    const box = scrollBox();
+    const deadline = performance.now()+1400;
+    let stable = 0;
+    while (performance.now() < deadline) {
+      const previous = await askPeer();
+      if (!previous) return false;
+      following = previous.following;
+      const empty = previous.ink.every(([,glyphs]) => !glyphs.length);
+      const moved = !empty && (box.scrollTop !== previous.top || box.scrollLeft !== previous.left);
+      if (moved) box.scrollTo(previous.left,previous.top);
+      const view = box.getBoundingClientRect();
+      const visible = pages().filter(p => {
+        const r = p.getBoundingClientRect();
+        return r.bottom > view.top && r.top < view.bottom;
+      });
+      const painted = visible.length && visible.every(p => p.width && p.offsetWidth === previous.width &&
+        p.dataset.rhwpRenderedZoom === previous.zoom);
+      const aligned = empty || (Math.abs(box.scrollTop-Math.min(previous.top,box.scrollHeight-box.clientHeight)) <= 1 &&
+        Math.abs(box.scrollLeft-Math.min(previous.left,box.scrollWidth-box.clientWidth)) <= 1);
+      stable = painted && aligned ? stable+1 : 0;
+      if (stable >= 2) {
+        return new Promise(resolve => writing({postMessage:resolve},null,previous));
+      }
+      await frameTick();
+    }
+    return false;
+  }
+  async function liveMessage(action,port) {
+    switch (action) {
+      case "start":
+        animation?.stop();
+        locked = true;
+        capture();
+        clearTimeout(safety);
+        return true;
+      case "idle":
+        for (const y of [18,30,42]) {
+          const pen = document.createElement("span");
+          pen.className = "andomi-idle";
+          pen.style.cssText = "position:absolute;z-index:10;pointer-events:none;width:2px;height:22px;background:#7533eb;left:16%;top:"+y+"%";
+          pen.animate([{opacity:1},{opacity:0}],{duration:550,iterations:Infinity,direction:"alternate"});
+          scrollBox().append(pen);
+          idle.push(pen);
+        }
+        return true;
+      case "pair":
+        pair(port);
+        return true;
+      case "prepare": return prepareLive();
+      case "settle": {
+        const start = performance.now();
+        animation?.settle();
+        while ((animation || drag || (performance.now()-wheelAt < 120 && performance.now()-start < 600))
+          && performance.now()-start < 5000) await frameTick();
+        clearIdle();
+        return true;
+      }
+      case "play": animation?.play(); return true;
+      case "still": animation?.stop(); return true;
+      case "end":
+        locked = false;
+        clearIdle();
+        peer?.close();
+        peer = null;
+        release();
+        return true;
+      default: return false;
+    }
+  }
   let savedView = null;
   let pending = null;
   let expiry;
   addEventListener("message", event => {
     if (event.source !== parent || event.origin !== "http://tauri.localhost") return;
+    if (typeof event.data === "string" && event.data.startsWith("andomi-live-") && event.ports[0]) {
+      event.stopImmediatePropagation();
+      liveMessage(event.data.slice(12),event.ports[1]).catch(() => false)
+        .then(ok => event.ports[0].postMessage(ok));
+      return;
+    }
     if (event.data === "andomi-remember-view" && event.ports[0]) {
       event.stopImmediatePropagation();
       const box = document.querySelector("#scroll-container");
@@ -401,7 +619,7 @@ if (self !== top && location.origin === "http://studio.localhost") {
           // At maximum scroll a tall window can leave a small gap above page two.
           if (before === box.scrollTop && (Math.abs(delta) <= 1 ||
               (delta > 0 && before + box.clientHeight >= box.scrollHeight - 1)) &&
-              boxes.get(body)?.length) {
+              (locked ? body.dataset.rhwpRenderedZoom : boxes.get(body)?.length)) {
             if (++stable >= 3) {
               if (event.data === "andomi-writing-body") writing(port, body);
               else port.postMessage(true);

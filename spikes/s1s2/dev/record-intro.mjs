@@ -177,12 +177,14 @@ try {
   report.items[1].after = "명";
   Object.assign(report.items[0], { after: "", before: "참석 ○○명 [확인] ○○ • 안전성 향상이 " });
   const flow = json("flow-report");
-  flow.draft.events.find(e => e.event.kind === "block").after = 2100;
+  const revisions = flow.draft.events.filter(e => e.event.kind === "rev");
+  for (const item of revisions) item.after = 130;
   const docs = async (sampleData) => {
     await page.setViewport({ width: 1280, height: 646 });
     await page.goto(host + "/docpanel.html");
     await page.evaluate((d) => Object.assign(__docStub, d), {
       agreed: true,
+      blank: read(samples+"/blank.hwpx").toString("base64"),
       flow,
       batch,
       report,
@@ -209,27 +211,26 @@ try {
   caption = "원하는 문서를 대화로 설명하세요";
   await type(flow.turns[0].text, 2);
   caption = "먼저 문서 종류를 확인하세요";
-  const reportButton = "#turn .kind:nth-child(3):enabled";
+  const reportButton = "#answer-2";
   await visible(reportButton);
   await shot(38, reportButton);
   await click(reportButton);
-  await visible("#turn .skip:enabled");
-  caption = "질문에 답하거나 모름을 선택하세요";
+  await visible("#turn .fast:enabled");
+  caption = "질문에 답하거나 아직 미정을 선택하세요";
   await type(flow.turns[2].text, 2);
-  await visible("#turn .skip:enabled");
-  await shot(30,"#turn .skip");
-  await click("#turn .skip");
-  await visible("#turn .skip:enabled");
+  await visible("#turn .fast:enabled");
+  await shot(30,"#answer-1");
+  await click("#answer-1");
+  await visible("#turn .fast:enabled");
   await type(flow.turns[4].text, 2);
   await visible("#turn .primary:enabled");
   caption = "요약을 확인하고 작성을 시작하세요";
   await shot(55, "#turn .primary");
   await click("#turn .primary");
-  await page.waitForSelector(".draft-pen:not(.idle)");
+  await visible(".live-front iframe");
   caption = "확인한 내용부터 문서에 채워집니다";
   const offset = shots.length;
-  while ((await page.$(".draft-pen:not(.idle)")) && shots.length - offset < 30) await shot(1);
-  await visible("#draft-sheet table");
+  while (shots.length - offset < 100 && await page.$(".live-front")) await shot(1);
   await shot(1);
   await page.waitForSelector("#ai[open] #chat-send:enabled", {visible:true, timeout:20000});
   caption = "완성한 문서와 한글에서 채울 칸을 확인하세요";

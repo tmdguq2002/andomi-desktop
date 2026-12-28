@@ -107,7 +107,7 @@ fn pair(v: &V) -> bool {
     v.as_array()
         .is_some_and(|a| a.len() == 2 && a[0].is_string() && a[1].is_boolean())
 }
-fn normalize(v: &mut V) {
+pub(super) fn normalize(v: &mut V) {
     match v {
         V::Object(o) => {
             for (k, value) in o {

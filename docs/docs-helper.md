@@ -307,17 +307,19 @@ enum DocOp {
 - **AI변환**(선택 버튼): 입력한 **제목 한 줄만** 보내 공문서 제목 후보 3개와 부제 후보를 받는다. 직원이 하나를 고르면 입력란에 채운다. 이후 [표지 넣기]는 똑같이 로컬에서 동작한다. 전송 계약은 §7.2와 같다(양식 ID `cover-title`).
 - **로고 자산**: 공사 공식 로고 파일은 아직 없다. 1차 빌드에는 로고를 넣지 않고, 사용자가 `%LOCALAPPDATA%\...\docs-logo.png`(PNG, 2MB 이하, 4096px 이하. 코어가 크기와 형식을 확인)를 두면 그 파일을 쓴다. 파일이 없으면 로고 체크박스를 비활성화하고 "로고 파일을 넣으면 쓸 수 있어요"를 보여 준다. `InsertPicture`에는 검증한 이 파일 경로만 넘긴다(§2.4 승인 창).
 
-## 7. AI와 문서 작성 (R29)
+## 7. AI와 문서 작성 (R33)
 
 ### 7.1 대화와 수정
 
 동의 후 첫 입력부터 AI가 문서 종류, 필요한 사실, 붙임을 한 번에 하나씩 묻는다. 질문 순서와 요약은 auc-docs 원문이 안내한다. Rust는 `skill/source/`의 SKILL.md와 참고 문서 4개를 통째로 넣고 앱에서 달라지는 절차와 서울 날짜를 덧붙인다. 대화와 작성에 같은 지시문을 쓴다. 모델이 파일을 읽거나 스크립트를 실행할 필요는 없다.
 
-[모름]과 [바로 만들기]는 일반 대화로 보낸다. “이렇게 쓰겠습니다”로 시작하는 요약을 보고 수정하거나 [이대로 만들기]로 승인한다. 버튼으로 승인하면 앱이 승인 대화를 추가해 바로 작성한다. 사용자가 대화로 승인하거나 질문 없이 작성해 달라고 하면 모델이 `[[작성]]`으로 답할 수 있다. 표시는 말풍선에 보이지 않는다.
+질문에는 선택지와 직접 입력 칸을 표시한다. 질문 끝의 `[[선택]]` 묶음은 말풍선에서 숨기고 정리한 뒤 대화 기록에 남긴다. `card`는 질문일 때만 `{topic, number, options:[{label, hint}]}`이고 요약과 작성에서는 null이다. 번호는 대화 중 질문 수로 정한다. 개인정보가 든 줄과 중복을 제외하고 2~4개를 보여 주며 첫 항목을 추천한다. 선택지가 부족하면 직접 입력만 남긴다. 첫 질문에 ①②③이 모두 있으면 기본 문서 종류 3개로 보충한다. 선택한 label이나 직접 적은 답을 일반 대화로 보낸다. 모름·아직 미정은 ○○로 남긴다.
+
+[바로 만들기]는 일반 대화로 보낸다. “이렇게 쓰겠습니다”로 시작하는 요약을 보고 수정하거나 [이대로 만들기]로 승인한다. 버튼으로 승인하면 앱이 승인 대화를 추가해 바로 작성한다. 사용자가 대화로 승인하거나 질문 없이 작성해 달라고 하면 모델이 `[[작성]]`으로 답할 수 있다. 표시는 말풍선에 보이지 않는다.
 
 작성할 때만 `[[JSON]]`을 보내 원본 스크립트용 입력과 “제가 정한 부분” 목록을 받는다. Rust가 대화에 없는 붙임을 빼고 개인정보 검사와 HWPX 생성을 수행한다. 형식·개인정보·요지 쪽 수 검사에서 실패하면 거절된 답은 제외하고 사유를 붙여 총 한 번 다시 요청한다. 두 번째 요지도 한 장을 넘으면 확인 안내와 함께 연다.
 
-ChatGPT에서는 대화 글과 검사한 작성 블록을 도착하는 대로 표시한다. 키 방식은 완성된 응답을 받는다. 완성본에서 “제가 정한 부분”, “한글에서 채울 칸”, 자료와 비교해 확인할 값을 보여 준다. 스크롤해도 타자가 이어지고 동작 줄이기 설정에서는 바로 표시한다.
+ChatGPT에서는 대화 글을 도착하는 대로 표시한다. 처음 작성할 때는 Studio 두 개를 준비해 뒤쪽에서 최신 부분 HWPX를 열고 배율과 위치를 맞춰 전환한다. Rust는 완성된 값만 검사하고 개인정보가 발견되면 갱신을 멈춘다. 재요청 때는 이전 블록 수를 따라잡을 때까지 기다린다. 부분 문서는 메모리에만 두고 완료·오류·취소·잠금·창 닫기 때 지운다. 부분 표시가 실패해도 작성은 계속한다. 편집과 저장은 `docs_draft`가 돌려준 완성본을 연 뒤에만 허용한다. 키 방식은 완성된 응답을 받는다. 완성본에서 “제가 정한 부분”, “한글에서 채울 칸”, 자료와 비교해 확인할 값을 보여 준다. 스크롤해도 타자가 이어지고 동작 줄이기 설정에서는 바로 표시한다.
 
 수정할 때 대화 기록, 마지막으로 성공한 문서 JSON 한 개와 수정 요청을 전송한다. 편집기에서 직접 바꾼 내용은 반영하지 않는다. 미저장 변경은 작성 전에 확인한다. 수정 중에는 기존 문서를 계속 보여 준다. 취소·실패하면 이전 상태와 문서를 유지한다. 대화는 화면 메모리에만 두고 [새 대화]나 잠금으로 지운다. 저장과 [JSON 가져오기]는 외부 전송 없이 동작한다.
 
@@ -326,7 +328,7 @@ ChatGPT에서는 대화 글과 검사한 작성 블록을 도착하는 대로 �
 - 사용자 결정에 따라 일정과 공문서가 이 PC의 최초 AI 동의를 공유한다. 개인정보·내부 문서·인증 정보 미포함을 체크한 뒤 동의해야 한다. 연결을 새로 저장하면 동의를 초기화하고 문서 대화를 지운다.
 - 동의 후 매번 사용자와 AI의 대화 기록을 전송한다. 문단 다듬기는 대상 문단 전체만, 표지 제목 후보는 제목 한 줄만 작성 지시와 함께 보낸다. 문단은 전후 비교 후 [바꾸기]로 적용하고 되돌릴 수 있다.
 - 설정에서 선택한 EXAONE·OpenAI·ChatGPT·Gemini·Claude 전송 경로를 사용한다. 사용자 글은 한 번에 6,000자, 대화는 80개 메시지까지다. 대화와 문서 JSON은 합쳐서 40,000자까지이며 지시문은 제외한다. 전송 전과 생성 전에 개인정보 검사를 하지만 모든 이름이나 내부 정보를 식별할 수는 없다.
-- 작성 중 단계와 경과 시간을 표시한다. 동작 줄이기에서는 커서 없이 블록을 표시한다. [대기 취소]는 늦은 응답을 무시하며 이미 보낸 내용을 회수하지 않는다.
+- 작성 중 단계와 경과 시간을 표시한다. 동작 줄이기에서는 커서 없이 부분 문서를 표시한다. [대기 취소]는 늦은 응답을 무시하며 이미 보낸 내용을 회수하지 않는다.
 
 ## 8. IPC
 
@@ -345,7 +347,9 @@ ChatGPT에서는 대화 글과 검사한 작성 블록을 도착하는 대로 �
 | docpanel | `docs_file_close` | acceptOpen | true면 열기 확정, false면 새 문서로 전환 | no_file |
 | docpanel | `docs_file_save` | data, format, saveAs | {name, format} | cancelled, same_file, file_changed, save_failed |
 | docpanel | `docs_ai_consent` | agreed (false 조회, true 저장) | agreed, destination | storage_error |
-| docpanel | `docs_chat` | id (UUID), state (처음 null), text | {state, reply, next (ask, confirm, write), kinds, notice (privacy 또는 빈 문자열)} | invalid_input, consent_required, auc_privacy, chat_limit, cancelled |
+| docpanel | `docs_chat` | id (UUID), state (처음 null), text | {state, reply, next (ask, confirm, write), card, notice (privacy 또는 빈 문자열)} | invalid_input, consent_required, auc_privacy, chat_limit, cancelled |
+| docpanel | `docs_live_warm` | 없음 | 빈 보고서 A형 골격(Base64 HWPX) | locked, auc_json |
+| docpanel | `docs_draft_view` | id, after (처음 0) | {rev, data, start} 또는 null. 현재 작성에서 after보다 새 문서가 없거나 렌더 실패 시 null | locked |
 | docpanel | `docs_draft` | id (UUID), state, text (첫 작성 null, 수정 요청 문자열) | {state, document, data (Base64 HWPX), start (A형 {section:0, paragraph:1}, B형 {section:1, paragraph:0}, 그 외 null), notes {decided, fill}} | invalid_input, consent_required, auc_json, auc_privacy, chat_limit, cancelled |
 | docpanel | `docs_ai_send` | templateId (polish), fields, selection | {replacement} | consent_required, auc_privacy, busy, invalid_response |
 | docpanel | `docs_ai_cancel()` | - | `ok` | - |
@@ -368,7 +372,7 @@ type Status = {
 | 이벤트 | 대상 | 본문 |
 |---|---|---|
 | `docs://chat` | docpanel | id, seq, kind (text), text. 현재 요청의 새 순번만 표시하고 완료되면 reply로 교체한다. |
-| `docs://draft` | docpanel | id, seq, kind. stage는 thinking·writing·rendering, block은 path·role과 runs 또는 header·rows, restart는 작성 재시도다. 현재 요청에서 순번이 증가한 이벤트만 미리 보기에 쓴다. |
+| `docs://draft` | docpanel | id, seq, kind. stage는 thinking·writing·rendering, rev는 1부터 증가하는 부분 문서 번호, restart는 작성 재시도다. 재시도해도 번호는 증가한다. 이벤트에는 문서 내용이 없다. |
 | `docs://status` | docpanel | `Status`. 창 재활성화와 키 상태 변경 시 |
 | `docs://cleared` | docpanel | 없음. §3.1의 지우기가 일어났을 때 입력란·대화·응답을 비운다 |
 | `docs://close` | docpanel | 창 닫기 요청. 저장하지 않은 변경을 확인한다 |

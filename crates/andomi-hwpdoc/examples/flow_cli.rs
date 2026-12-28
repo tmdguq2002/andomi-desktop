@@ -18,6 +18,17 @@ fn run(q: V) -> Result<V, &'static str> {
         "chat" => flow::chat(state, text).map(V::Array),
         "chat_accept" => flow::accept(state, text, reply()?),
         "draft" => flow::draft(state, text, code).map(V::Array),
+        "draft_view" => {
+            let mut stream = BlockStream::default();
+            stream.push(reply()?);
+            let Some(doc) = stream.document() else {
+                return Ok(V::Null);
+            };
+            let out = q["out"].as_str().ok_or("invalid_input")?;
+            let (bytes, start) = flow::preview(state, doc, stream.done())?;
+            std::fs::write(out, bytes).map_err(|_| "write")?;
+            Ok(json!({"data":out,"start":start}))
+        }
         "draft_accept" => {
             let out = q["out"].as_str().ok_or("invalid_input")?;
             let mut bytes = vec![];
@@ -32,7 +43,7 @@ fn run(q: V) -> Result<V, &'static str> {
             let mut stream = BlockStream::default();
             result["firstBlock"] = json!(q["deltas"].as_array().and_then(|a| a
                 .iter()
-                .position(|v| !stream.push(v.as_str().unwrap_or_default()).is_empty())));
+                .position(|v| stream.push(v.as_str().unwrap_or_default()))));
             Ok(result)
         }
         _ => Err("invalid_input"),

@@ -466,6 +466,8 @@ fn main() {
             docs_helper::docs_ai_consent,
             docs_helper::docs_chat,
             docs_helper::docs_draft,
+            docs_helper::docs_draft_view,
+            docs_helper::docs_live_warm,
             docs_helper::docs_ai_send,
             docs_helper::docs_ai_cancel,
             docs_helper::docs_close,

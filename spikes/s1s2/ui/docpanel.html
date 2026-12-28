@@ -6,7 +6,6 @@
     <title>안도미 · 공문서 도우미</title>
     <link rel="stylesheet" href="docpanel.css" />
     <link rel="stylesheet" href="progress.css">
-    <link rel="stylesheet" href="draft-sheet.css">
     <script src="docpanel.js" type="module"></script>
   </head>
   <body>
@@ -93,9 +92,11 @@
       <p class="note"><strong id="ai-provider"></strong> 요지·공문·보고서에 담을 내용을 알려 주세요. 개인정보·내부 문서·인증 정보는 입력하지 마세요.</p>
       <label><input type="checkbox" id="chat-motion"> 작성 모션 보기 <small id="motion-note" hidden>Windows 애니메이션 효과가 꺼져 있어 꺼 두었어요</small></label>
       <div id="chat-log" role="log" aria-label="문서 작성 대화"></div>
-      <div id="turn" aria-live="polite" hidden></div>
+      <div class="question-actions">
+        <div id="turn" aria-live="polite" hidden></div>
+      </div>
       <form id="ai-form" autocomplete="off">
-        <textarea id="chat-input" aria-label="작성 또는 수정 요청" rows="3" maxlength="6000"
+        <textarea title="Win+H를 누르면 말로 입력할 수 있어요" id="chat-input" aria-label="작성 또는 수정 요청" rows="3" maxlength="6000"
           placeholder="어제 회의 결과보고서를 만들어 줘. 안건은… (Shift+Enter로 줄 바꿈)"></textarea>
         <p class="note">수정은 마지막 AI 작성본을 기준으로 해요. 편집기에서 직접 고친 내용은 전송하지 않아요.</p>
         <div class="actions">
