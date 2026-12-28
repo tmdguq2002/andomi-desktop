@@ -31,10 +31,12 @@ const LABEL: &str = "docpanel";
 #[derive(Default)]
 struct Consent {
     epoch: u64,
+    displayed: Option<(trial_ai::Provider, bool)>,
 }
 impl Consent {
     fn cancel(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
+        self.displayed = None;
     }
     fn current(&self, epoch: u64) -> Result<()> {
         if self.epoch == epoch {
@@ -226,7 +228,10 @@ fn status(app: &AppHandle) -> Value {
     let file = lock(&p.opened)
         .as_ref()
         .map(|o| json!({"name":o.name,"format":o.format.as_str()}));
-    json!({"ai":if app.state::<AiState>().has_key(){"saved"}else{"none"},
+    let route = app.state::<AiState>().provider();
+    let recovery = route == Err("gpt_storage");
+    let provider = route.ok();
+    json!({"provider":provider,"recovery":recovery,"ai":if recovery || provider.is_some(){"saved"}else{"none"},
         "rules":p.rules(app).source,"file":file})
 }
 fn refresh(app: &AppHandle) {
@@ -445,15 +450,39 @@ pub async fn docs_file_save(
 }
 #[tauri::command]
 pub async fn docs_ai_consent(win: WebviewWindow, agreed: bool) -> Result<Value> {
-    authorize(&win)?;
+    let panel = authorize(&win)?;
     let settings = win.state::<Settings>();
-    let prefs = if agreed {
-        settings.update(|p| p.ai_consent = true)?
+    let ai = win.state::<AiState>();
+    let (provider, recovery) = match ai.provider() {
+        Err("gpt_storage") => (ai.saved_provider()?, true),
+        route => (route?, false),
+    };
+    {
+        let mut consent = lock(&panel.consent);
+        if agreed && consent.displayed != Some((provider, recovery)) {
+            return Err("provider_mismatch");
+        }
+        consent.displayed = Some((provider, recovery));
+    }
+    let allowed = if agreed {
+        if recovery {
+            // The recovery prompt explicitly asks to disconnect the damaged
+            // local login. The account store checks again under its write lock.
+            crate::account::disconnect_unreadable()?;
+            ai.clear();
+            refresh(win.app_handle());
+        }
+        if ai.provider()? != provider {
+            return Err("provider_mismatch");
+        }
+        settings.update(|p| p.set_ai_consent(Some(provider)))?;
+        lock(&panel.consent).displayed = Some((provider, false));
+        true
     } else {
-        settings.get()
+        !recovery && ai.consented(&settings, provider)?
     };
     Ok(
-        json!({"agreed":prefs.ai_consent,"destination":win.state::<AiState>().provider().destination()}),
+        json!({"agreed":allowed,"provider":provider,"recovery":recovery && !agreed,"destination":provider.destination()}),
     )
 }
 
@@ -476,21 +505,28 @@ struct Session {
 impl Session {
     fn begin(win: &WebviewWindow) -> Result<Self> {
         let p = authorize(win)?;
-        let epoch = lock(&p.consent).epoch;
+        let (epoch, provider) = {
+            let consent = lock(&p.consent);
+            let Some((provider, false)) = consent.displayed else {
+                return Err("consent_required");
+            };
+            (consent.epoch, provider)
+        };
         let session = Self {
             app: win.app_handle().clone(),
             epoch,
-            provider: win.state::<AiState>().provider(),
+            provider,
         };
         session.check()?;
         Ok(session)
     }
     fn check(&self) -> Result<()> {
-        if !self.app.state::<Settings>().get().ai_consent {
+        if !self
+            .app
+            .state::<AiState>()
+            .consented(&self.app.state::<Settings>(), self.provider)?
+        {
             return Err("consent_required");
-        }
-        if self.app.state::<AiState>().provider() != self.provider {
-            return Err("cancelled");
         }
         lock(&panel(&self.app).consent).current(self.epoch)
     }

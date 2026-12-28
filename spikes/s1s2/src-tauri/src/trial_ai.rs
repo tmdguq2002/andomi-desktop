@@ -9,7 +9,7 @@ use std::{io::Read, sync::Mutex, time::Duration};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use zeroize::Zeroizing;
 
-#[derive(Clone, Copy, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     #[default]
@@ -22,6 +22,31 @@ pub enum Provider {
 impl Provider {
     fn account(self) -> bool {
         matches!(self, Self::Chatgpt)
+    }
+
+    // A saved API key is only eligible when there is no ChatGPT session.
+    // A missing or expired token for an explicit ChatGPT selection never
+    // authorizes falling back to an API key.
+    fn effective(
+        self,
+        verify: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<Self, &'static str> {
+        if self.account() {
+            return Ok(self);
+        }
+        match verify() {
+            Ok(()) => Ok(Self::Chatgpt),
+            Err("gpt_login") => Ok(self),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn check_login(self) -> Result<(), &'static str> {
+        if self.effective(crate::account::verify)? == self {
+            Ok(())
+        } else {
+            Err("provider_mismatch")
+        }
     }
 
     pub fn destination(self) -> &'static str {
@@ -233,7 +258,11 @@ struct Session {
     key: Option<Zeroizing<String>>,
     retired_login: bool,
     generation: u64,
-    busy: bool,
+    // Pin the active route. SIWC holds its store lock while streaming, so
+    // progress and cancellation checks must not reopen the account store.
+    active_route: Option<(u64, Provider)>,
+    // A fresh IPC call (including a manual retry) must not restart the burst.
+    limited_until: Option<(Provider, std::time::Instant, &'static str)>,
 }
 
 /// IPC error code plus, for credential failures, the event and Win32 number
@@ -276,6 +305,7 @@ fn valid(key: &str) -> bool {
 
 pub struct AiState {
     store: Box<dyn KeyStore>,
+    verify_account: fn() -> Result<(), &'static str>,
     session: Mutex<Session>,
     /// A key check is on the network; a second save waits for it.
     verifying: AtomicBool,
@@ -295,6 +325,7 @@ impl AiState {
     pub(crate) fn with_store(store: Box<dyn KeyStore>) -> Self {
         Self {
             store,
+            verify_account: crate::account::verify,
             session: Mutex::new(Session::default()),
             verifying: AtomicBool::new(false),
         }
@@ -331,13 +362,47 @@ impl AiState {
         Ok(session.key.is_some())
     }
 
-    pub fn provider(&self) -> Provider {
-        let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
-        if self.load(&mut s).unwrap_or(false) {
-            s.provider
-        } else {
-            Provider::Exaone
+    pub fn saved_provider(&self) -> Result<Provider, &'static str> {
+        let mut s = self.session.lock().map_err(|_| "storage_error")?;
+        if !self.load(&mut s).map_err(|f| f.code)? {
+            return Err("invalid_key");
         }
+        Ok(s.provider)
+    }
+
+    pub fn consented(&self, settings: &Settings, provider: Provider) -> Result<bool, &'static str> {
+        if self.provider()? != provider {
+            return Err("provider_mismatch");
+        }
+        Ok(settings.get().allows(provider, self.saved_provider()?))
+    }
+
+    pub fn provider(&self) -> Result<Provider, &'static str> {
+        let mut s = self.session.lock().map_err(|_| "storage_error")?;
+        if !self.load(&mut s).map_err(|f| f.code)? {
+            return Err("invalid_key");
+        }
+        if let Some((generation, route)) = s.active_route {
+            if generation == s.generation {
+                return Ok(route);
+            }
+        }
+        s.provider.effective(self.verify_account)
+    }
+    pub(crate) fn select_chatgpt(&self) -> Result<(), &'static str> {
+        self.register(Provider::Chatgpt, ACCOUNT.into(), |_| {
+            (self.verify_account)()
+        })
+        .map_err(|_| "gpt_switch")?;
+        // Discard the cached marker so verification reads Credential Manager.
+        let mut session = self.session.lock().map_err(|_| "gpt_switch")?;
+        session.key = None;
+        if !self.load(&mut session).map_err(|_| "gpt_switch")?
+            || session.provider != Provider::Chatgpt
+        {
+            return Err("gpt_switch");
+        }
+        Ok(())
     }
     fn status(&self) -> Result<&'static str, Fault> {
         let mut session = self.session.lock().map_err(|_| "storage_error")?;
@@ -440,21 +505,46 @@ impl AiState {
             return Err("cancelled".into());
         }
         let mut session = self.session.lock().map_err(|_| "storage_error")?;
-        if session.busy {
+        if session.active_route.is_some() {
             return Err("busy".into());
         }
         if !self.load(&mut session)? {
             return Err("invalid_key".into());
         }
-        session.busy = true;
+        let route = session.provider.effective(self.verify_account)?;
+        if let Some((provider, until, code)) = session.limited_until {
+            if route == provider && std::time::Instant::now() < until {
+                return Err(code.into());
+            }
+        }
+        session.active_route = Some((session.generation, route));
         Ok(session.generation)
     }
 
     fn finish(&self, generation: u64, reply: Chat) -> Chat {
         let mut session = self.session.lock().map_err(|_| "storage_error")?;
-        session.busy = false;
+        let active = session.active_route.take();
         if generation != session.generation {
             return Err("cancelled");
+        }
+        if let (Some((_, provider)), Err(code)) = (active, &reply) {
+            if matches!(
+                *code,
+                "gpt_limit"
+                    | "openai_limit"
+                    | "openai_quota"
+                    | "exaone_limit"
+                    | "exaone_day_limit"
+                    | "gemini_limit"
+                    | "claude_limit"
+                    | "ai_unavailable"
+            ) {
+                session.limited_until = Some((
+                    provider,
+                    std::time::Instant::now() + Duration::from_secs(15),
+                    code,
+                ));
+            }
         }
         if let (Some(key), Ok(answer)) = (&session.key, &reply) {
             if answer.contains(key.as_str()) {
@@ -482,19 +572,19 @@ fn verdict(code: u16) -> Result<(), &'static str> {
     }
 }
 
-/// One minimal request with the candidate key over the same fixed HTTPS
-/// route as every other request: no redirects, no retries, time limits.
-fn verify_online(provider: Provider, key: &str) -> Result<(), &'static str> {
-    let response = provider
-        .request(
-            &client(VERIFY).map_err(crate::ai_http::transport)?,
-            key,
-            &single(PROMPT),
-            "",
-            VERIFY,
-        )
-        .send()
-        .map_err(crate::ai_http::transport)?;
+/// Minimal request with the candidate key over the same fixed HTTPS
+/// route as every other request: no redirects, bounded retries.
+fn verify_online(app: &AppHandle, provider: Provider, key: &str) -> Result<(), &'static str> {
+    let request = provider.request(
+        &client(VERIFY).map_err(crate::ai_http::transport)?,
+        key,
+        &single(PROMPT),
+        "",
+        VERIFY,
+    );
+    let response = crate::ai_http::limited(request, provider, "verify", || true, &|ms| {
+        retry_event(app, Kind::Standard, ms)
+    })?;
     if let Err(error) = verdict(response.status().as_u16()) {
         crate::ai_http::error_body(response);
         return Err(error);
@@ -514,7 +604,7 @@ pub async fn ai_provider(
     state: State<'_, AiState>,
 ) -> Result<Provider, &'static str> {
     authorize(&win)?;
-    Ok(state.provider())
+    state.provider()
 }
 #[tauri::command]
 pub async fn exaone_key_save(win: WebviewWindow, key: String, provider: Provider) -> Reply {
@@ -523,9 +613,9 @@ pub async fn exaone_key_save(win: WebviewWindow, key: String, provider: Provider
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AiState>();
         if provider.account() {
-            state.register(provider, ACCOUNT.into(), |_| crate::account::verify())
+            state.select_chatgpt().map(|_| "saved").map_err(Fault::from)
         } else if provider == Provider::Exaone {
-            state.register(provider, key, |key| verify_online(provider, key))
+            state.register(provider, key, |key| verify_online(&handle, provider, key))
         } else {
             Err("invalid_input".into())
         }
@@ -538,16 +628,28 @@ pub async fn exaone_key_save(win: WebviewWindow, key: String, provider: Provider
         }
     }
     let result = result.map_err(|f| f.report(win.app_handle()))?;
-    win.state::<Settings>().record(|p| p.ai_consent = false);
+    win.state::<Settings>().record(|p| p.set_ai_consent(None));
     crate::docs_helper::clear(win.app_handle());
     Ok(result)
 }
 
 #[tauri::command]
-pub async fn exaone_key_delete(win: WebviewWindow, state: State<'_, AiState>) -> Reply {
+pub async fn exaone_key_delete(
+    win: WebviewWindow,
+    state: State<'_, AiState>,
+    provider: Option<Provider>,
+) -> Reply {
     authorize(&win)?;
     crate::trial::lock_session(win.app_handle());
     crate::docs_helper::dismiss(win.app_handle());
+    // Disconnecting a preferred login must not erase a dormant API key.
+    if provider == Some(Provider::Chatgpt) {
+        let mut session = state.session.lock().map_err(|_| "storage_error")?;
+        if state.load(&mut session).map_err(|f| f.code)? && !session.provider.account() {
+            session.key = None;
+            return Ok("none");
+        }
+    }
     state.delete().map_err(|f| f.report(win.app_handle()))
 }
 
@@ -795,13 +897,29 @@ fn budget(message: &[Value], limits: Limits) -> Result<(), &'static str> {
     }
     Ok(())
 }
-fn probe(ai: &AiState, generation: u64, call: Call, active: impl Fn() -> bool) -> Chat {
+fn retry_event(app: &AppHandle, kind: Kind, ms: u64) {
+    use tauri::{Emitter, EventTarget};
+    let label = if matches!(kind, Kind::Standard) {
+        "trial"
+    } else {
+        "docpanel"
+    };
+    let _ = app.emit_to(EventTarget::webview_window(label), "ai://retry", ms);
+}
+fn probe(
+    app: &AppHandle,
+    ai: &AiState,
+    generation: u64,
+    call: Call,
+    active: impl Fn() -> bool,
+) -> Chat {
     let Call {
         message,
         instructions,
         limits,
         mut on_text,
     } = call;
+    let progress = |ms| retry_event(app, limits.kind, ms);
     let message = &message;
     budget(message, limits)?;
     let (provider, request) = {
@@ -816,7 +934,8 @@ fn probe(ai: &AiState, generation: u64, call: Call, active: impl Fn() -> bool) -
                 validate_input(content, key, limits)?
             }
         }
-        if session.provider.account() {
+        let (_, route) = session.active_route.ok_or("cancelled")?;
+        if route.account() {
             drop(session);
             return crate::account::send(
                 crate::account::Request {
@@ -824,6 +943,7 @@ fn probe(ai: &AiState, generation: u64, call: Call, active: impl Fn() -> bool) -
                     instructions: &instructions,
                     max: limits.bytes,
                     idle_seconds: limits.seconds,
+                    progress: &progress,
                     on_text: &mut on_text,
                 },
                 || active() && ai.session.lock().is_ok_and(|s| s.generation == generation),
@@ -831,40 +951,26 @@ fn probe(ai: &AiState, generation: u64, call: Call, active: impl Fn() -> bool) -
         }
         let client = client(limits).map_err(crate::ai_http::transport)?;
         (
-            session.provider,
-            session
-                .provider
-                .request(&client, key, message, &instructions, limits),
+            route,
+            route.request(&client, key, message, &instructions, limits),
         )
     };
     if !active() {
         return Err("cancelled");
     }
-    let again = matches!(limits.kind, Kind::Standard)
-        .then(|| request.try_clone())
-        .flatten();
-    let started = std::time::Instant::now();
-    let mut response = crate::ai_http::send(request)?;
-    if !matches!(limits.kind, Kind::Standard) {
-        crate::ai_http::timing("key_headers", started);
-    }
-    let header = response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok());
-    if let (Some(wait), Some(again)) = (short_wait(response.status().as_u16(), header), again) {
-        crate::ai_http::error_body(response);
-        std::thread::sleep(wait);
-        let session = ai.session.lock().map_err(|_| "storage_error")?;
-        if generation != session.generation {
-            return Err("cancelled");
-        }
-        drop(session);
-        if !active() {
-            return Err("cancelled");
-        }
-        response = again.send().map_err(crate::ai_http::transport)?;
-    }
+    let stage = match limits.kind {
+        Kind::Standard => "standard",
+        Kind::Chat => "chat",
+        Kind::Draft => "draft",
+        Kind::Polish => "polish",
+    };
+    let response = crate::ai_http::limited(
+        request,
+        provider,
+        stage,
+        || active() && ai.session.lock().is_ok_and(|s| s.generation == generation),
+        &progress,
+    )?;
     let status = response.status().as_u16();
     if let Err(error) = reply_status(status) {
         crate::ai_http::error_body(response);
@@ -878,14 +984,6 @@ fn probe(ai: &AiState, generation: u64, call: Call, active: impl Fn() -> bool) -
         }
         crate::ai_http::log(status, error, &id)
     })
-}
-
-/// A 429 whose `Retry-After` asks for at most 5 seconds is sent once more:
-/// the server says when it will accept the request, and the user would
-/// otherwise just press the button again. Longer or missing waits are shown.
-fn short_wait(status: u16, retry_after: Option<&str>) -> Option<Duration> {
-    let seconds: u64 = retry_after?.trim().parse().ok()?;
-    (status == 429 && seconds <= 5).then(|| Duration::from_secs(seconds.max(1)))
 }
 
 async fn send(
@@ -948,7 +1046,13 @@ async fn transmit(
 ) -> Chat {
     let generation = state.begin(confirmed).map_err(|f| f.report(&handle))?;
     let result = tauri::async_runtime::spawn_blocking(move || {
-        probe(&handle.state::<AiState>(), generation, call, active)
+        probe(
+            &handle,
+            &handle.state::<AiState>(),
+            generation,
+            call,
+            active,
+        )
     })
     .await
     .unwrap_or(Err("connection"));
@@ -964,7 +1068,7 @@ pub async fn exaone_schedule(
     provider: Provider,
 ) -> Result<Draft, &'static str> {
     authorize(&win)?;
-    if !settings.get().ai_consent {
+    if !state.consented(&settings, provider)? {
         return Err("consent_required");
     }
     if message.trim().is_empty() || message.chars().count() > 200 {
@@ -980,7 +1084,7 @@ pub async fn exaone_schedule(
         &state,
         true,
         Call::plain(prompt, EXTRACT),
-        move || handle.state::<AiState>().provider() == provider,
+        move || handle.state::<AiState>().provider() == Ok(provider),
     )
     .await?;
     assist::parse_draft(&text, now.date()).ok_or("schedule_unclear")
@@ -989,10 +1093,11 @@ pub async fn exaone_schedule(
 #[tauri::command]
 pub async fn ai_consent_status(
     win: WebviewWindow,
+    provider: Provider,
     settings: State<'_, Settings>,
 ) -> Result<bool, &'static str> {
     authorize(&win)?;
-    Ok(settings.get().ai_consent)
+    win.state::<AiState>().consented(&settings, provider)
 }
 
 /// Stores the one-time AI consent. Only `agreed: true` (the checked box)
@@ -1000,6 +1105,7 @@ pub async fn ai_consent_status(
 #[tauri::command]
 pub async fn ai_consent_save(
     win: WebviewWindow,
+    provider: Provider,
     settings: State<'_, Settings>,
     agreed: bool,
 ) -> Result<bool, &'static str> {
@@ -1007,8 +1113,11 @@ pub async fn ai_consent_save(
     if !agreed {
         return Err("cancelled");
     }
+    if win.state::<AiState>().provider()? != provider {
+        return Err("provider_mismatch");
+    }
     settings
-        .update(|p| p.ai_consent = true)
+        .update(|p| p.set_ai_consent(Some(provider)))
         .map(|p| p.ai_consent)
 }
 
@@ -1107,8 +1216,15 @@ mod tests {
         assert_eq!(state.finish(ticket, Ok("old".into())), Err("cancelled"));
     }
 
+    // Unit tests must not read a developer's real ChatGPT credentials.
+    fn test_state(store: Box<dyn KeyStore>) -> AiState {
+        let mut state = AiState::with_store(store);
+        state.verify_account = || Err("gpt_login");
+        state
+    }
+
     fn memory() -> AiState {
-        AiState::with_store(Box::new(MemoryStore::default()))
+        test_state(Box::new(MemoryStore::default()))
     }
 
     fn code<T>(result: Result<T, Fault>) -> Result<T, &'static str> {
@@ -1172,7 +1288,7 @@ mod tests {
     #[test]
     fn key_is_checked_before_it_is_stored() {
         let store = MemoryStore::default();
-        let state = AiState::with_store(Box::new(store.clone()));
+        let state = test_state(Box::new(store.clone()));
         let mut seen = String::new();
         let rejected = state.save_checked(" bad-key ".into(), |k| {
             seen = k.to_owned();
@@ -1222,7 +1338,7 @@ mod tests {
     }
 
     #[test]
-    fn schedule_reply_shape_and_retry_delay() {
+    fn schedule_reply_shape() {
         let draft = assist::parse_draft(
             r#"{"intent":"schedule","title":"회의","date":"2026-12-22","start":"13:00"}"#,
             jiff::civil::date(2026, 12, 19),
@@ -1232,23 +1348,12 @@ mod tests {
             serde_json::to_value(draft).unwrap(),
             json!({"title":"회의","date":"2026-12-22","start":"13:00","end":null,"allDay":false})
         );
-        let s = Some;
-        assert_eq!(short_wait(429, s("2")), Some(Duration::from_secs(2)));
-        assert_eq!(short_wait(429, s("0")), Some(Duration::from_secs(1)));
-        for (status, header) in [
-            (429, s("6")),
-            (429, None),
-            (429, s("Wed, 21 Oct 2026 07:28:00 GMT")),
-            (503, s("1")),
-        ] {
-            assert_eq!(short_wait(status, header), None);
-        }
     }
 
     #[test]
     fn saved_key_survives_restart_and_lock() {
         let store = MemoryStore::default();
-        let first = AiState::with_store(Box::new(store.clone()));
+        let first = test_state(Box::new(store.clone()));
         assert_eq!(code(first.status()), Ok("none"));
         assert_eq!(code(first.save(" mock-key-1 ".into())), Ok("saved"));
         assert_eq!(
@@ -1257,7 +1362,7 @@ mod tests {
         );
 
         // A new process reads the stored key without asking again.
-        let second = AiState::with_store(Box::new(store.clone()));
+        let second = test_state(Box::new(store.clone()));
         assert!(second.session.lock().unwrap().key.is_none());
         assert_eq!(code(second.status()), Ok("saved"));
         assert!(second.has_key());
@@ -1274,10 +1379,7 @@ mod tests {
         assert_eq!(code(second.delete()), Ok("none"));
         assert!(store.read().unwrap().is_none());
         assert_eq!(code(second.status()), Ok("none"));
-        assert_eq!(
-            code(AiState::with_store(Box::new(store)).status()),
-            Ok("none")
-        );
+        assert_eq!(code(test_state(Box::new(store)).status()), Ok("none"));
         // Deleting a missing key succeeds.
         assert_eq!(code(second.delete()), Ok("none"));
     }
@@ -1285,7 +1387,7 @@ mod tests {
     #[test]
     fn credential_failures_keep_the_previous_state() {
         // Write failure with nothing stored: still none, no memory fallback.
-        let state = AiState::with_store(Box::new(FailingStore {
+        let state = test_state(Box::new(FailingStore {
             write: true,
             ..Default::default()
         }));
@@ -1299,7 +1401,7 @@ mod tests {
         // Write failure over a saved key: the old key stays in use.
         let inner = MemoryStore::default();
         inner.write("old-key").unwrap();
-        let state = AiState::with_store(Box::new(FailingStore {
+        let state = test_state(Box::new(FailingStore {
             inner: inner.clone(),
             write: true,
             ..Default::default()
@@ -1324,7 +1426,7 @@ mod tests {
         );
 
         // Read failure: status reports it, requests do not start.
-        let state = AiState::with_store(Box::new(FailingStore {
+        let state = test_state(Box::new(FailingStore {
             read: true,
             ..Default::default()
         }));
@@ -1338,13 +1440,55 @@ mod tests {
         // Delete failure is reported; the cache is gone either way.
         let inner = MemoryStore::default();
         inner.write("old-key").unwrap();
-        let state = AiState::with_store(Box::new(FailingStore {
+        let state = test_state(Box::new(FailingStore {
             inner,
             delete: true,
             ..Default::default()
         }));
         assert_eq!(code(state.delete()), Err("credential_error"));
         assert!(state.session.lock().unwrap().key.is_none());
+    }
+
+    #[test]
+    fn old_openai_key_and_login_use_the_same_route_for_display_and_send() {
+        let mut state = memory();
+        state.store.write(r#""openai" legacy-key"#).unwrap();
+        assert!(state.provider() == Ok(Provider::Openai));
+        let generation = state.begin(true).unwrap();
+        assert_eq!(
+            state.finish(generation, Err("openai_limit")),
+            Err("openai_limit")
+        );
+        for _ in 0..4 {
+            assert_eq!(code(state.begin(true)), Err("openai_limit"));
+        }
+
+        // The API cooldown must not block a subsequent ChatGPT request.
+        state.verify_account = || Ok(());
+        assert!(state.provider() == Ok(Provider::Chatgpt));
+        let generation = state.begin(true).unwrap();
+        state.verify_account = || Err("busy");
+        assert!(state.provider() == Ok(Provider::Chatgpt));
+        assert!(
+            state.session.lock().unwrap().active_route == Some((generation, Provider::Chatgpt))
+        );
+        assert_eq!(state.finish(generation, Err("gpt_login")), Err("gpt_login"));
+        assert!(state.provider() == Err("busy"));
+    }
+
+    #[test]
+    fn login_takes_precedence_over_legacy_keys() {
+        for saved in [
+            Provider::Openai,
+            Provider::Exaone,
+            Provider::Gemini,
+            Provider::Claude,
+        ] {
+            assert!(saved.effective(|| Ok(())) == Ok(Provider::Chatgpt));
+            assert!(saved.effective(|| Err("gpt_login")) == Ok(saved));
+            assert!(saved.effective(|| Err("storage_error")) == Err("storage_error"));
+        }
+        assert!(Provider::Chatgpt.effective(|| Err("gpt_login")) == Ok(Provider::Chatgpt));
     }
 
     #[test]
@@ -1355,7 +1499,7 @@ mod tests {
             .register(provider, ACCOUNT.into(), |_| Ok(()))
             .unwrap();
         state.clear();
-        assert!(state.provider() == provider);
+        assert!(state.provider() == Ok(provider));
         assert!(state.has_key());
         state.delete().unwrap();
         assert!(!state.has_key());
@@ -1380,7 +1524,7 @@ mod tests {
                 .register(provider, "dummy".into(), |_| Ok(()))
                 .unwrap();
             state.clear();
-            assert!(state.provider() == provider);
+            assert!(state.provider() == Ok(provider));
             let body = if provider == Provider::Claude {
                 json!({"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]})
             } else {
@@ -1403,7 +1547,7 @@ mod tests {
         for stored in ["", "PENDING_USER_INPUT", "a b", "키", &"a".repeat(1025)] {
             let store = MemoryStore::default();
             store.write(stored).unwrap();
-            let state = AiState::with_store(Box::new(store.clone()));
+            let state = test_state(Box::new(store.clone()));
             assert_eq!(code(state.status()), Ok("none"));
             assert_eq!(code(state.begin(true)), Err("invalid_key"));
             // Left in place until the next save replaces it.

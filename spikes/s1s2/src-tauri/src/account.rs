@@ -1,6 +1,7 @@
 mod siwc;
-use crate::trial_ai::Provider;
+use crate::trial_ai::{AiState, Provider};
 use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::Manager;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -34,10 +35,23 @@ pub async fn account_action(
     CANCEL.store(false, Ordering::Release);
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
-        if provider != Provider::Chatgpt {
+        if provider != Provider::Chatgpt || !matches!(action.as_str(), "login" | "logout") {
             return Err("invalid_input");
         }
-        siwc::action(&action)
+        let result = siwc::action(&action);
+        let app = win.app_handle();
+        let state = app.state::<AiState>();
+        let switched = match action.as_str() {
+            "login" if result.is_ok() => state.select_chatgpt(),
+            // Local tokens have already been removed if server revocation failed.
+            "logout" if matches!(result, Ok(()) | Err("gpt_revoke")) => result,
+            _ => return result,
+        };
+        state.clear();
+        app.state::<crate::prefs::Settings>()
+            .record(|p| p.set_ai_consent(None));
+        crate::docs_helper::clear(app);
+        switched
     })
     .await
     .map_err(|_| "connection")?
@@ -53,6 +67,10 @@ pub fn chatgpt_connected(win: tauri::WebviewWindow) -> Result<bool> {
     }
 }
 
+pub(crate) fn disconnect_unreadable() -> Result<()> {
+    siwc::action("disconnect_unreadable")
+}
+
 pub fn verify() -> Result<()> {
     siwc::verify()
 }
@@ -62,6 +80,7 @@ pub(crate) struct Request<'a> {
     pub instructions: &'a str,
     pub max: usize,
     pub idle_seconds: u64,
+    pub progress: &'a dyn Fn(u64),
     pub on_text: &'a mut dyn FnMut(&str),
 }
 pub(crate) fn send(request: Request<'_>, active: impl Fn() -> bool) -> Result<String> {

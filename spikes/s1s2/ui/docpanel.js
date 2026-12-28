@@ -30,16 +30,24 @@ const errors = {
   cancelled: "보내지 않았어요.",
   busy: "다른 작업을 처리 중이에요. 잠시 후 다시 시도하세요.",
   locked: "요청이 거부됐어요. 공문서 도우미를 닫고 말풍선에서 다시 열어 주세요.",
+  gpt_storage: "ChatGPT 연결 정보를 읽을 수 없습니다. 설정에서 ChatGPT로 다시 로그인하거나 이 PC의 ChatGPT 연결을 해제하세요.",
   gpt_login: "ChatGPT 인증을 확인할 수 없습니다. 같은 계정으로 다시 로그인하세요.",
   gpt_plan: "이 계정이나 워크스페이스에서 ChatGPT 요금제를 사용할 수 없습니다. 요금제와 사용 권한을 확인하세요.",
   gpt_limit: "ChatGPT 사용 한도에 도달했습니다. ChatGPT 설정에서 사용량과 앱별 한도를 확인하세요.",
   invalid_key: "안도미 설정에서 AI 연결을 확인하세요.",
   authentication: "AI 서비스 인증에 실패했어요. 발급받은 키를 확인하세요.",
-  rate_limit: "요청이 잠시 많습니다. 몇 초 뒤 다시 시도하세요.",
+  provider_mismatch: "전송 대상이 바뀌어 요청을 중단했습니다. 현재 AI 연결을 확인하고 다시 보내세요.",
+  exaone_day_limit: "EXAONE 하루 호출 한도에 도달했습니다. 한도가 초기화된 뒤 다시 시도하세요.",
+  exaone_limit: "EXAONE 호출 한도에 도달했습니다. 이용량을 확인한 뒤 다시 시도하세요.",
+  openai_quota: "OpenAI API 잔액이나 사용 한도를 확인하세요. ChatGPT 구독과 별도입니다.",
+  openai_limit: "OpenAI API 호출 한도에 도달했습니다. ChatGPT 구독과 별도입니다.",
+  gemini_limit: "Gemini API 호출 한도에 도달했습니다.",
+  claude_limit: "Claude API 호출 한도에 도달했습니다.",
+  rate_limit: "AI 서버가 혼잡합니다. 잠시 후 다시 시도하세요.",
   connection: "AI 서버에 접속하지 못했습니다. 인터넷, 프록시, 보안 프로그램 설정을 확인하세요.",
   ai_timeout: "AI 응답 시간이 초과됐어요. 연결을 확인하고 다시 시도하세요.",
   stream_interrupted: "답변을 받는 도중 연결이 끊겼습니다. 다시 요청하세요.",
-  ai_unavailable: "AI 서비스가 일시적으로 요청을 처리할 수 없습니다. 잠시 후 다시 시도하세요.",
+  ai_unavailable: "AI 서버가 혼잡하거나 일시적으로 응답할 수 없습니다. 잠시 후 다시 시도하세요.",
   ai_rejected: "AI 서비스가 요청을 거절했습니다. 입력 내용과 앱 버전을 확인하세요.",
   ai_redirect: "다른 주소로 연결되어 요청을 중단했습니다. 인터넷 로그인이나 프록시 설정을 확인하세요.",
   proxy_auth: "프록시 로그인이 필요합니다. 네트워크 관리자에게 문의하세요.",
@@ -357,6 +365,8 @@ function finishAI() {
     pendingStudio = null;
   }
   aiWaiting = false;
+  text($("ai-retry"), "");
+  $("ai-progress").hidden = false;
   $("ai-pending").hidden = true;
   $("ai-abort").disabled = false;
   updateControls();
@@ -380,14 +390,44 @@ $("ai").oncancel = e => {
 async function consentForAI(gen) {
   const consent = await invoke("docs_ai_consent", {agreed:false});
   if (gen !== aiGen) return;
+  if (consent.provider) {
+    status.provider = consent.provider;
+    status.recovery = consent.recovery;
+    updateControls();
+  }
   if (!consent.agreed) {
-    const ok = await ask("AI 사용 전에 한 번만 확인해 주세요",
+    const recovery = consent.recovery;
+    const ok = await ask(recovery ? "ChatGPT 연결을 해제하고 저장된 API 키를 사용할까요?" : "AI 전송 대상 확인",
+      (recovery ? "ChatGPT 연결 정보를 읽을 수 없습니다. 계속하면 이 PC의 손상된 ChatGPT 연결 파일을 삭제합니다. 다시 로그인하려면 취소하고 설정을 여세요. " : "") +
       "일정과 공문서 대화, AI 작성본, 요청한 문단을 " + consent.destination +
-      "에 전송합니다. 동의는 이 PC에 저장되며 이후 공문서 요청은 바로 전송됩니다.", "동의하고 계속", true);
+      "에 전송합니다. 동의는 이 전송 대상에 대해서만 저장됩니다.",
+      recovery ? "연결 해제 및 전송 동의" : "동의하고 계속", true);
     if (!ok || gen !== aiGen) return;
     if (!(await invoke("docs_ai_consent", {agreed:true})).agreed) throw "consent_required";
+    status.recovery = false;
+    updateControls();
   }
   return gen === aiGen;
+}
+
+const limited = code => ["ai_unavailable","rate_limit","gpt_limit","exaone_limit","exaone_day_limit","openai_limit","openai_quota","gemini_limit","claude_limit"].includes(code);
+const retryable = code => limited(code) || ["connection","stream_interrupted","ai_timeout"].includes(code);
+
+function retryButton(code, action) {
+  const retry = make("button", "", "다시 시도");
+  retry.type = "button";
+  retry.onclick = action;
+  if (limited(code)) {
+    const until = performance.now() + 15000;
+    const update = () => {
+      const seconds = Math.ceil((until - performance.now()) / 1000);
+      retry.disabled = seconds > 0;
+      text(retry, seconds > 0 ? "다시 시도 (" + seconds + "초)" : "다시 시도");
+      if (seconds > 0) setTimeout(update, 1000);
+    };
+    update();
+  }
+  return retry;
 }
 
 async function requestAI(args, batch = null) {
@@ -424,14 +464,18 @@ async function requestAI(args, batch = null) {
       const note = bubble(phone
         ? "전화번호처럼 보이는 숫자가 있어요. 사업코드라면 ○○로 바꿔 보내고 한글에서 직접 채워 주세요."
         : message(code), "error");
-      if (draft || ["connection","stream_interrupted","ai_timeout"].includes(code)) {
-        const retry = make("button", "", "다시 시도");
-        retry.type = "button";
-        retry.onclick = () => send(args.input,args.typed && $("chat-input").value === args.input);
+      if (draft || retryable(code)) {
+        const retry = retryButton(code, () => send(args.input,args.typed && $("chat-input").value === args.input));
         note.append(" ", retry);
         retry.scrollIntoView({block:"nearest"});
       }
-    } else notify(message(codeOf(e)), true);
+    } else {
+      notify(message(codeOf(e)), true);
+      if (retryable(codeOf(e))) {
+        const retry = retryButton(codeOf(e), () => requestAI(args, batch));
+        $("feedback").append(" ", retry);
+      }
+    }
   } finally {
     if (gen === aiGen) {
       finishAI();
@@ -578,6 +622,8 @@ function updateControls() {
   $("ai-reset").disabled = blocked;
   for (const el of document.querySelectorAll("#ai [data-cancel]")) el.disabled = blocked;
   for (const id of ["ai-form", "workspace"]) $(id).setAttribute("aria-busy", String(aiWaiting));
+  const provider = {chatgpt:"ChatGPT 로그인",exaone:"LG EXAONE 키",openai:"OpenAI API 키",gemini:"Gemini API 키",claude:"Claude API 키"}[status.provider];
+  text($("ai-provider"), status.recovery ? "ChatGPT 연결 확인 필요" : provider ? "전송 대상 · " + provider : "");
   $("ai-key-note").hidden = aiReady();
   $("save-file").disabled = blocked;
   $("apply").disabled = blocked || !proposal || (proposal.changes ? !proposal.changes.some(c => c.include) : proposal.text === proposal.command.replacement);
@@ -1073,6 +1119,11 @@ function clearAll() {
 }
 async function start() {
   document.body.inert = true;
+  await listen("ai://retry", ({payload: ms}) => {
+    if (!aiWaiting) return;
+    $("ai-progress").hidden = ms > 0;
+    text($("ai-retry"), ms ? Math.ceil(ms / 1000) + "초 후 자동 재시도…" : "");
+  });
   await listen("docs://cleared", clearAll);
   await listen("docs://chat",onChat);
   await listen("docs://draft",onDraft);

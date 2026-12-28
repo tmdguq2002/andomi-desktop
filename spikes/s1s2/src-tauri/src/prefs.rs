@@ -1,4 +1,5 @@
 //! Plain settings next to the vault. Only epoch seconds leave the schedule.
+use crate::trial_ai::Provider;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ const MAX_FIRED: usize = 500;
 #[serde(default, rename_all = "camelCase")]
 pub struct Prefs {
     pub ai_consent: bool,
+    pub ai_consent_provider: Option<Provider>,
     pub remind_minutes: Option<u32>,
     pub reminder_chosen: bool,
     pub reminder_starts: Vec<i64>,
@@ -23,6 +25,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             ai_consent: false,
+            ai_consent_provider: None,
             remind_minutes: Some(10),
             reminder_chosen: false,
             reminder_starts: Vec::new(),
@@ -32,6 +35,16 @@ impl Default for Prefs {
 }
 
 impl Prefs {
+    pub fn set_ai_consent(&mut self, provider: Option<Provider>) {
+        self.ai_consent = provider.is_some();
+        self.ai_consent_provider = provider;
+    }
+
+    pub fn allows(&self, provider: Provider, saved: Provider) -> bool {
+        // Older versions asked for consent to the saved credential's destination.
+        self.ai_consent && self.ai_consent_provider.unwrap_or(saved) == provider
+    }
+
     fn load(path: &Path) -> Result<Self, &'static str> {
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,

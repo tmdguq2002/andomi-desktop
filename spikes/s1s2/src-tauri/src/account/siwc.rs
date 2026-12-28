@@ -29,6 +29,7 @@ const LOGIN: &str = "gpt_login";
 const PLAN: &str = "gpt_plan";
 const NET: &str = "connection";
 const STORE: &str = "storage_error";
+const UNREADABLE: &str = "gpt_storage";
 const BAD: &str = "invalid_response";
 const CANCELLED: &str = "login_cancelled";
 
@@ -109,24 +110,47 @@ struct Store {
     _lock: File,
 }
 impl Store {
-    fn open() -> Result<(Self, Account)> {
-        let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(STORE)?)
-            .join("kr.or.auc.andomi.spike-s1s2");
+    fn directory() -> Result<PathBuf> {
+        Ok(
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(STORE)?)
+                .join("kr.or.auc.andomi.spike-s1s2"),
+        )
+    }
+
+    fn lock() -> Result<Self> {
+        let dir = Self::directory()?;
         fs::create_dir_all(&dir).map_err(|_| STORE)?;
         let lock = File::create(dir.join("chatgpt.lock")).map_err(|_| STORE)?;
         lock.try_lock().map_err(|_| "busy")?;
-        let store = Self {
+        Ok(Self {
             path: dir.join("chatgpt.dpapi"),
             _lock: lock,
-        };
-        let account = match fs::read(&store.path) {
-            Ok(mut b) => serde_json::from_slice(&protect(&mut b, false)?).map_err(|_| STORE)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Account {
-                host: uuid::Uuid::new_v4().urn().to_string(),
-                ..Default::default()
-            },
+        })
+    }
+
+    // Snapshot readers see the old or new file thanks to save's atomic persist.
+    fn read(path: &std::path::Path) -> Result<Option<Account>> {
+        let mut bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(STORE),
         };
+        let plain = protect(&mut bytes, false).map_err(|_| UNREADABLE)?;
+        serde_json::from_slice(&plain)
+            .map(Some)
+            .map_err(|_| UNREADABLE)
+    }
+
+    fn fresh() -> Account {
+        Account {
+            host: uuid::Uuid::new_v4().urn().to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn open() -> Result<(Self, Account)> {
+        let store = Self::lock()?;
+        let account = Self::read(&store.path)?.unwrap_or_else(Self::fresh);
         Ok((store, account))
     }
     fn save(&self, a: &Account) -> Result<()> {
@@ -159,7 +183,7 @@ fn failure(code: &str, status: u16) -> &'static str {
         "subscription_sharing_unsupported_capability"
         | "subscription_sharing_route_not_supported" => "gpt_unsupported",
         "subscription_sharing_invalid_user" => LOGIN,
-        "subscription_sharing_usage_limit_exceeded" => "gpt_limit",
+        "rate_limit_exceeded" | "subscription_sharing_usage_limit_exceeded" => "gpt_limit",
         "subscription_sharing_user_not_eligible" | "insufficient_scope" => PLAN,
         "invalid_grant" | "invalid_client" => LOGIN,
         _ => match status {
@@ -324,17 +348,37 @@ fn wait(listener: TcpListener, state: &str, client: &str) -> Result<(String, Str
     }
     Err("gpt_timeout")
 }
-fn form(r: reqwest::blocking::RequestBuilder, p: &[(&str, &str)]) -> reqwest::Result<Response> {
+fn form(
+    r: reqwest::blocking::RequestBuilder,
+    p: &[(&str, &str)],
+) -> reqwest::blocking::RequestBuilder {
     r.header("Content-Type", "application/x-www-form-urlencoded")
         .body(
             form_urlencoded::Serializer::new(String::new())
                 .extend_pairs(p.iter().copied())
                 .finish(),
         )
-        .send()
 }
-fn grant(http: &Client, params: &[(&str, &str)], old: Option<&Tokens>) -> Result<Tokens> {
-    let mut t: Tokens = read_json(form(http.post(TOKEN), params))?;
+fn grant(
+    http: &Client,
+    params: &[(&str, &str)],
+    old: Option<&Tokens>,
+    active: impl Fn() -> bool,
+    progress: &dyn Fn(u64),
+) -> Result<Tokens> {
+    let request = form(http.post(TOKEN), params);
+    let mut t: Tokens = if old.is_some() {
+        let r = ai_http::limited(
+            request,
+            super::Provider::Chatgpt,
+            "refresh",
+            active,
+            progress,
+        )?;
+        parse_json(checked_status(r)?)?
+    } else {
+        read_json(request.send())?
+    };
     if let Some(prev) = old {
         if t.refresh_token.is_empty() {
             t.refresh_token.clone_from(&prev.refresh_token)
@@ -360,23 +404,38 @@ fn grant(http: &Client, params: &[(&str, &str)], old: Option<&Tokens>) -> Result
     Ok(t)
 }
 pub(super) fn verify() -> Result<()> {
-    Store::open()?.1.tokens.ok_or(LOGIN).map(|_| ())
+    Store::read(&Store::directory()?.join("chatgpt.dpapi"))?
+        .and_then(|a| a.tokens)
+        .ok_or(LOGIN)
+        .map(|_| ())
 }
 pub(super) fn action(action: &str) -> Result<()> {
-    let (store, mut a) = Store::open()?;
+    let store = Store::lock()?;
     *MODEL.lock().unwrap() = None;
+    let mut a = match (action, Store::read(&store.path)) {
+        ("logout" | "disconnect_unreadable", Err(UNREADABLE)) => {
+            return fs::remove_file(&store.path).map_err(|_| STORE);
+        }
+        ("disconnect_unreadable", _) => return Err("provider_mismatch"),
+        // Never overwrite the damaged file before login actually succeeds.
+        ("login", Err(UNREADABLE)) => Store::fresh(),
+        (_, result) => result?.unwrap_or_else(Store::fresh),
+    };
     if action == "logout" {
         if let Some(t) = a.tokens.take() {
             let revoked = client(15).and_then(|http| {
                 let url = endpoint(&http, "revocation_endpoint")?;
-                checked(form(
-                    http.post(url),
-                    &[
-                        ("client_id", &*a.client),
-                        ("token", &*t.refresh_token),
-                        ("token_type_hint", "refresh_token"),
-                    ],
-                ))
+                checked(
+                    form(
+                        http.post(url),
+                        &[
+                            ("client_id", &*a.client),
+                            ("token", &*t.refresh_token),
+                            ("token_type_hint", "refresh_token"),
+                        ],
+                    )
+                    .send(),
+                )
             });
             store.save(&a)?;
             revoked.map_err(|_| "gpt_revoke")?;
@@ -387,7 +446,6 @@ pub(super) fn action(action: &str) -> Result<()> {
         return Err("invalid_input");
     }
     let http = client(15)?;
-    store.save(&a)?;
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| NET)?;
     let uri = format!(
         "http://{}/auth/callback",
@@ -438,6 +496,8 @@ pub(super) fn action(action: &str) -> Result<()> {
             ("resource", API),
         ],
         None,
+        || !CANCEL.load(Ordering::Acquire),
+        &|_| {},
     )?;
     let sub = identity(&http, &t.id_token, &id, &nonce)?;
     if !a.subject.is_empty() && a.subject != sub {
@@ -464,6 +524,7 @@ pub(super) fn diagnose() -> [&'static str; 3] {
             instructions: "",
             max: 8192,
             idle_seconds: 120,
+            progress: &|_| {},
             on_text: &mut |_| {},
         },
         || true,
@@ -527,6 +588,8 @@ fn infer(
                 ("resource", API),
             ],
             Some(t),
+            &active,
+            request.progress,
         )
         .inspect_err(|_| ai_http::timing("refresh_failed", refresh))?;
         store.save(&a)?;
@@ -551,10 +614,14 @@ fn infer(
         ai_http::timing("models_cached", lookup);
         choice
     } else {
-        let response = ai_http::send(
+        let response = ai_http::limited(
             http.get(format!("{API}/models"))
                 .bearer_auth(token)
                 .timeout(Duration::from_secs(120)),
+            super::Provider::Chatgpt,
+            "models",
+            &active,
+            request.progress,
         )
         .and_then(checked_status)
         .inspect_err(|_| ai_http::timing("models_failed", lookup))?;
@@ -627,8 +694,14 @@ fn responses(
         if !active() {
             return Err("cancelled");
         }
-        let r = ai_http::send(http.post(url).bearer_auth(token).json(&body))
-            .inspect_err(|_| ai_http::timing("response_failed", sent))?;
+        let r = ai_http::limited(
+            http.post(url).bearer_auth(token).json(&body),
+            super::Provider::Chatgpt,
+            "responses",
+            &active,
+            request.progress,
+        )
+        .inspect_err(|_| ai_http::timing("response_failed", sent))?;
         let status = r.status().as_u16();
         if status == 200 {
             break r;
@@ -740,7 +813,7 @@ fn stream(
                     .or(v["code"].as_str())
                     .unwrap_or_default();
                 ai_http::log(200, code, id);
-                return Err(failure(code, 0));
+                return Err(failure(code, 200));
             }
             _ => (),
         }
@@ -843,6 +916,11 @@ mod tests {
             stream(failed.as_bytes(), 5, "", || true, &mut |_| {}),
             Err("gpt_limit")
         );
+        let limited = "data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\"}\n";
+        assert_eq!(
+            stream(limited.as_bytes(), 5, "", || true, &mut |_| {}),
+            Err("gpt_limit")
+        );
         let done = text.to_owned() + "data: {\"type\":\"response.completed\"}\n";
         assert_eq!(
             stream(done.as_bytes(), 5, "", || true, &mut |_| {}),
@@ -900,7 +978,7 @@ mod tests {
                 }
                 write!(
                     socket,
-                    "HTTP/1.1 {status} Test\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 {status} Test\r\nRetry-After: 60\r\nConnection: close\r\n\r\n"
                 )
                 .unwrap();
                 if status != 200 {
@@ -973,6 +1051,7 @@ mod tests {
                     instructions: "rules",
                     max: 16,
                     idle_seconds: 5,
+                    progress: &|_| {},
                     on_text: &mut |delta| {
                         tx.send(delta.to_owned()).unwrap();
                         active.set(i != 5)

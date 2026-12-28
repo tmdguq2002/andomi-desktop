@@ -67,7 +67,7 @@
     <footer>
       <span id="feedback" role="status"></span>
       <span id="ai-pending" hidden>
-        <span class="working" id="ai-progress" role="status"></span>
+        <span id="ai-retry" role="status"></span><span class="working" id="ai-progress" role="status"></span>
         <button id="ai-abort">대기 취소</button>
       </span>
     </footer>
@@ -90,7 +90,7 @@
       <p id="ai-key-note" class="note warn" hidden>
         AI 대화를 쓰려면 말풍선 &gt; 설정에서 AI를 연결해 주세요.
       </p>
-      <p class="note">요지·공문·보고서에 담을 내용을 알려 주세요. 개인정보·내부 문서·인증 정보는 입력하지 마세요.</p>
+      <p class="note"><strong id="ai-provider"></strong> 요지·공문·보고서에 담을 내용을 알려 주세요. 개인정보·내부 문서·인증 정보는 입력하지 마세요.</p>
       <label><input type="checkbox" id="chat-motion"> 작성 모션 보기 <small id="motion-note" hidden>Windows 애니메이션 효과가 꺼져 있어 꺼 두었어요</small></label>
       <div id="chat-log" role="log" aria-label="문서 작성 대화"></div>
       <div id="turn" aria-live="polite" hidden></div>

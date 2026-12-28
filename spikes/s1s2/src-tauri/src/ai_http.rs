@@ -32,6 +32,118 @@ pub fn send(request: reqwest::blocking::RequestBuilder) -> Result<Response, &'st
     })
 }
 
+fn delay(headers: &reqwest::header::HeaderMap, attempt: u32) -> Duration {
+    let header = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
+    header("retry-after-ms")
+        .map(Duration::from_millis)
+        .or_else(|| header("retry-after").map(Duration::from_secs))
+        .or_else(|| {
+            let date = headers.get("retry-after")?.to_str().ok()?;
+            let until = jiff::fmt::rfc2822::parse(date).ok()?.timestamp();
+            let seconds = until.as_second() - jiff::Timestamp::now().as_second();
+            Some(Duration::from_secs(seconds.max(0) as u64))
+        })
+        .unwrap_or_default()
+        // A repeated short Retry-After must not reset exponential backoff.
+        .max(Duration::from_secs(2 << attempt))
+}
+
+// Retry only HTTP rejections, never replay a started response stream.
+pub fn limited(
+    request: reqwest::blocking::RequestBuilder,
+    provider: crate::trial_ai::Provider,
+    stage: &'static str,
+    active: impl Fn() -> bool,
+    progress: &dyn Fn(u64),
+) -> Result<Response, &'static str> {
+    use crate::trial_ai::Provider;
+    let mut remaining = Duration::from_secs(15);
+    let name = serde_json::to_value(provider).unwrap_or_default();
+    let name = name.as_str().unwrap_or("-");
+    for attempt in 0..=2 {
+        if !active() {
+            return Err("cancelled");
+        }
+        if stage != "verify" {
+            provider.check_login()?;
+        }
+        let result = send(request.try_clone().ok_or("invalid_input")?);
+        let r = match result {
+            Ok(r) => r,
+            Err(e) => {
+                append_log(format_args!(
+                    "provider={name} stage={stage} status=0 code={e} request_id=-"
+                ));
+                return Err(e);
+            }
+        };
+        let h = r.headers();
+        let number = |key: &str| {
+            h.get(key)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok())
+        };
+        let day = number("x-day-rate-limit-remaining");
+        let field = |key: &str| number(key).map_or_else(|| "-".to_owned(), |n| n.to_string());
+        append_log(format_args!(
+            "provider={name} stage={stage} status={} request_id={} retry-after={} retry-after-ms={} day_remaining={} day_limit={} minute_remaining={} minute_limit={} second_remaining={} second_limit={}",
+            r.status().as_u16(),
+            safe_field(&request_id(&r)),
+            field("retry-after"),
+            field("retry-after-ms"),
+            field("x-day-rate-limit-remaining"),
+            field("x-day-rate-limit"),
+            field("x-minute-rate-limit-remaining"),
+            field("x-minute-rate-limit"),
+            field("x-second-rate-limit-remaining"),
+            field("x-second-rate-limit"),
+        ));
+        if r.status().as_u16() != 429 {
+            return Ok(r);
+        }
+        let wait = delay(h, attempt);
+        let code = error_body(r);
+        if provider == Provider::Exaone && day == Some(0) {
+            return Err("exaone_day_limit");
+        }
+        if code == "subscription_sharing_usage_limit_exceeded" {
+            return Err("gpt_limit");
+        }
+        if provider == Provider::Openai && code == "insufficient_quota" {
+            return Err("openai_quota");
+        }
+        if attempt == 2 || wait > remaining {
+            if matches!(
+                code.as_str(),
+                "server_overloaded"
+                    | "overloaded_error"
+                    | "subscription_sharing_usage_unavailable"
+                    | "subscription_sharing_user_unavailable"
+            ) {
+                return Err("ai_unavailable");
+            }
+            return Err(match provider {
+                Provider::Chatgpt => "gpt_limit",
+                Provider::Exaone => "exaone_limit",
+                Provider::Openai => "openai_limit",
+                Provider::Gemini => "gemini_limit",
+                Provider::Claude => "claude_limit",
+            });
+        }
+        remaining -= wait;
+        progress(wait.as_millis() as u64);
+        let start = std::time::Instant::now();
+        while let Some(left) = wait.checked_sub(start.elapsed()) {
+            if !active() {
+                return Err("cancelled");
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
+        progress(0);
+    }
+    unreachable!()
+}
+
 pub fn transport(e: reqwest::Error) -> &'static str {
     let code = if e.is_timeout() {
         "ai_timeout"
@@ -132,11 +244,20 @@ pub fn error_body(r: Response) -> String {
     let v: Value = serde_json::from_reader(r.take(65536)).unwrap_or_default();
     let code = v["error"]["code"]
         .as_str()
-        .or(v["error"].as_str())
+        .or(v["result_code"].as_str())
         .or(v["code"].as_str())
+        .or(v["error"]["type"].as_str())
+        .or(v["error"].as_str().filter(|s| {
+            matches!(
+                *s,
+                "invalid_grant" | "invalid_client" | "insufficient_scope"
+            )
+        }))
+        .map(str::to_owned)
+        .or_else(|| v["result_code"].as_i64().map(|n| n.to_string()))
         .unwrap_or_default();
-    log(status, code, &id);
-    code.to_owned()
+    log(status, &code, &id);
+    code
 }
 
 #[cfg(test)]
@@ -175,6 +296,19 @@ mod tests {
         assert_eq!(buf, b"xxxxxx");
         drop(tx);
         server.join().unwrap();
+    }
+    #[test]
+    fn retry_order_and_backoff() {
+        let mut h = reqwest::header::HeaderMap::new();
+        for i in 0..3 {
+            assert_eq!(delay(&h, i), Duration::from_secs(2 << i));
+        }
+        h.insert("retry-after", "7".parse().unwrap());
+        assert_eq!(delay(&h, 0), Duration::from_secs(7));
+        h.insert("retry-after-ms", "2500".parse().unwrap());
+        assert_eq!(delay(&h, 0), Duration::from_millis(2500));
+        h.insert("retry-after-ms", "1000".parse().unwrap());
+        assert_eq!(delay(&h, 1), Duration::from_secs(4));
     }
     #[test]
     fn classify_and_filter() {

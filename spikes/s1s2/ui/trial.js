@@ -17,6 +17,7 @@ const errors = {
   already_exists: "기존 데이터를 덮어쓸 수 없습니다. 저장 위치와 저장소 상태를 확인하세요.",
   cancelled: "작업을 취소했습니다.",
   storage_error: "저장소나 파일에 접근할 수 없습니다. 위치와 권한을 확인하세요.",
+  gpt_storage: "ChatGPT 연결 정보를 읽을 수 없습니다. 설정에서 ChatGPT로 다시 로그인하거나 이 PC의 ChatGPT 연결을 해제하세요.",
   gpt_login: "ChatGPT 인증을 확인할 수 없습니다. 같은 계정으로 다시 로그인하세요.",
   gpt_plan: "이 계정이나 워크스페이스에서 ChatGPT 요금제를 사용할 수 없습니다. 요금제와 사용 권한을 확인하세요.",
   gpt_limit: "ChatGPT 사용 한도에 도달했습니다. ChatGPT 설정에서 사용량과 앱별 한도를 확인하세요.",
@@ -25,12 +26,20 @@ const errors = {
   login_cancelled: "로그인을 취소했습니다. 브라우저 탭을 닫아 주세요.",
   invalid_key: "안도미 설정에서 AI 연결을 확인하세요.",
   authentication: "AI 인증에 실패했습니다. 발급받은 키를 확인하세요.",
-  rate_limit: "요청이 잠시 많습니다. 몇 초 뒤 다시 시도하세요.",
+  provider_mismatch: "전송 대상이 바뀌어 요청을 중단했습니다. 현재 AI 연결을 확인하고 다시 보내세요.",
+  gpt_switch: "ChatGPT 로그인은 됐지만 연결 정보 저장을 확인하지 못했습니다. AI 연결을 확인하고 다시 연결하세요.",
+  exaone_day_limit: "EXAONE 하루 호출 한도에 도달했습니다. 한도가 초기화된 뒤 다시 시도하세요.",
+  exaone_limit: "EXAONE 호출 한도에 도달했습니다. 이용량을 확인한 뒤 다시 시도하세요.",
+  openai_quota: "OpenAI API 잔액이나 사용 한도를 확인하세요. ChatGPT 구독과 별도입니다.",
+  openai_limit: "OpenAI API 호출 한도에 도달했습니다. ChatGPT 구독과 별도입니다.",
+  gemini_limit: "Gemini API 호출 한도에 도달했습니다.",
+  claude_limit: "Claude API 호출 한도에 도달했습니다.",
+  rate_limit: "AI 서버가 혼잡합니다. 잠시 후 다시 시도하세요.",
   schedule_unclear: "일정으로 이해하지 못했어요. 예: 18일 13시 주간회의",
   connection: "AI 서버에 접속하지 못했습니다. 인터넷, 프록시, 보안 프로그램 설정을 확인하세요.",
   ai_timeout: "AI 응답을 기다리다 시간이 지났습니다. 잠시 후 다시 시도하세요.",
   stream_interrupted: "답변을 받는 도중 연결이 끊겼습니다. 다시 요청하세요.",
-  ai_unavailable: "AI 서비스가 일시적으로 요청을 처리할 수 없습니다. 잠시 후 다시 시도하세요.",
+  ai_unavailable: "AI 서버가 혼잡하거나 일시적으로 응답할 수 없습니다. 잠시 후 다시 시도하세요.",
   ai_rejected: "AI 서비스가 요청을 거절했습니다. 입력 내용과 앱 버전을 확인하세요.",
   ai_redirect: "다른 주소로 연결되어 요청을 중단했습니다. 인터넷 로그인이나 프록시 설정을 확인하세요.",
   proxy_auth: "프록시 로그인이 필요합니다. 네트워크 관리자에게 문의하세요.",
@@ -53,10 +62,10 @@ const errors = {
 const deleteFailed = "연결 정보가 이 PC에 남아 있을 수 있어요. 다시 해제해 주세요.";
 let loggingIn = false;
 let checking = false;
-const legacy = {openai:"GPT", gemini:"Gemini", claude:"Claude"};
+const legacy = {openai:"OpenAI", gemini:"Gemini", claude:"Claude"};
 let state = "unknown";
 let activeProvider = "exaone";
-const providerName = () => legacy[activeProvider] ? legacy[activeProvider] + " (기존 API 키)" :
+const providerName = () => !activeProvider ? "ChatGPT 연결 확인 필요" : activeProvider === "chatgpt" ? "ChatGPT 로그인" : legacy[activeProvider] ? legacy[activeProvider] + " (기존 API 키)" :
   $("provider").querySelector('[value="' + activeProvider + '"]').textContent;
 let gptSaved = false;
 $("provider").onchange = async () => {
@@ -70,15 +79,16 @@ $("provider").onchange = async () => {
     $("connect-help").textContent = "기본 브라우저에서 안도미를 허용하세요. 요청 내용은 OpenAI로 전송되며 ChatGPT 요금제 사용량에 포함됩니다. 인증 정보는 이 PC에 암호화해 저장합니다.";
     gptSaved = false;
     render();
-    const connected = await invoke("chatgpt_connected").catch(() => false);
+    const connected = await invoke("chatgpt_connected").catch(error => error === "gpt_storage" ? "damaged" : false);
     if (provider !== $("provider").value) return;
-    gptSaved = connected;
+    if (connected === "damaged") $("connect-help").textContent = errors.gpt_storage;
+    gptSaved = Boolean(connected);
     checking = false;
     render();
     return;
   }
   checking = false;
-  $("connect-help").textContent = "API 키 확인 요청을 한 번 보내고 이 Windows 계정의 자격 증명 관리자에 저장합니다. 이용 요금이 발생할 수 있어요.";
+  $("connect-help").textContent = "API 키를 확인한 뒤 이 Windows 계정의 자격 증명 관리자에 저장합니다. 이용 요금이 발생할 수 있어요.";
   render();
 };
 let keyStatus = "unknown";
@@ -204,9 +214,9 @@ function render() {
     : importing ? "파일을 만들 때 정한 백업 암호를 입력하세요. 현재의 빈 저장소에 일정을 복원합니다."
     : "개인 암호와 다른 긴 백업 암호를 정하세요. 잊어버리면 이 파일을 열 수 없습니다.";
   $("transfer-file").textContent = importing ? "복원 안내 보기" : "새 백업 파일 저장";
-  $("badge").textContent = {retired:"재연결 필요", none:"미등록", saved:providerName() + " 저장됨", unknown:"확인 필요"}[keyStatus];
+  $("badge").textContent = {retired:"재연결 필요", none:"미등록", saved:"전송 대상 · " + providerName(), unknown:"확인 필요"}[keyStatus];
   $("key-note").textContent = registered
-    ? "새 연결은 기존 연결을 교체합니다. 연결을 해제하면 일정도 잠깁니다."
+    ? "새 연결은 기존 연결을 교체합니다. 연결을 해제하면 일정도 잠깁니다. 별도로 저장된 API 키가 있으면 다시 동의한 뒤 그 키를 사용합니다."
     : keyStatus === "retired" ? "Claude·Gemini 계정 로그인 지원이 종료됐어요. ChatGPT 또는 EXAONE을 새로 연결해 주세요."
     : "AI를 연결하면 내 일정과 공문서 도우미를 사용할 수 있어요.";
   const gpt = $("provider").value === "chatgpt";
@@ -218,7 +228,11 @@ function render() {
   $("logout").hidden = !gpt || !gptSaved || activeProvider === "chatgpt" || loggingIn;
   $("save").hidden = loggingIn;
   $("diagnose").hidden = !gpt || loggingIn;
-  $("test").hidden = $("delete").hidden = !registered;
+  $("test").hidden = $("delete").hidden = !registered || !activeProvider;
+  if (registered && !activeProvider) {
+    $("badge").textContent = "ChatGPT 연결 확인 필요";
+    $("key-note").textContent = errors.gpt_storage;
+  }
   for (const el of document.querySelectorAll("#menu, #lock, #content :is(button,input,textarea,select)")) el.disabled = busy;
   $("login-cancel").disabled = !loggingIn;
   $("save").disabled = busy;
@@ -334,15 +348,23 @@ async function refreshCalendarItems() {
   }
 }
 
-function keyRequest(command, args) {
-  return invoke("exaone_key_" + command, args).then(async status => {
-    if (!["none", "saved", "retired"].includes(status)) throw "storage_error";
-    if (command === "save") consent = undefined;
-    activeProvider = status === "saved" ? await invoke("ai_provider") : "exaone";
-    $("provider").value = legacy[activeProvider] ? "exaone" : activeProvider;
-    $("provider").onchange();
-    keyStatus = status;
-  });
+async function applyKeyStatus(status) {
+  if (!["none", "saved", "retired"].includes(status)) throw "storage_error";
+  const next = status === "saved" ? await invoke("ai_provider").catch(error => {
+    if (error === "gpt_storage") return null;
+    throw error;
+  }) : "exaone";
+  if (activeProvider !== next) consent = undefined;
+  activeProvider = next;
+  $("provider").value = legacy[activeProvider] ? "exaone" : activeProvider ?? "chatgpt";
+  $("provider").onchange();
+  keyStatus = status;
+}
+
+async function keyRequest(command, args) {
+  const status = await invoke("exaone_key_" + command, args);
+  if (command === "save") consent = undefined;
+  await applyKeyStatus(status);
 }
 
 function load() {
@@ -492,12 +514,20 @@ $("save").onclick = () => run(async () => {
     notice("기본 브라우저에서 로그인을 마쳐 주세요. 최대 5분간 기다립니다.");
     try {
       await invoke("account_action", {provider, action:"login"});
+    } catch (error) {
+      if (error === "gpt_switch") {
+        consent = undefined;
+        await keyRequest("status");
+      }
+      throw error;
     } finally {
       loggingIn = false;
       render();
     }
     notice("로그인 상태를 확인하고 있어요…");
-    await keyRequest("save", {key:"", provider});
+    consent = undefined;
+    await applyKeyStatus("saved");
+    if (activeProvider !== "chatgpt") throw "gpt_switch";
     clearProposal();
     page = "home";
     return providerName() + " 계정에 연결했어요.";
@@ -509,25 +539,29 @@ $("save").onclick = () => run(async () => {
     await keyRequest("save", {key, provider:$("provider").value});
   } catch (error) {
     // Could not reach provider: keep the masked key so "다시 시도" is one click.
-    if (["unverified","rate_limit","verify_json","ai_timeout","connection","ai_unavailable","stream_interrupted","proxy_auth","ai_redirect"].includes(error)) $("key").value = key;
+    if (["unverified","exaone_limit","exaone_day_limit","rate_limit","verify_json","ai_timeout","connection","ai_unavailable","stream_interrupted","proxy_auth","ai_redirect"].includes(error)) $("key").value = key;
     throw error === "invalid_key" ? "key_rejected" : error;
   }
   clearProposal();
+  if (activeProvider === "chatgpt") {
+    return "EXAONE 키를 저장했습니다. 로그인 중에는 ChatGPT로 전송합니다. 키를 사용하려면 ChatGPT 연결을 해제하세요.";
+  }
   page = "home";
   return "키를 확인하고 이 PC에 저장했어요 · 다음 실행부터 자동으로 불러옵니다.";
 }, "AI 연결을 확인하고 있어요…");
 function disconnectGPT(linked) {
-  ask("ChatGPT 연결을 해제할까요?", "이 PC의 안도미에서 ChatGPT 인증 정보를 삭제합니다." + (linked ? " 일정도 잠깁니다." : ""), "연결 해제", () => run(async () => {
+  ask("ChatGPT 연결을 해제할까요?", "이 PC의 안도미에서 ChatGPT 인증 정보를 삭제합니다." + (linked ? " 일정도 잠깁니다. 별도로 저장된 API 키가 있으면 다시 동의한 뒤 그 키를 사용합니다." : ""), "연결 해제", () => run(async () => {
     if (linked) {
-      await keyRequest("delete");
+      await keyRequest("delete", {provider:"chatgpt"});
       forget();
     }
     try {
       await invoke("account_action", {provider:"chatgpt", action:"logout"});
     } finally {
-      await $("provider").onchange();
+      consent = undefined;
+      await keyRequest("status");
     }
-    return "ChatGPT 연결을 해제했습니다.";
+    return "ChatGPT 연결을 해제했습니다." + (keyStatus === "saved" ? " 현재 전송 대상은 " + providerName() + "입니다." : "");
   }, "ChatGPT 연결 해제 중…"));
 }
 $("delete").onclick = () => {
@@ -556,7 +590,7 @@ $("diagnose").onclick = () => {
 };
 $("test").onclick = () => {
   clearInputs();
-  ask(providerName() + "에 한 번 전송할까요?", "다음 문장만 보냅니다. “연결 확인용입니다. 안녕하세요 라고만 답하세요.”", "전송 및 확인", () => run(async () => {
+  ask(providerName() + "에 연결 확인 요청을 보낼까요?", "다음 문장만 보냅니다. “연결 확인용입니다. 안녕하세요 라고만 답하세요.”", "전송 및 확인", () => run(async () => {
     if (await invoke("exaone_test", {confirmed:true}) !== "ok") throw "invalid_response";
     return "AI 연결에 성공했습니다.";
   }, "AI 응답을 기다리는 중…"));
@@ -576,12 +610,16 @@ $("guide").onclick = () => run(async () => {
 });
 
 async function withConsent(message, next) {
+  if (!activeProvider) {
+    await keyRequest("status");
+    if (!activeProvider) return notice(errors.gpt_storage, true);
+  }
   if (consent !== true) {
     busy = true;
     render();
     notice("AI 동의 확인 중…");
     let stored = false;
-    try { stored = await invoke("ai_consent_status") === true; } catch { stored = false; }
+    try { stored = await invoke("ai_consent_status", {provider:activeProvider}) === true; } catch { stored = false; }
     busy = false;
     render();
     notice();
@@ -596,7 +634,7 @@ function askConsent(message, next) {
     "일정과 공문서 AI 대화, 요청한 제목·문단은 " + providerName() + "에 전송됩니다. 동의는 이 PC에 저장되어 공문서 요청은 다음부터 바로 전송됩니다.",
     "동의하고 보내기", async () => {
       await run(async () => {
-        if (await invoke("ai_consent_save", {agreed: true}) !== true) throw "storage_error";
+        if (await invoke("ai_consent_save", {agreed: true, provider:activeProvider}) !== true) throw "storage_error";
         consent = true;
       });
       if (consent === true) next(message);
@@ -728,6 +766,9 @@ $("remind").onchange = () => {
 };
 window.addEventListener("pagehide", forget);
 Promise.allSettled([
+  window.__TAURI__.event.listen("ai://retry", ({payload: ms}) => {
+    if (busy) notice(ms ? Math.ceil(ms / 1000) + "초 후 자동으로 다시 시도합니다…" : "다시 요청하는 중…");
+  }, {target: {kind: "WebviewWindow", label: "trial"}}),
   window.__TAURI__.event.listen("calendar://changed", refreshCalendarItems,
     {target: {kind: "WebviewWindow", label: "trial"}}),
   window.__TAURI__.event.listen("trial://bubble", e => orient(e.payload)),
