@@ -566,7 +566,17 @@ try {
         this._iframe.dataset.final = String(bytes.length === final.length &&
           bytes.every((v,i) => v === final.charCodeAt(i)));
         this._iframe.testEditor = this;
-        return load.call(this,bytes,...args);
+        const result = load.call(this,bytes,...args);
+        if (__docStub.holdPartial && this._iframe.dataset.final === "false" &&
+            this._iframe.closest(".live-back") && document.querySelector(".live-front")) {
+          __docStub.holdPartial = false;
+          window.partialStarted = performance.now();
+          releaseResult();
+          return result.then(() => window.partialReply);
+        }
+        if (window.partialStarted && this._iframe.dataset.final === "true")
+          window.finalDelay = performance.now() - window.partialStarted;
+        return result;
       };
     });
     const flows = Object.fromEntries(["gongmun","report","report_b","yoji","fast","retry","revise","long"].map(name =>
@@ -740,7 +750,10 @@ try {
     const delayed = structuredClone(flows.gongmun);
     const revisions = delayed.draft.events.filter(e => e.event.kind === "rev");
     revisions[1].after = 900;
-    revisions.at(-1).after = 1050;
+    // The second view exceeds the partial deadline after text is visible.
+    // The final load must still reuse the other warm frame.
+    revisions.at(-1).after = 1600;
+    await page.evaluate(() => { __docStub.viewDelay = 1700; });
     await summary(delayed,500);
     await click("#turn .primary");
     await click("#ask-no");
@@ -780,6 +793,9 @@ try {
       return [r.left,r.width,canvas.dataset.rhwpRenderedZoom,box.scrollLeft,box.scrollTop];
     });
     const completed = await complete(null,true);
+    assert.equal(completed,idle,"slow view discarded the warm pair");
+    await page.evaluate(() => { __docStub.viewDelay = 0; });
+    assert(await completed.$("#sb-message"),"restore Studio status after background loading");
     assert.equal(await completed.$(".andomi-idle"),null);
     assert.equal(await page.$$eval(".surface",els => els.length),1);
     await setup(flows.revise,350);
@@ -798,6 +814,24 @@ try {
       "completed editor accepts input");
     console.log("chat, discard, live writing, event ordering and revision passed");
 
+    await click("#ai-reset");
+    // Complete the AI request during a real loadFile, withholding its reply
+    // until the final file has taken over. Waiting for drain would cost 1500ms.
+    const overlap = structuredClone(flows.yoji);
+    overlap.draft.events = overlap.draft.events.filter(e => e.event.rev === 1);
+    await summary(overlap,0);
+    await page.evaluate(() => {
+      __docStub.holdPartial = true;
+      __docStub.holdResult = new Promise(resolve => { window.releaseResult = resolve; });
+      window.partialReply = new Promise(resolve => { window.releasePartial = resolve; });
+    });
+    await confirm();
+    await complete(1,true);
+    assert(await page.evaluate(() => finalDelay < 1000),"final waited for an obsolete partial load");
+    await page.evaluate(() => {
+      releasePartial();
+      __docStub.holdResult = window.partialStarted = null;
+    });
     await click("#ai-reset");
     const silent = structuredClone(flows.report_b);
     for (const item of [...silent.turns,silent.draft]) item.events = [];

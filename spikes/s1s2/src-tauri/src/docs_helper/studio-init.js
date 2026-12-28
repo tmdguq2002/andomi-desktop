@@ -212,7 +212,9 @@ if (self !== top && location.origin === "http://studio.localhost") {
       callback();
     }
     const frame = requestAnimationFrame(run);
-    const timer = setTimeout(run,80);
+    // Occluded Studio frames may receive no animation ticks. Poll only
+    // our own readiness checks at frame cadence during live writing.
+    const timer = setTimeout(run,locked ? 16 : 80);
   }
 
   function writing(port, bodyPage, previous) {
@@ -350,6 +352,7 @@ if (self !== top && location.origin === "http://studio.localhost") {
         }
         if (previous) animation = {stop,play,settle() {
           if (!duration) return stop();
+          if (accelerated) return;
           accelerated = Math.max(0,duration-250-(performance.now()-shownAt));
           clearTimeout(timer);
           timer = setTimeout(stop,250);
@@ -454,31 +457,53 @@ if (self !== top && location.origin === "http://studio.localhost") {
       item.runs = item.runs.map(run => run.filter(added)).filter(run => run.length);
     }
   }
-  function askPeer() {
-    return new Promise(resolve => {
-      const {port1,port2} = new MessageChannel();
-      port1.onmessage = e => {
-        port1.close();
-        resolve(e.data);
-      };
-      peer.postMessage("view",[port2]);
-    });
-  }
+  let nextTop = 0;
   function pair(port) {
     peer?.close();
     peer = port;
-    port.onmessage = e => {
-      if (e.data === "view") e.ports[0].postMessage(viewState());
-    };
+    port.onmessage = e => { nextTop = e.data; };
   }
-  async function prepareLive() {
+  let loadVersion = 0, statusMessage, fitted, needsFit = false;
+  // Studio resets to the cover just before drawing the initial viewport.
+  // Redirect that reset only during a live load on the hidden surface.
+  let restoreScroll;
+  function startAt(top) {
+    const box = scrollBox();
+    const native = Object.getOwnPropertyDescriptor(Element.prototype,"scrollTop");
+    if (!top || !box || !native?.set || Object.hasOwn(box,"scrollTop")) return;
+    Object.defineProperty(box,"scrollTop",{
+      configurable:true, get:native.get,
+      set(value) {
+        native.set.call(this,value === 0 ? top : value);
+        // Studio caches scrollY in its scroll listener before choosing pages.
+        if (value === 0 && this.scrollTop) this.dispatchEvent(new Event("scroll"));
+      }
+    });
+    restoreScroll = () => { delete box.scrollTop; restoreScroll = null; };
+  }
+  function restoreStatus() {
+    needsFit = false;
+    restoreScroll?.();
+    if (!statusMessage) return;
+    statusMessage.id = "sb-message";
+    statusMessage.textContent = "새 문서.hwpx";
+    statusMessage = null;
+  }
+  async function prepareLive(port) {
+    const version = loadVersion;
     animation?.stop();
     const box = scrollBox();
+    const fit = needsFit ?
+      new Promise(resolve => fitWidth({postMessage:resolve},false)) : true;
+    const previous = await new Promise(resolve => {
+      port.onmessage = e => resolve(e.data);
+    });
+    port.close();
+    if (!await fit || !previous || version !== loadVersion) return false;
     const deadline = performance.now()+1400;
     let stable = 0;
     while (performance.now() < deadline) {
-      const previous = await askPeer();
-      if (!previous) return false;
+      if (version !== loadVersion) return false;
       following = previous.following;
       const empty = previous.ink.every(([,glyphs]) => !glyphs.length);
       const moved = !empty && (box.scrollTop !== previous.top || box.scrollLeft !== previous.left);
@@ -500,8 +525,35 @@ if (self !== top && location.origin === "http://studio.localhost") {
     }
     return false;
   }
+  async function settleFront(port) {
+    const start = performance.now();
+    animation?.settle();
+    while ((animation || drag || (performance.now()-wheelAt < 120 && performance.now()-start < 600))
+      && performance.now()-start < 5000) await frameTick();
+    clearIdle();
+    // A smooth follow can outlive the typing mask. Freeze it at the
+    // sampled position so both surfaces still agree at promotion.
+    const box = scrollBox();
+    if (following) box.scrollTo({top:box.scrollTop,behavior:"instant"});
+    port.postMessage(viewState());
+    port.close();
+    return true;
+  }
   async function liveMessage(action,port) {
     switch (action) {
+      case "loading":
+        if (!locked) return false;
+        restoreScroll?.();
+        ++loadVersion;
+        startAt(nextTop);
+        needsFit = true;
+        nextTop = 0;
+        animation?.stop();
+        // Studio waits two frames per progress update when this optional
+        // status field is present. Only the hidden editor skips those paints.
+        statusMessage ??= document.getElementById("sb-message");
+        statusMessage?.removeAttribute("id");
+        return true;
       case "start":
         animation?.stop();
         locked = true;
@@ -521,18 +573,28 @@ if (self !== top && location.origin === "http://studio.localhost") {
       case "pair":
         pair(port);
         return true;
-      case "prepare": return prepareLive();
-      case "settle": {
-        const start = performance.now();
-        animation?.settle();
-        while ((animation || drag || (performance.now()-wheelAt < 120 && performance.now()-start < 600))
-          && performance.now()-start < 5000) await frameTick();
-        clearIdle();
+      case "prepare": {
+        const version = loadVersion;
+        if (!await prepareLive(port) || version !== loadVersion) return false;
+        // Recorded transitions exposed text at three and four callbacks.
+        // Keep the full compositor wait and overlap the preparation instead.
+        for (let i = 0; i < 6; ++i) {
+          await new Promise(requestAnimationFrame);
+          if (version !== loadVersion) return false;
+        }
         return true;
       }
+      case "accelerate":
+        // Send a hint while the host builds the draft. prepareLive still
+        // checks the actual scroll position after typing settles.
+        peer?.postMessage(scrollBox().scrollTop);
+        animation?.settle();
+        return true;
+      case "settle": return settleFront(port);
       case "play": animation?.play(); return true;
       case "still": animation?.stop(); return true;
       case "end":
+        restoreStatus();
         locked = false;
         clearIdle();
         peer?.close();
@@ -541,6 +603,48 @@ if (self !== top && location.origin === "http://studio.localhost") {
         return true;
       default: return false;
     }
+  }
+  function fitWidth(port,refit) {
+    // Ask Studio to rerasterize at the available width. CSS scaling would
+    // stretch the old bitmap and leave the editor's caret at the old zoom.
+    restoreStatus();
+    const version = loadVersion;
+    const fit = document.querySelector("#sb-zoom-fit-width");
+    if (!fit) return port.postMessage(false);
+    const box = document.querySelector("#scroll-container");
+    // A long draft can outlive the initial 15s hook while the editor is blank.
+    if (!refit) capture();
+    const anchor = refit && savedView;
+    savedView = null;
+    // Studio normally retains fit-width across loadFile. Avoid rerasterizing
+    // all pages if the new canvas already matches the last measured fit.
+    // prepareLive still verifies every visible page against the front.
+    if (locked && !refit && fitted && box?.clientWidth === fitted.viewport) {
+      const page = pages()[0];
+      if (page?.width && page.offsetWidth === fitted.width &&
+          page.dataset.rhwpRenderedZoom === fitted.zoom) {
+        return port.postMessage(true);
+      }
+    }
+    fit.click();
+    const deadline = performance.now() + 1200;
+    let stable = 0;
+    function ready() {
+      if (version !== loadVersion) return port.postMessage(false);
+      const page = anchor ? pages().find(p => pageIndex(p) === anchor.index) : pages()[0];
+      if (box && !refit) box.scrollTop = 0;
+      if (box && anchor && page) box.scrollTop = page.offsetTop + anchor.fraction * page.offsetHeight;
+      const zoom = parseInt(document.querySelector("#sb-zoom-val")?.textContent, 10);
+      const painted = page?.width && Math.round(Number(page.dataset.rhwpRenderedZoom) * 100) === zoom;
+      stable = painted ? stable + 1 : 0;
+      if (stable >= 3 || performance.now() >= deadline) {
+        if (locked && painted && box) fitted = {viewport:box.clientWidth,
+          width:page.offsetWidth,zoom:page.dataset.rhwpRenderedZoom};
+        return port.postMessage(!!painted);
+      }
+      prepareFrame(ready);
+    }
+    prepareFrame(ready);
   }
   let savedView = null;
   let pending = null;
@@ -566,31 +670,7 @@ if (self !== top && location.origin === "http://studio.localhost") {
       event.stopImmediatePropagation();
     }
     if (["andomi-fit-width", "andomi-refit-width"].includes(event.data) && event.ports[0]) {
-      // Ask Studio to rerasterize at the available width. CSS scaling would
-      // stretch the old bitmap and leave the editor's caret at the old zoom.
-      const port = event.ports[0];
-      const fit = document.querySelector("#sb-zoom-fit-width");
-      if (!fit) return port.postMessage(false);
-      const box = document.querySelector("#scroll-container");
-      const refit = event.data === "andomi-refit-width";
-      // A long draft can outlive the initial 15s hook while the editor is blank.
-      if (!refit) capture();
-      const anchor = refit && savedView;
-      savedView = null;
-      fit.click();
-      const deadline = performance.now() + 1200;
-      let stable = 0;
-      function ready() {
-        const page = anchor ? pages().find(p => pageIndex(p) === anchor.index) : pages()[0];
-        if (box && !refit) box.scrollTop = 0;
-        if (box && anchor && page) box.scrollTop = page.offsetTop + anchor.fraction * page.offsetHeight;
-        const zoom = parseInt(document.querySelector("#sb-zoom-val")?.textContent, 10);
-        const painted = page?.width && Math.round(Number(page.dataset.rhwpRenderedZoom) * 100) === zoom;
-        stable = painted ? stable + 1 : 0;
-        if (stable >= 3 || performance.now() >= deadline) return port.postMessage(!!painted);
-        prepareFrame(ready);
-      }
-      prepareFrame(ready);
+      fitWidth(event.ports[0],event.data === "andomi-refit-width");
     } else if (event.data === "andomi-writing" && event.ports[0]) {
       writing(event.ports[0]);
     } else if (["andomi-writing-body", "andomi-show-body"].includes(event.data) && event.ports[0]) {
@@ -598,8 +678,9 @@ if (self !== top && location.origin === "http://studio.localhost") {
       const port = event.ports[0];
       const deadline = performance.now() + 4500;
       let stable = 0;
+      const version = loadVersion;
       function alignBody() {
-        if (performance.now() >= deadline) return port.postMessage(false);
+        if (version !== loadVersion || performance.now() >= deadline) return port.postMessage(false);
         const box = document.querySelector("#scroll-container");
         const pages = [...document.querySelectorAll(".document-page-canvas")];
         // Studio recycles canvases. Locate page two by its position in the

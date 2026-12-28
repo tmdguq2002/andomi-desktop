@@ -92,9 +92,26 @@ fn choices(raw: &str) -> (String, Vec<V>) {
     };
     let mut options = Vec::<V>::new();
     let mut unknown = false;
+    let bullet = rx!(r"^(?:[-*•①-⑩]|[A-E][.)])\s*");
+    let lines = lines.map(str::trim).take_while(|s| !s.starts_with("[["));
+    let marked = lines.clone().any(|s| bullet.is_match(s));
+    let mut gap = false;
     for line in lines {
-        let line = rx!(r"^(?:[-*•①-⑩]|[A-E][.)])\s*").replace(line.trim(), "");
-        let (label, hint) = line.split_once('|').unwrap_or((&line, ""));
+        if line.is_empty() {
+            gap = !options.is_empty();
+            continue;
+        }
+        let line = if let Some(prefix) = bullet.find(line) {
+            &line[prefix.end()..]
+        } else if gap {
+            break;
+        } else if marked || line.starts_with(['`', '{', '}', '[', ']', '"']) {
+            continue;
+        } else {
+            line
+        };
+        gap = false;
+        let (label, hint) = line.split_once('|').unwrap_or((line, ""));
         let label = label.trim();
         if matches!(label, "" | "직접 입력" | "기타")
             || label.chars().count() > 60
@@ -408,4 +425,23 @@ pub fn finish(
     Ok(
         json!({"state":s,"document":d,"start":start,"data":encode(bytes),"notes":notes(decided,&d,&dropped)}),
     )
+}
+
+#[test]
+fn choices_stop_at_the_first_list() {
+    for raw in [
+        "시기\n```\n- 1월\n- 2월\n```\n편하신 답을 골라 주세요.",
+        "시기\n{\n  \"예시\": true\n}\nA) 1월\nB) 2월\n[[선택]] 장소\n- 서울",
+        "시기\n1월\n2월\n\n편하신 답을 골라 주세요.",
+        "시기\n- 1월\n\n- 2월\n\n참고 사항\n- 서울",
+    ] {
+        let (_, options) = choices(raw);
+        assert_eq!(
+            options,
+            [
+                json!({"label":"1월","hint":""}),
+                json!({"label":"2월","hint":""}),
+            ]
+        );
+    }
 }

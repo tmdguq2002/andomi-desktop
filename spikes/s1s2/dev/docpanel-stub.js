@@ -97,8 +97,9 @@
       return {agreed:!!stub.agreed, destination:"AI"};
     },
     docs_live_warm: a => (keys(a,[]),stub.warm ?? stub.flow.draft.views[0].data),
-    docs_draft_view: a => {
+    docs_draft_view: async a => {
       keys(a,["id","after"]);
+      if (a.after && stub.viewDelay) await wait(stub.viewDelay);
       if (live?.id !== a.id || !stub.agreed) return null;
       return live.views.findLast(v => v.rev > a.after && v.rev <= live.rev) ?? null;
     },

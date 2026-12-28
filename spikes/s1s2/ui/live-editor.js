@@ -60,12 +60,20 @@ async function create(s) {
   return slot;
 }
 
-async function open(s,slot,data) {
+async function open(s,slot,data,active,deferFit = false) {
   current(s);
   try {
+    // A new loadFile supersedes the previous one in Studio. Never let a
+    // delayed partial request start or position a load after the final one.
+    if (active) {
+      await signal(slot,live+"loading");
+      if (!active()) return;
+    }
     await slot.editor.loadFile(s.decode(data),"새 문서.hwpx",{skipUnsavedGuard:true});
     current(s);
-    await signal(slot,"andomi-fit-width");
+    if (active && !active()) return;
+    // After the first swap, check fit alongside the front's final frame.
+    if (!deferFit) await signal(slot,"andomi-fit-width");
   } finally {
     // Studio restores its caret after load, including in a background iframe.
     if (s.focused?.closest("dialog[open]") && slot.surface.contains(document.activeElement))
@@ -148,43 +156,66 @@ function elapsed(stage,start) {
 
 async function step(s,{data,start},final) {
   const {front,back} = s;
+  const active = () => session === s && (final || !s.stopped);
+  // Partial steps already started settling before requesting the draft.
+  if (final && !s.first) signal(front,live+"accelerate").catch(() => {});
   // A report's first revision can be exactly the skeleton already open.
   // The final document always goes through loadFile, even for identical bytes.
   if (!final && s.first && data === s.skeleton) await signal(back,"andomi-fit-width");
-  else await timeout(open(s,back,data),final ? 9000 : 1500);
-  if (!final && s.finished) return;
+  else await timeout(open(s,back,data,active,!s.first && !final),final ? 9000 : 1500);
+  if (!active()) return false;
   if (s.first && !s.revise && start) {
     if (final) await back.editor.focusTarget({kind:"body_paragraph",...start,charOffset:0,length:0}).catch(() => {});
+    if (!active()) return false;
     await signal(back,"andomi-show-body",4600);
   }
   // A resize can invalidate both the ink coordinates and the scroll anchor.
   do {
-    current(s);
+    if (!active()) return false;
     const width = front.surface.clientWidth;
     const height = front.surface.clientHeight;
     if (s.resized) {
       s.resized = false;
       await Promise.all([front,back].map(slot => signal(slot,"andomi-refit-width")));
     }
-    await signal(front,live+"settle",5500);
+    if (!active()) return false;
     try {
-      await signal(back,live+"prepare",5500);
+      // Keep the new iframe in the compositor without visibly changing
+      // the current page. An opaque surface above it can suppress paints.
+      back.surface.classList.add("staging");
+      back.surface.style.zIndex = "2";
+      try {
+        // A fresh channel keeps a cancelled step's snapshot out of the next one.
+        const view = new MessageChannel();
+        await Promise.all([
+          signal(front,live+"settle",5500,view.port1),
+          signal(back,live+"prepare",7500,view.port2)
+        ]);
+      } finally {
+        back.surface.style.zIndex = "";
+        back.surface.classList.remove("staging");
+      }
     } catch (error) {
       if (!s.resized) throw error;
     }
     if (width !== front.surface.clientWidth || height !== front.surface.clientHeight) s.resized = true;
   } while (s.resized);
   current(s);
-  if (!final && s.finished) return;
+  if (!active()) return false;
+  // Once final rendering starts, keep the visible draft stable. A late
+  // partial swap would start another smooth scroll just before finish().
+  if (!final && !s.first && s.rendering) return false;
   show(front,false);
   show(back,true);
   s.front = back;
   s.back = front;
+  const first = s.first;
+  s.first = false;
   const play = signal(back,live+(s.motion() ? "play" : "still"),final ? 1000 : 1500);
   if (final) await Promise.all([play,signal(back,live+"end",1000)]);
   else await play;
-  if (s.first) elapsed("first",s.started);
-  s.first = false;
+  if (first) elapsed("first",s.started);
+  return true;
 }
 
 async function drain(s) {
@@ -192,11 +223,13 @@ async function drain(s) {
   while (session === s && !s.stopped && !s.rendering && s.latest > s.after) {
     const started = performance.now();
     const requested = s.latest;
+    // Overlap the previous typing tail with both draft generation and load.
+    if (!s.first) signal(s.front,live+"accelerate").catch(() => {});
     const view = await timeout(s.invoke("docs_draft_view",{id:s.id,after:s.after}),1500);
     if (s.stopped || s.rendering || session !== s) return;
     s.after = Math.max(requested,view?.rev ?? 0);
     if (!view) continue;
-    await step(s,view,false);
+    if (!await step(s,view,false)) return;
     elapsed("step",started);
     if (performance.now()-started > 1500) s.stopped = true;
   }
@@ -210,7 +243,7 @@ export function revision(rev) {
   if (s.rendering) return;
   if (rev == null) { s.rendering = true; return; }
   s.latest = Math.max(s.latest,rev);
-  if (!s.running) s.running = drain(s).catch(() => { s.failed = true; s.stopped = true; })
+  if (!s.running) s.running = drain(s).catch(() => { s.stopped = true; })
     .finally(() => { s.running = null; });
 }
 
@@ -218,21 +251,21 @@ export async function finish(data,start) {
   const s = session;
   if (!s) return null;
   const started = performance.now();
-  s.finished = s.stopped = true;
+  s.stopped = true;
   try {
     if (!await s.ready) return null;
-    await s.running;
+    // A pending view may never arrive. Invalidate it and use the warm
+    // back surface immediately, leaving the visible surface in place.
     current(s);
-    if (s.failed) return null;
     await step(s,{data,start},true);
     current(s);
     s.front.surface.classList.remove("live-front");
     s.slots = s.slots.filter(slot => slot !== s.front);
     elapsed("final",started);
+    dispose();
     return s.front;
   } catch {
+    // The caller keeps the front until its fallback is ready or cancelled.
     return null;
-  } finally {
-    if (session === s) dispose();
   }
 }

@@ -846,6 +846,7 @@ async function load(data, kind, source = null, generation = null, start = null, 
     updateControls();
     return;
   }
+  if (!prepared && generation !== null) live.dispose();
   clearReport();
   editor?.destroy();
   surface?.remove();

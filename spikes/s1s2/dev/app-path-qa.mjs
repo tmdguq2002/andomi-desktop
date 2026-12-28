@@ -389,14 +389,15 @@ after("L2 · ChatGPT의 일시적인 429와 요금제 한도를 다른 오류로
 });
 
 // ---------- real pages in Chromium, bridged to the same Rust process ----------
-const UI = fileURLToPath(new URL("../ui/", import.meta.url));
+const UI = process.env.UI_DIR ?? fileURLToPath(new URL("../ui/", import.meta.url)); // UI_DIR: measure another version
 let chrome;
 const browser = () => (chrome ??= import(pathToFileURL(process.env.PUPPETEER).href).then(({ default: p }) => p.launch({
   executablePath: process.env.CHROME,
   args: [...(process.env.NO_SANDBOX ? ["--no-sandbox"] : []), "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"],
 })));
 async function open(a, win, live) {
-  const page = await (await (await browser()).createBrowserContext()).newPage();
+  const context = await (await browser()).createBrowserContext(), page = await context.newPage();
+  (cur().contexts ??= []).push(context); // Left open, every Studio keeps running and slows the next scenario.
   page.setDefaultTimeout(8000);
   const csp = JSON.parse(readFileSync(UI + "../src-tauri/tauri.conf.json", "utf8")).app.security.csp;
   await page.setRequestInterception(true);
@@ -584,7 +585,7 @@ const REPORT = { type: "report", style: "a", dept: "안전감사팀", title: "�
 const DOCS = {
   "보고서 A": REPORT,
   "보고서 B": { type: "report", style: "b", dept: "전략기획부", subtitle: "-협력 활성화를 위한-", title: [["제2회 ", false], ["협의회", true], [" 결과보고", false]], summary: [["협의체를 구성", true], ["하고 우수사례를 공유함", false]],
-    sections: ["관련근거", "추진결과", "향후일정"].map((title) => ({ title, blocks: [{ square: long }, { agenda: "[안건1] 성과공유제" }, { dash: "제도 개정사항 안내" }, { bullet: "신기술 제도만 과업연장 가능" }, { table: { header: ["기 관", "참 석 자"], rows: [["안양도시공사", "○○○ 대리"]] } }] })), decided: [] },
+    sections: ["관련근거", "추진결과", "향후일정"].map((title) => ({ title, blocks: [{ square: long }, { agenda: "[안건1] 성과공유제" }, { dash: "제도 개정사항 안내" }, { bullet: "신기술 제도만 과업연장 가능" }, { table: { header: ["기 관", "참 석 자"], rows: [["안양도시공사", "○○"]] } }] })), decided: [] },
   "공문": { type: "gongmun", receiver: "수신자참조", title: "풋살장 안전점검 실시 요청", body: [{ text: `최근 ${long}하고자 합니다.` }, { text: [["안전점검을 철저히 이행", true], ["하여 주시기 바랍니다.", false]], sub: [{ text: "점검기간: ○○" }, { text: "점검대상: 전 구역" }] }, { box: { title: "주요 점검 사항", items: ["돌출물 점검", "조명 점검"] } }, { text: "적극 협조하여 주시기 바랍니다." }], attachments: ["안전점검표"], receivers: ["체육사업부장"], approvers: ["★담당자", "팀장"], sender: "안양도시공사사장", decided: [] },
   "요지(가운데 표)": { type: "yoji", dept: "안전감사팀", title: "체육시설 안전점검 요지", blocks: [{ circle: long }, { dash: "돌출물 확인" }, { circle: "점검기간 : ○○" }, { dash: long }, { table }, { circle: "협조사항" }, { dash: "부서별 결과 회신" }], decided: [] },
 };
@@ -638,7 +639,7 @@ class Live {
         RhwpEditor.prototype.loadFile = async function (data, ...rest) { const row = { id: idOf(this._iframe.parentElement), t: Date.now(), sha: await sha(data) }; const r = await load.call(this, data, ...rest); qa.loads.push({ ...row, end: Date.now() }); return r; };
         const invoke = window.__TAURI__.core.invoke;
         window.__TAURI__.core.invoke = async (cmd, args, o) => {
-          const row = { cmd, t: Date.now(), after: args?.after }; qa.calls.push(row);
+          const row = { cmd, t: Date.now(), after: args?.after, id: args?.id }; qa.calls.push(row);
           try { const r = await invoke(cmd, args, o); row.end = Date.now(); if (r?.data) row.sha = await sha(Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0))); row.rev = r?.rev; return r; }
           catch (e) { row.end = Date.now(); row.err = e; throw e; }
         };
@@ -683,7 +684,7 @@ async function studio(a) { const l = new Live(), t = await open(a, "docpanel", l
 const listbox = (t) => t.page.waitForSelector(".question [role=listbox]", { visible: true });
 const toSummary = async (t) => { await t.say(START); await listbox(t); await t.page.keyboard.press("Enter"); await t.page.waitForSelector("#turn .primary:enabled", { visible: true }); };
 // The pair warms up while a person reads the summary.
-const warm = async (t) => { await t.page.waitForFunction(() => document.querySelectorAll(".surface.live-back").length >= 2 && __qa.loads.length >= 3, { timeout: 15000 }); await sleep(500); };
+const warm = async (t) => { await t.page.waitForFunction(() => document.querySelectorAll(".surface.live-back").length >= 2 && __qa.loads.length >= 3, { timeout: 15000 }).catch(async () => { throw Error("편집기 예열이 끝나지 않음: " + JSON.stringify(await t.page.evaluate(() => ({ surfaces: [...document.querySelectorAll(".surface")].map((e) => e.className), loads: __qa.loads.length, calls: __qa.calls.map((c) => c.cmd + (c.err ? "!" + c.err : "")).slice(-6) })))); }); await sleep(500); };
 const make = async (t) => { t.t0 = Date.now(); await t.page.click("#turn .primary"); };
 const ready = async (t, timeout = 30000) => { await t.page.waitForSelector("#ai[open] #chat-send:enabled", { visible: true, timeout }); t.t1 = Date.now(); };
 const done = async (t) => { await ready(t); const e = await t.page.$("#chat-log .error"); check(!e, "화면 오류: " + (e && await t.text("#chat-log .error"))); await sleep(2300); };
@@ -705,6 +706,37 @@ async function verify(t, s) {
   check(motion <= 2000, `완성 뒤 타자 ${motion}ms`);
   return { q, swap, seen, draft, m };
 }
+// Right after a swap: strokes that vanish and come back, or an amount of ink that dips or spikes for a moment
+// (an empty sheet, or text shown before it is typed). Ink also covers swaps that scroll at once.
+async function flicker(t, q, seen) {
+  const swaps = q.fronts.filter((f, i) => i && f.t > t.t0 && f.on.length === 1 && q.fronts[i - 1].on.length === 1 && q.fronts[i - 1].on[0] !== f.on[0]).map((f) => f.t), out = [];
+  const top = (at) => seen.reduce((a, b) => (Math.abs(b.t - at) < Math.abs(a.t - at) ? b : a), seen[0])?.top;
+  const still = (at) => Math.abs(top(at - 60) - top(at + 60)) < 1; // Strokes are compared only while nothing scrolls.
+  const view = await t.page.$eval(".surface", (e) => { const r = e.getBoundingClientRect(); return { y: r.y + 145, h: r.height - 175, w: innerWidth }; });
+  const page = await (await browser()).newPage();
+  try {
+    for (const [i, at] of swaps.entries()) {
+      const shots = t.l.shots.filter((s) => s.t > at - 60 && s.t < Math.min(swaps[i + 1] ?? Infinity, at + 600)); if (shots.length < 3) continue;
+      const rows = await page.evaluate(async (list, v) => {
+        const m = []; for (const { data } of list) { const img = new Image(); img.src = "data:image/png;base64," + data; await img.decode(); const k = document.createElement("canvas"), s = img.width / v.w; k.width = img.width; k.height = v.h * s; const g = k.getContext("2d", { willReadFrequently: true }); g.drawImage(img, 0, -v.y * s); const d = g.getImageData(0, 0, k.width, k.height).data, x = new Uint8Array(d.length / 4); for (let i = 0; i < x.length; i++) { const a = d[4 * i], b = d[4 * i + 1], c = d[4 * i + 2]; x[i] = a < 90 && b < 90 && c < 90 ? 1 : a > 200 && b > 200 && c > 200 ? 2 : 0; } m.push(x); }
+        return m.map((x, i) => {
+          let ink = 0, back = 0; const later = list.map((_, j) => j).filter((j) => j > i && Math.abs(list[j].top - list[i].top) < 1).map((j) => m[j]), prev = i && Math.abs(list[i].top - list[i - 1].top) < 1 ? m[i - 1] : null;
+          for (let k = 0; k < x.length; k++) { if (x[k] === 1) ink++; else if (prev && x[k] === 2 && prev[k] === 1 && later.some((y) => y[k] === 1)) back++; }
+          return { ink, back };
+        });
+      }, shots.map((s, k) => ({ data: s.data, top: still(s.t) ? top(s.t) : -1000 * (k + 1) })), view);
+      const soon = (k) => rows.filter((_, j) => j > k && shots[j].t - shots[k].t <= 150).map((r) => r.ink), when = [];
+      rows.forEach((r, k) => {
+        if (!k || shots[k].t > at + 300) return; const was = rows[k - 1].ink, ahead = soon(k);
+        if (r.back > 300) when.push([k, "사라졌다 돌아옴 " + r.back]);
+        else if (was > 1000 && r.ink < 0.4 * was && ahead.some((n) => n > 0.7 * was)) when.push([k, `비었음 ${was}→${r.ink}`]);
+        else if (r.ink > 1.5 * was + 1000 && ahead.some((n) => n < 0.67 * r.ink)) when.push([k, `미리 비침 ${was}→${r.ink}→${Math.min(...ahead)}`]);
+      });
+      out.push({ at: Math.round(at - t.t0), when: when.map(([k, what]) => `+${Math.round(shots[k].t - at)}ms ${what}`), ink: rows.map((r, k) => Math.round(shots[k].t - at) + ":" + r.ink).join(" ") });
+    }
+  } finally { await page.close(); }
+  return out;
+}
 const self = (name) => fixed.find((s) => s.name === "작성 · " + name);
 
 for (const [kind, doc] of Object.entries(DOCS)) {
@@ -713,7 +745,8 @@ for (const [kind, doc] of Object.entries(DOCS)) {
     const t = await studio(a), { l } = t; await toSummary(t); await warm(t);
     const stop = await l.record(); await make(t); await done(t); await stop();
     const { q, swap, seen, m } = await verify(t, self(name));
-    check(m.steps >= 2, `부분 전환이 ${m.steps}회뿐`);
+    // Short answers end within a second, before a second step can start.
+    check(m.steps >= (doc === REPORT ? 2 : 1), `부분 전환이 ${m.steps}회뿐`);
     const blank = seen.filter((x) => !x.pages); check(!blank.length, `보이는 편집기에 쪽이 없는 순간 ${blank.length}개/${seen.length}`);
     const before = seen.filter((x) => x.t < swap).at(-1), after = seen.filter((x) => x.t > swap);
     for (const k of ["left", "width", "zoom"]) { const bad = after.filter((x) => Math.abs(x[k] - before[k]) > 1); check(!bad.length, `완성 때 ${k} ${before[k]} → ${bad[0]?.[k]}`); }
@@ -725,8 +758,25 @@ for (const [kind, doc] of Object.entries(DOCS)) {
     const empty = px.slice(typed).filter((p) => p.ink < 100 || p.paper < 0.35); check(!empty.length, `합성 화면이 빈 프레임 ${empty.length}/${px.length}`);
     const last = shown.filter((x) => x.t < swap).at(-1), [, end] = await pixels([last, shown.at(-1)], view);
     self(name).note += ` · 글자 보임 ${Math.round(px[typed].t - t.t0)}ms · 합성 프레임 ${px.length}개 · 완성 때 사라진 획 ${end.lost}px`;
+    const blink = await flicker(t, q, seen), bad = blink.filter((x) => x.when.length);
+    self(name).note += ` · 깜빡인 전환 ${bad.length}/${blink.length}${bad.map((x) => ` [${x.at}ms: ${x.when.join(", ")}]`).join("")}`; if (process.env.INK) for (const x of blink) console.log("INK", x.at, x.ink);
     check(end.lost < 150, `완성 전환 뒤 사라진 글자 획 ${end.lost}px`);
-    check(m.after <= 1500, `AI가 끝난 뒤 편집까지 ${m.after}ms`);
+  });
+}
+// Without the screen recorder, which slows every frame down. Limits: r33-live-editor.md section 5.
+for (const kind of ["보고서 A", "공문"]) {
+  const name = `시간 예산: ${kind} 3회`;
+  live(name, EDITOR_SETUP, {}, async (a) => {
+    const runs = [], views = [], steps = [];
+    for (let i = 0; i < 3; i++) {
+      Object.assign(cur().routes, script(paced(JSON.stringify(DOCS[kind]))));
+      const t = await studio(a); await toSummary(t); await warm(t); await make(t); await done(t); const { q, m } = await verify(t, self(name));
+      runs.push(m); steps.push(...t.l.stages.filter(([n]) => n === "live_step").map(([, ms]) => ms)); views.push(...q.calls.filter((c) => c.cmd === "docs_draft_view" && c.rev).map((c) => c.end - c.t)); await t.page.browserContext().close();
+    }
+    const v = (k) => runs.map((m) => m[k]), max = (x) => Math.max(...x);
+    self(name).note = `rev→새 글자 ${steps.join("/")}ms(중앙 ${median(steps)}, 그중 부분 문서 만들기 중앙 ${median(views)}·디버그 빌드) · 첫 전환 ${v("first").join("/")}ms · 결과→완성본 전환 ${v("final").join("/")}ms · 결과→편집 가능 ${v("after").join("/")}ms · 완성 뒤 타자 ${v("motion").join("/")}ms · 전체 ${v("edit").join("/")}ms`;
+    const over = []; if (median(steps) > 700) over.push(`rev→새 글자 중앙값 ${median(steps)}ms > 700`); if (max(steps) > 1000) over.push(`최대 ${max(steps)}ms > 1,000`); if (median(v("final")) > 900) over.push(`결과→전환 중앙값 ${median(v("final"))}ms > 900`); if (median(v("after")) > 1000) over.push(`결과→편집 가능 중앙값 ${median(v("after"))}ms > 1,000`);
+    check(!over.length, "예산 초과: " + over.join(", "));
   });
 }
 const NAMES = {
@@ -750,14 +800,19 @@ live(NAMES.cut, EDITOR_SETUP, script(paced(JSON.stringify(DOCS["공문"])), gpt(
   let q = await l.qa(); eq([q.fronts.at(-1).on, q.surfaces], [[id], 1], "되돌아온 문서·편집기 수"); check(q.loads.length > 4, "부분 문서가 보이지 않음");
   await t.click("#chat-log .error button"); if (await page.$("#ask[open]")) await t.click("#ask-yes"); await sleep(300); if (await page.$("#ask[open]")) await t.click("#ask-yes"); await done(t); await verify(t, self(NAMES.cut));
 });
-for (const [what, act, back] of [
-  ["취소", (t) => t.page.$eval("#ai-abort", (e) => e.click()), true],
-  ["키 삭제로 연결이 바뀜", (t, a) => a.call("account_action", { provider: "chatgpt", action: "logout" }), false],
-  ["창 닫기", (t) => t.page.evaluate(() => window.__emit("docs://close")), true],
-]) live(`쓰는 도중 ${what} → 편집기와 부분 문서가 남지 않음`, EDITOR_SETUP, { ...script(paced(JSON.stringify(REPORT), { gap: 40 })), ...REVOKE }, async (a) => {
-  const t = await studio(a); await toSummary(t); await warm(t); await make(t); await t.page.waitForFunction(() => __qa.calls.some((c) => c.cmd === "docs_draft_view" && c.rev >= 2), { timeout: 15000 }); await sleep(300);
-  await act(t, a); await sleep(1500); const q = await t.l.qa(); eq(q.surfaces, 0, "남은 편집기"); const id = randomUUID(); eq((await a.call("docs_draft_view", { id, after: 0 })).ok, null, "부분 문서");
-  check(await t.page.$eval("#home", (e) => getComputedStyle(e).visibility === "visible"), "처음 화면이 보이지 않음"); if (back && what === "취소") await t.page.waitForSelector("#turn .primary:enabled", { visible: true });
+const partway = async (a) => { const t = await studio(a); await toSummary(t); await warm(t); await make(t); await t.page.waitForFunction(() => __qa.calls.some((c) => c.cmd === "docs_draft_view" && c.rev >= 2), { timeout: 15000 }); await sleep(300); return t; };
+for (const [what, act] of [
+  ["취소", (t) => t.page.$eval("#ai-abort", (e) => e.click())],
+  ["키를 지움", async (t, a) => eq((await a.call("exaone_key_delete", { provider: null })).err, undefined, "키 삭제")],
+  ["창 닫기", (t) => t.page.evaluate(() => window.__emit("docs://close"))],
+]) live(`쓰는 도중 ${what} → 편집기와 부분 문서가 남지 않음`, EDITOR_SETUP, script(paced(JSON.stringify(REPORT), { gap: 40 })), async (a) => {
+  const t = await partway(a), id = (await t.l.qa()).calls.findLast((c) => c.cmd === "docs_draft_view").id;
+  await act(t, a); await sleep(1500); const q = await t.l.qa(); eq(q.surfaces, 0, "남은 편집기"); eq((await a.call("docs_draft_view", { id, after: 0 })).ok, null, "부분 문서");
+  const n = q.calls.length; await sleep(1500); eq((await t.l.qa()).calls.slice(n).filter((c) => c.cmd === "docs_draft_view").length, 0, "뒤늦은 부분 문서 요청");
+  check(await t.page.$eval("#home", (e) => getComputedStyle(e).visibility === "visible"), "처음 화면이 보이지 않음"); if (what === "취소") await t.page.waitForSelector("#turn .primary:enabled", { visible: true });
+});
+live("쓰는 도중 로그아웃은 거절되고 작성은 끝까지 감", EDITOR_SETUP, { ...script(paced(JSON.stringify(REPORT))), ...REVOKE }, async (a) => {
+  const t = await partway(a); eq((await logout(a)).err, "busy", "로그아웃"); await done(t); await verify(t, self("쓰는 도중 로그아웃은 거절되고 작성은 끝까지 감"));
 });
 live(NAMES.scroll, EDITOR_SETUP, script(paced(JSON.stringify(REPORT))), async (a) => {
   const t = await studio(a), { page, l } = t; await toSummary(t); await warm(t); await make(t); await page.waitForFunction(() => __qa.calls.filter((c) => c.cmd === "docs_draft_view" && c.rev).length >= 4, { timeout: 15000 });
@@ -797,6 +852,37 @@ live(NAMES.slow, EDITOR_SETUP, script(paced(JSON.stringify(REPORT))), async (a) 
   for (const f of page.frames()) await (f === page.mainFrame() ? page.emulateCPUThrottling(4) : f.client?.send("Emulation.setCPUThrottlingRate", { rate: 4 }).catch(() => {}));
   await make(t); await ready(t, 45000); await sleep(2500); const { seen } = await verify(t, self(NAMES.slow)); const from = seen.findIndex((x) => x.pages); check(!seen.slice(from).some((x) => !x.pages), "빈 화면"); eq(await page.$("#chat-log .error"), null, "오류"); check(l.stages.length, "단계");
 });
+
+// R33 review H1: one late or failed partial step must not take the written page away.
+const homeWatch = (t) => t.page.evaluate(() => { window.__home = []; let last; setInterval(() => { const h = document.querySelector("#home"), v = !h.hidden && getComputedStyle(h).visibility === "visible" && !document.querySelector(".surface:not(.live-back):not(.staging)"); if (v !== last) __home.push([Date.now(), last = v]); }, 20); });
+// Runs in the page: act on the n-th loadFile after the pair is warm, or on the finished bytes.
+const onLoad = (t, how, n) => t.page.evaluate(async (how, n) => {
+  const p = (await import("/editor/index.js")).RhwpEditor.prototype, load = p.loadFile, warm = __qa.loads.length; let seen = 0, failed = false;
+  p.loadFile = async function (...a) {
+    const final = __qa.calls.some((c) => c.cmd === "docs_draft" && c.end);
+    if (how === "slow" && !final && ++seen === n) { __qa.hit = Date.now(); await new Promise((r) => setTimeout(r, 1700)); }
+    if (how === "fail" && final && !failed) { failed = true; __qa.hit = Date.now(); throw Error("load"); }
+    return load.apply(this, a);
+  };
+}, how, n);
+const lateView = (a, wait) => { let n = 0; const call = a.call.bind(a); a.call = async (c, ...x) => { const r = await call(c, ...x); if (c === "docs_draft_view" && ++n === 3) { a.hit = Date.now(); await wait(); } return r; }; };
+for (const [what, act, warmPair] of [
+  ["부분 문서 응답이 1.7초 늦음", (t, a) => lateView(a, () => sleep(1700)), true],
+  ["부분 문서 응답이 끝내 오지 않음", (t, a) => lateView(a, () => sleep(20000)), true],
+  ["부분 문서 열기가 1.7초 늦음", (t) => onLoad(t, "slow", 2), true],
+  ["완성본 열기가 한 번 실패", (t) => onLoad(t, "fail"), false],
+]) {
+  const name = `쓰던 글이 완성까지 남음: ${what}`;
+  live(name, EDITOR_SETUP, script(paced(JSON.stringify(REPORT), { gap: 40 })), async (a) => {
+    const t = await studio(a); await toSummary(t); await warm(t); await homeWatch(t); await act(t, a); await make(t); await done(t);
+    const { q, swap, seen, m } = await verify(t, self(name)), home = await t.page.evaluate(() => __home), hit = a.hit ?? await t.page.evaluate(() => __qa.hit);
+    check(hit, "지연·실패가 일어나지 않음");
+    const from = q.fronts.find((f) => f.t >= t.t0 && f.on.length).t, bare = home.filter(([at, v]) => v && at > from + 100), gone = q.fronts.filter((f) => f.t > from && !f.on.length);
+    self(name).note += ` · 처음 화면이 다시 보인 횟수 ${bare.length} · 편집기 없는 순간 ${gone.length} · 완성본 전환 ${m.final ?? "예비 경로"}`;
+    check(!bare.length && !gone.length, "쓰던 화면이 사라짐"); eq(!!m.final, warmPair, "데워 둔 편집기로 완성");
+    const page = seen.findIndex((x) => x.pages); check(page >= 0 && !seen.slice(page).some((x) => !x.pages), "빈 화면"); check(swap > hit, "순서");
+  });
+}
 
 // ---------- question cards ----------
 const lastUser = () => JSON.parse(cur().hits.at(-1).body).input.filter((m) => m.role === "user").at(-1).content;
@@ -852,12 +938,12 @@ async function runOne(s) {
     try {
       await Promise.race([s.run(app), sleep(60000).then(() => { throw Error("60초 초과"); })]);
       for (const secret of [KEY, ACCESS, REFRESH, "llm wiki", "client-1", ...PRIVATE_TEXT]) check(!app.log.includes(secret), "ai.log에 비밀 또는 내용");
-    } catch (e) { return e.message; } finally { app.stop(); }
+    } catch (e) { return e.message; } finally { app.stop(); for (const c of cur().contexts ?? []) await c.close().catch(() => {}); }
   });
   s.ms = Date.now() - began;
   close();
 }
-const list = [...(opt.before ? repro : fixed), ...both].filter((s) => (!opt.only || s.name.includes(opt.only)) && !(opt.skip && s.name.includes(opt.skip)));
+const list = [...(opt.before ? repro : fixed), ...both].filter((s) => (!opt.only || opt.only.split("|").some((x) => s.name.includes(x))) && !(opt.skip && opt.skip.split("|").some((x) => s.name.includes(x))));
 // Studio scenarios measure frames and time, so they run alone after the others.
 const alone = (s) => s.name.startsWith("작성");
 const queue = list.filter((s) => !alone(s));

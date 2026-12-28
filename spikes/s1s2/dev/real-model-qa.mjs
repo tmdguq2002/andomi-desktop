@@ -265,14 +265,19 @@ async function attempt(r) {
   try {
     for (let n = 1; n <= 14; n++) {
       users.push(text);
-      const { reply } = await send("chat");
+      const { reply, row } = await send("chat");
       const a = flow("chat_accept", { state, text, reply });
+      row.next = a.next;
+      row.shown = a.reply;
+      row.card = a.card;
+      if (a.next === "ask") check(a.card && a.reply.trim(), "질문이 비었음");
+      else check(!a.card, "질문이 아닌 답에 카드");
       state = a.state;
       chat.push(a.reply);
       check(!a.reply.includes("[["), "표시 노출");
       if ((a.reply.match(/\?/g) ?? []).length > 2) r.warnings.push("물음표 3개 이상");
       if (n === 1 && id === "g1")
-        check(a.kinds && ["요지", "공문", "보고서"].every((k) => a.reply.includes(k)), "종류 질문 누락");
+        check(a.card?.options.length >= 2 && ["요지", "공문", "보고서"].every((k) => (a.reply + a.card.options.map((o) => o.label)).includes(k)), "종류 질문 누락");
       if (n === 1 && id === "g3") check(a.next === "write", "첫 턴 작성 아님");
       if (a.next === "write") {
         check(direct || confirmed, "승인 전 작성");
@@ -423,6 +428,11 @@ function report() {
         "|",
     );
   }
+  // Reading fewer than two options is allowed (the card keeps free input); an error is not.
+  const asks = results.flatMap((r) => r.turns.filter((t) => t.next === "ask").map((t) => ({ id: r.id, ...t })));
+  const read = asks.filter((t) => t.card.options.length >= 2);
+  lines.push("", `질문 ${asks.length}개 가운데 선택지를 읽은 것 ${read.length}개. 읽지 못한 것: ${asks.filter((t) => !read.includes(t)).map((t) => t.id).join(", ") || "없음"}`);
+  save("cards.md", asks.map((t) => `## ${t.id} · ${t.card.topic} (질문 ${t.card.number})\n${t.shown}\n${t.card.options.map((o) => `- ${o.label} | ${o.hint}`).join("\n")}\n`).join("\n"));
   save("result.json", { today, effort, calls, results });
   save("result.md", lines.join("\n") + "\n");
   return lines.join("\n");
