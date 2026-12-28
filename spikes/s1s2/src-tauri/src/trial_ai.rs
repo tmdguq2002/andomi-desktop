@@ -262,6 +262,7 @@ struct Session {
     // progress and cancellation checks must not reopen the account store.
     active_route: Option<(u64, Provider)>,
     // A fresh IPC call (including a manual retry) must not restart the burst.
+    retry_after: Option<Duration>,
     limited_until: Option<(Provider, std::time::Instant, &'static str)>,
 }
 
@@ -484,6 +485,7 @@ impl AiState {
             .map_err(|number| Fault::credential("credential write failed", number))?;
         session.provider = provider;
         session.key = Some(Zeroizing::new(key.to_owned()));
+        session.limited_until = None;
         session.generation = session.generation.wrapping_add(1);
         Ok("saved")
     }
@@ -493,6 +495,7 @@ impl AiState {
     fn delete(&self) -> Result<&'static str, Fault> {
         let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
         session.key = None;
+        session.limited_until = None;
         session.generation = session.generation.wrapping_add(1);
         self.store
             .delete()
@@ -517,6 +520,7 @@ impl AiState {
                 return Err(code.into());
             }
         }
+        session.retry_after = None;
         session.active_route = Some((session.generation, route));
         Ok(session.generation)
     }
@@ -530,7 +534,8 @@ impl AiState {
         if let (Some((_, provider)), Err(code)) = (active, &reply) {
             if matches!(
                 *code,
-                "gpt_limit"
+                "gpt_busy"
+                    | "gpt_limit"
                     | "openai_limit"
                     | "openai_quota"
                     | "exaone_limit"
@@ -539,11 +544,12 @@ impl AiState {
                     | "claude_limit"
                     | "ai_unavailable"
             ) {
-                session.limited_until = Some((
-                    provider,
-                    std::time::Instant::now() + Duration::from_secs(15),
-                    code,
-                ));
+                let now = std::time::Instant::now();
+                let until = session
+                    .retry_after
+                    .and_then(|wait| now.checked_add(wait))
+                    .unwrap_or_else(|| now + Duration::from_secs(15));
+                session.limited_until = Some((provider, until, code));
             }
         }
         if let (Some(key), Ok(answer)) = (&session.key, &reply) {
@@ -582,8 +588,10 @@ fn verify_online(app: &AppHandle, provider: Provider, key: &str) -> Result<(), &
         "",
         VERIFY,
     );
-    let response = crate::ai_http::limited(request, provider, "verify", || true, &|ms| {
-        retry_event(app, Kind::Standard, ms)
+    let response = crate::ai_http::limited(request, provider, "verify", || true, &|event| {
+        if let crate::ai_http::Retry::Automatic(ms) = event {
+            retry_event(app, Kind::Standard, ms)
+        }
     })?;
     if let Err(error) = verdict(response.status().as_u16()) {
         crate::ai_http::error_body(response);
@@ -919,7 +927,16 @@ fn probe(
         limits,
         mut on_text,
     } = call;
-    let progress = |ms| retry_event(app, limits.kind, ms);
+    let progress = |event| match event {
+        crate::ai_http::Retry::Automatic(ms) => retry_event(app, limits.kind, ms),
+        crate::ai_http::Retry::Cooldown(wait) => {
+            if let Ok(mut s) = ai.session.lock() {
+                if s.generation == generation {
+                    s.retry_after = Some(wait);
+                }
+            }
+        }
+    };
     let message = &message;
     budget(message, limits)?;
     let (provider, request) = {
@@ -1044,7 +1061,33 @@ async fn transmit(
     call: Call,
     active: impl Fn() -> bool + Send + 'static,
 ) -> Chat {
-    let generation = state.begin(confirmed).map_err(|f| f.report(&handle))?;
+    let panel = !matches!(call.limits.kind, Kind::Standard);
+    let app = handle.clone();
+    let report = |code: &&'static str| {
+        use tauri::{Emitter, EventTarget};
+        if !panel {
+            return;
+        }
+        let Some((_, until, error)) = state.session.lock().ok().and_then(|s| s.limited_until)
+        else {
+            return;
+        };
+        if error == *code {
+            let ms = until
+                .saturating_duration_since(std::time::Instant::now())
+                .as_millis()
+                .min(u64::MAX as u128) as u64;
+            let _ = app.emit_to(
+                EventTarget::webview_window("docpanel"),
+                "ai://cooldown",
+                (error, ms),
+            );
+        }
+    };
+    let generation = state
+        .begin(confirmed)
+        .map_err(|f| f.report(&handle))
+        .inspect_err(report)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         probe(
             &handle,
@@ -1056,7 +1099,7 @@ async fn transmit(
     })
     .await
     .unwrap_or(Err("connection"));
-    state.finish(generation, result)
+    state.finish(generation, result).inspect_err(report)
 }
 
 #[tauri::command]

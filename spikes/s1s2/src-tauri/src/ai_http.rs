@@ -32,7 +32,7 @@ pub fn send(request: reqwest::blocking::RequestBuilder) -> Result<Response, &'st
     })
 }
 
-fn delay(headers: &reqwest::header::HeaderMap, attempt: u32) -> Duration {
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     let header = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
     header("retry-after-ms")
         .map(Duration::from_millis)
@@ -43,9 +43,18 @@ fn delay(headers: &reqwest::header::HeaderMap, attempt: u32) -> Duration {
             let seconds = until.as_second() - jiff::Timestamp::now().as_second();
             Some(Duration::from_secs(seconds.max(0) as u64))
         })
+}
+
+fn delay(server: Option<Duration>, attempt: u32) -> Duration {
+    server
         .unwrap_or_default()
         // A repeated short Retry-After must not reset exponential backoff.
         .max(Duration::from_secs(2 << attempt))
+}
+
+pub enum Retry {
+    Automatic(u64),
+    Cooldown(Duration),
 }
 
 // Retry only HTTP rejections, never replay a started response stream.
@@ -54,7 +63,7 @@ pub fn limited(
     provider: crate::trial_ai::Provider,
     stage: &'static str,
     active: impl Fn() -> bool,
-    progress: &dyn Fn(u64),
+    progress: &dyn Fn(Retry),
 ) -> Result<Response, &'static str> {
     use crate::trial_ai::Provider;
     let mut remaining = Duration::from_secs(15);
@@ -101,29 +110,37 @@ pub fn limited(
         if r.status().as_u16() != 429 {
             return Ok(r);
         }
-        let wait = delay(h, attempt);
+        let server = retry_after(h);
+        let wait = delay(server, attempt);
         let code = error_body(r);
-        if provider == Provider::Exaone && day == Some(0) {
-            return Err("exaone_day_limit");
-        }
-        if code == "subscription_sharing_usage_limit_exceeded" {
-            return Err("gpt_limit");
-        }
-        if provider == Provider::Openai && code == "insufficient_quota" {
-            return Err("openai_quota");
-        }
-        if attempt == 2 || wait > remaining {
-            if matches!(
-                code.as_str(),
-                "server_overloaded"
-                    | "overloaded_error"
-                    | "subscription_sharing_usage_unavailable"
-                    | "subscription_sharing_user_unavailable"
-            ) {
+        let quota = match provider {
+            Provider::Exaone if day == Some(0) => Some("exaone_day_limit"),
+            Provider::Chatgpt if code == "subscription_sharing_usage_limit_exceeded" => {
+                Some("gpt_limit")
+            }
+            Provider::Openai if code == "insufficient_quota" => Some("openai_quota"),
+            _ => None,
+        };
+        if quota.is_some() || attempt == 2 || wait > remaining {
+            if let Some(duration) = server {
+                progress(Retry::Cooldown(duration));
+            }
+            if let Some(error) = quota {
+                return Err(error);
+            }
+            if provider != Provider::Chatgpt
+                && matches!(
+                    code.as_str(),
+                    "server_overloaded"
+                        | "overloaded_error"
+                        | "subscription_sharing_usage_unavailable"
+                        | "subscription_sharing_user_unavailable"
+                )
+            {
                 return Err("ai_unavailable");
             }
             return Err(match provider {
-                Provider::Chatgpt => "gpt_limit",
+                Provider::Chatgpt => "gpt_busy",
                 Provider::Exaone => "exaone_limit",
                 Provider::Openai => "openai_limit",
                 Provider::Gemini => "gemini_limit",
@@ -131,7 +148,7 @@ pub fn limited(
             });
         }
         remaining -= wait;
-        progress(wait.as_millis() as u64);
+        progress(Retry::Automatic(wait.as_millis() as u64));
         let start = std::time::Instant::now();
         while let Some(left) = wait.checked_sub(start.elapsed()) {
             if !active() {
@@ -139,7 +156,7 @@ pub fn limited(
             }
             std::thread::sleep(left.min(Duration::from_millis(100)));
         }
-        progress(0);
+        progress(Retry::Automatic(0));
     }
     unreachable!()
 }
@@ -301,14 +318,14 @@ mod tests {
     fn retry_order_and_backoff() {
         let mut h = reqwest::header::HeaderMap::new();
         for i in 0..3 {
-            assert_eq!(delay(&h, i), Duration::from_secs(2 << i));
+            assert_eq!(delay(retry_after(&h), i), Duration::from_secs(2 << i));
         }
         h.insert("retry-after", "7".parse().unwrap());
-        assert_eq!(delay(&h, 0), Duration::from_secs(7));
+        assert_eq!(delay(retry_after(&h), 0), Duration::from_secs(7));
         h.insert("retry-after-ms", "2500".parse().unwrap());
-        assert_eq!(delay(&h, 0), Duration::from_millis(2500));
+        assert_eq!(delay(retry_after(&h), 0), Duration::from_millis(2500));
         h.insert("retry-after-ms", "1000".parse().unwrap());
-        assert_eq!(delay(&h, 1), Duration::from_secs(4));
+        assert_eq!(delay(retry_after(&h), 1), Duration::from_secs(4));
     }
     #[test]
     fn classify_and_filter() {

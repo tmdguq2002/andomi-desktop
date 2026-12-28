@@ -33,6 +33,7 @@ const errors = {
   gpt_storage: "ChatGPT 연결 정보를 읽을 수 없습니다. 설정에서 ChatGPT로 다시 로그인하거나 이 PC의 ChatGPT 연결을 해제하세요.",
   gpt_login: "ChatGPT 인증을 확인할 수 없습니다. 같은 계정으로 다시 로그인하세요.",
   gpt_plan: "이 계정이나 워크스페이스에서 ChatGPT 요금제를 사용할 수 없습니다. 요금제와 사용 권한을 확인하세요.",
+  gpt_busy: "ChatGPT 요청이 잠시 많습니다. 잠시 후 다시 시도하세요.",
   gpt_limit: "ChatGPT 사용 한도에 도달했습니다. ChatGPT 설정에서 사용량과 앱별 한도를 확인하세요.",
   invalid_key: "안도미 설정에서 AI 연결을 확인하세요.",
   authentication: "AI 서비스 인증에 실패했어요. 발급받은 키를 확인하세요.",
@@ -410,7 +411,9 @@ async function consentForAI(gen) {
   return gen === aiGen;
 }
 
-const limited = code => ["ai_unavailable","rate_limit","gpt_limit","exaone_limit","exaone_day_limit","openai_limit","openai_quota","gemini_limit","claude_limit"].includes(code);
+const cooldowns = new Map();
+let refreshRetry;
+const limited = code => ["ai_unavailable","rate_limit","gpt_limit","gpt_busy","exaone_limit","openai_limit","gemini_limit","claude_limit"].includes(code);
 const retryable = code => limited(code) || ["connection","stream_interrupted","ai_timeout"].includes(code);
 
 function retryButton(code, action) {
@@ -418,13 +421,15 @@ function retryButton(code, action) {
   retry.type = "button";
   retry.onclick = action;
   if (limited(code)) {
-    const until = performance.now() + 15000;
+    let timer;
     const update = () => {
-      const seconds = Math.ceil((until - performance.now()) / 1000);
+      clearTimeout(timer);
+      const seconds = Math.ceil(((cooldowns.get(code) ?? 0) - performance.now()) / 1000);
       retry.disabled = seconds > 0;
       text(retry, seconds > 0 ? "다시 시도 (" + seconds + "초)" : "다시 시도");
-      if (seconds > 0) setTimeout(update, 1000);
+      if (seconds > 0) timer = setTimeout(update, 1000);
     };
+    refreshRetry = () => { if (retry.isConnected) update(); };
     update();
   }
   return retry;
@@ -464,7 +469,7 @@ async function requestAI(args, batch = null) {
       const note = bubble(phone
         ? "전화번호처럼 보이는 숫자가 있어요. 사업코드라면 ○○로 바꿔 보내고 한글에서 직접 채워 주세요."
         : message(code), "error");
-      if (draft || retryable(code)) {
+      if (retryable(code) || (draft && !["exaone_day_limit","openai_quota"].includes(code))) {
         const retry = retryButton(code, () => send(args.input,args.typed && $("chat-input").value === args.input));
         note.append(" ", retry);
         retry.scrollIntoView({block:"nearest"});
@@ -1119,6 +1124,10 @@ function clearAll() {
 }
 async function start() {
   document.body.inert = true;
+  await listen("ai://cooldown", ({payload: [code, ms]}) => {
+    cooldowns.set(code, performance.now() + ms);
+    refreshRetry?.();
+  });
   await listen("ai://retry", ({payload: ms}) => {
     if (!aiWaiting) return;
     $("ai-progress").hidden = ms > 0;

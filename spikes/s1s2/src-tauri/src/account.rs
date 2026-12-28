@@ -80,7 +80,7 @@ pub(crate) struct Request<'a> {
     pub instructions: &'a str,
     pub max: usize,
     pub idle_seconds: u64,
-    pub progress: &'a dyn Fn(u64),
+    pub progress: &'a dyn Fn(crate::ai_http::Retry),
     pub on_text: &'a mut dyn FnMut(&str),
 }
 pub(crate) fn send(request: Request<'_>, active: impl Fn() -> bool) -> Result<String> {

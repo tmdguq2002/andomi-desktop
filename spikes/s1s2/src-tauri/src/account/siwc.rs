@@ -183,13 +183,14 @@ fn failure(code: &str, status: u16) -> &'static str {
         "subscription_sharing_unsupported_capability"
         | "subscription_sharing_route_not_supported" => "gpt_unsupported",
         "subscription_sharing_invalid_user" => LOGIN,
-        "rate_limit_exceeded" | "subscription_sharing_usage_limit_exceeded" => "gpt_limit",
+        "subscription_sharing_usage_limit_exceeded" => "gpt_limit",
+        "rate_limit_exceeded" => "gpt_busy",
         "subscription_sharing_user_not_eligible" | "insufficient_scope" => PLAN,
         "invalid_grant" | "invalid_client" => LOGIN,
         _ => match status {
             401 => LOGIN,
             403 => PLAN,
-            429 => "gpt_limit",
+            429 => "gpt_busy",
             _ => ai_http::status_error(status),
         },
     }
@@ -364,7 +365,7 @@ fn grant(
     params: &[(&str, &str)],
     old: Option<&Tokens>,
     active: impl Fn() -> bool,
-    progress: &dyn Fn(u64),
+    progress: &dyn Fn(crate::ai_http::Retry),
 ) -> Result<Tokens> {
     let request = form(http.post(TOKEN), params);
     let mut t: Tokens = if old.is_some() {
@@ -711,7 +712,7 @@ fn responses(
             && body.get("reasoning").is_some()
             && !matches!(
                 failure(&code, status),
-                LOGIN | PLAN | "gpt_limit" | "ai_unavailable"
+                LOGIN | PLAN | "gpt_busy" | "gpt_limit" | "ai_unavailable"
             )
         {
             body.as_object_mut().unwrap().remove("reasoning");
@@ -919,7 +920,7 @@ mod tests {
         let limited = "data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\"}\n";
         assert_eq!(
             stream(limited.as_bytes(), 5, "", || true, &mut |_| {}),
-            Err("gpt_limit")
+            Err("gpt_busy")
         );
         let done = text.to_owned() + "data: {\"type\":\"response.completed\"}\n";
         assert_eq!(
@@ -1026,7 +1027,7 @@ mod tests {
             Ok("ab"),
             Ok("ab"),
             Err(LOGIN),
-            Err("gpt_limit"),
+            Err("gpt_busy"),
             Err("gpt_limit"),
             Err("cancelled"),
         ]

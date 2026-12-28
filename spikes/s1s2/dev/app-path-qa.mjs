@@ -2,6 +2,8 @@
 //   node app-path-qa.mjs                 working tree
 //   node app-path-qa.mjs --before <rev>  sources of <rev>; checks that the reported screen is reproduced
 //   --only <text>                        scenarios whose name contains <text>
+// The "화면" scenarios drive the real docpanel.html / trial.html in Chromium against the same
+// Rust process. They need PUPPETEER=<puppeteer-core.js> CHROME=<chrome> (and NO_SANDBOX=1 here).
 // The app sources are compiled unchanged except for the substitutions in app-path/build.rs.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync, spawn } from "node:child_process";
@@ -11,7 +13,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, isDeepStrictEqual } from "node:util";
 
 const { values: opt } = parseArgs({ options: { before: { type: "string" }, only: { type: "string" } } });
@@ -107,7 +109,7 @@ class App {
       const m = JSON.parse(l);
       if (m.id) { this.wait.get(m.id)(m); this.wait.delete(m.id); }
       else if (m.open) this.browser?.(m.open);
-      else this.events.push({ ...m, at: Date.now() });
+      else { this.events.push({ ...m, at: Date.now() }); this.onEvent?.(m); }
     });
     this.child.once("exit", () => { for (const f of this.wait.values()) f({ err: "app_exited" }); });
   }
@@ -181,8 +183,8 @@ after("재시도 대기 중 취소 → 바로 끝나고 더 보내지 않음", {
 after("OpenAI 키 잔액 부족 → openai_quota, 재시도 없음", { cred: SLOT.openai }, { openai: limit({}, "insufficient_quota") }, async (a) => {
   eq((await a.chat()).err, "openai_quota", "화면 오류"); eq(count("openai"), 1, "요청 수");
 });
-after("ChatGPT 스트림 안의 rate_limit_exceeded → gpt_limit", { cred: SLOT.chatgpt, token: true }, { ...GPT, gpt: sse({ type: "error", code: "rate_limit_exceeded" }) }, async (a) => {
-  eq((await a.chat()).err, "gpt_limit", "화면 오류");
+after("ChatGPT 스트림 안의 rate_limit_exceeded → gpt_busy", { cred: SLOT.chatgpt, token: true }, { ...GPT, gpt: sse({ type: "error", code: "rate_limit_exceeded" }) }, async (a) => {
+  eq((await a.chat()).err, "gpt_busy", "화면 오류");
 });
 after("ChatGPT 429(일시) 뒤 200 → 자동 재시도", { cred: SLOT.chatgpt, token: true }, { ...GPT, gpt: [limit({ "retry-after": "1" }), gpt(ASK)] }, async (a) => {
   eq((await a.chat()).ok?.reply, ASK, "질문"); eq(count("gpt"), 2, "요청 수"); eq(a.retries().length, 1, "진행 표시");
@@ -264,7 +266,8 @@ always("ChatGPT 로그인 창을 열어 둔 동안에도 EXAONE으로 문서 대
 
 // Plays the browser and OpenAI's authorization server.
 const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
-async function login(a, denyWrite = false) {
+// `hold` runs while the browser is open, before the user finishes signing in.
+async function login(a, denyWrite = false, hold = async () => {}) {
   let nonce, challenge;
   const b64 = (v) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
   Object.assign(cur().routes, {
@@ -279,12 +282,288 @@ async function login(a, denyWrite = false) {
   if (denyWrite) writeFileSync(a.credFile.replace(/\.[^.]*$/, "") + ".deny-write", "");
   a.browser = async (url) => {
     const q = new URL(url).searchParams; nonce = q.get("nonce"); challenge = q.get("code_challenge");
+    await hold();
     await fetch(`${q.get("redirect_uri")}?state=${q.get("state")}&client_id=client-1&code=abc`);
   };
   let r = await a.call("account_action", { provider: "chatgpt", action: "login" });
   if (opt.before && !r.err) r = await a.call("exaone_key_save", { key: "", provider: "chatgpt" }); // old trial.js
   return r;
 }
+
+// ---------- R31 QA2: consent, damaged login, waiting login, Medium/Low paths ----------
+const gate = () => { let open; const p = new Promise((r) => { open = r; }); return { p, open }; };
+const file = (a) => join(a.data, "chatgpt.dpapi");
+const prefs = (a) => JSON.parse(readFileSync(join(a.data, "settings.json"), "utf8"));
+const REVOKE = { "auth.openai.com/.well-known/openid-configuration": json(200, { issuer: "http://auth.openai.com", revocation_endpoint: "http://auth.openai.com/revoke" }), "auth.openai.com/revoke": json(200, {}) };
+const PLAN = `{"intent":"schedule","title":"회의","date":"${new Date().getFullYear() + 1}-06-01","start":null,"end":null,"allDay":true}`;
+const slow = (g, reply) => async () => { await g.p; return reply; };
+const raw = (a) => a.call("docs_chat", { id: randomUUID(), state: null, text: TEXT });
+const logout = (a) => a.call("account_action", { provider: "chatgpt", action: "logout" });
+const GOOD = { host: "urn:uuid:h", client: "client-1", subject: "user-1", tokens: { access_token: ACCESS, refresh_token: REFRESH, scope: "chatgpt.tokens.use.direct", expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, id_token: "" } };
+
+for (const [what, slot, token] of [["EXAONE", SLOT.exaone, false], ["ChatGPT", SLOT.chatgpt, true]])
+  after(`동의 · 제공자 기록이 없는 옛 동의 + ${what} → 다시 묻지 않음`, { cred: slot, token }, ALL, async (a) => {
+    const r = await a.chat(); eq([r.asked, r.ok?.reply], [false, ASK], "동의·답");
+  });
+after("동의 · 바뀐 대상에 동의하면 앱을 다시 켜도 묻지 않고, 원래 대상으로 돌아오면 다시 물음", { cred: SLOT.exaone, token: true }, { ...ALL, ...REVOKE }, async (a) => {
+  eq((await a.chat()).asked, true, "ChatGPT 첫 동의"); eq(prefs(a).aiConsentProvider, "chatgpt", "저장된 제공자");
+  a.stop(); await sleep(200); a.start(); eq((await a.chat()).asked, false, "다시 켠 뒤");
+  eq((await logout(a)).err, undefined, "로그아웃"); const r = await a.chat(); eq([r.asked, r.ok?.reply], [true, ASK], "EXAONE 재동의");
+});
+after("동의 · 확인 창을 보는 동안 대상이 바뀌면 그 동의를 거절", { cred: SLOT.exaone, consent: false }, ALL, async (a) => {
+  await a.call("docs_ai_consent", { agreed: false }); a.token = GOOD;
+  eq((await a.call("docs_ai_consent", { agreed: true })).err, "provider_mismatch", "동의"); eq((await raw(a)).err !== undefined, true, "전송 거절");
+  eq([prefs(a).aiConsent, sent()], [false, []], "저장·전송");
+});
+after("동의 · 동의한 뒤 보내기 직전에 대상이 바뀌면 전송하지 않음", { cred: SLOT.exaone }, ALL, async (a) => {
+  eq((await a.call("docs_ai_consent", { agreed: false })).ok.agreed, true, "EXAONE 동의"); a.token = GOOD;
+  eq((await raw(a)).err, "provider_mismatch", "결과"); eq(sent(), [], "전송");
+});
+after("동의 · 일정 창도 제공자별로 확인하고, 문서 창 동의와 공유", { cred: SLOT.exaone, token: true }, { ...ALL, gpt: gpt(PLAN) }, async (a) => {
+  eq((await a.call("ai_consent_status", { provider: "chatgpt" })).ok, false, "옛 EXAONE 동의");
+  eq((await a.call("exaone_schedule", { message: "회의", provider: "chatgpt" })).err, "consent_required", "동의 전");
+  eq((await a.call("exaone_schedule", { message: "회의", provider: "exaone" })).err, "provider_mismatch", "이전 대상"); eq(sent(), [], "전송");
+  eq((await a.call("ai_consent_save", { provider: "chatgpt", agreed: true })).ok, true, "동의");
+  eq((await a.call("exaone_schedule", { message: "회의", provider: "chatgpt" })).ok?.title, "회의", "일정"); eq((await a.call("docs_ai_consent", { agreed: false })).ok.agreed, true, "문서 창");
+});
+after("동의 · 다른 키를 등록하면 다시 물음", { cred: SLOT.exaone }, ALL, async (a) => {
+  eq((await a.call("exaone_key_save", { key: KEY + "x", provider: "exaone" })).ok, "saved", "등록"); eq((await a.chat()).asked, true, "동의");
+});
+
+for (const [what, dpapi] of [["내용 손상", "broken"], ["0바이트", ""]])
+  after(`손상 · ${what} → 해제에 동의하면 파일을 지우고 EXAONE으로 전송`, { cred: SLOT.exaone, dpapi }, ALL, async (a) => {
+    writeFileSync(file(a), dpapi);
+    eq((await a.call("docs_status")).ok.recovery, true, "창 상태"); const c = (await a.call("docs_ai_consent", { agreed: false })).ok;
+    eq([c.agreed, c.recovery, c.provider], [false, true, "exaone"], "복구 안내"); eq((await raw(a)).err, "consent_required", "동의 전"); eq([existsSync(file(a)), sent()], [true, []], "동의 전 파일·전송");
+    const r = await a.chat(); eq([r.ok?.reply, sent(), existsSync(file(a))], [ASK, ["exaone"], false], "답·전송·파일"); eq((await a.call("docs_status")).ok.recovery, false, "복구 뒤 상태");
+  });
+after("손상 · 안내를 보는 동안 다시 로그인했으면 새 토큰을 지우지 않음", { cred: SLOT.exaone, dpapi: "broken" }, ALL, async (a) => {
+  await a.call("docs_ai_consent", { agreed: false }); a.token = GOOD;
+  eq((await a.call("docs_ai_consent", { agreed: true })).err, "provider_mismatch", "결과"); eq(a.token.tokens.access_token, ACCESS, "토큰");
+});
+after("손상 · 로그인을 취소하면 파일 그대로, 다시 로그인하면 복구", { cred: SLOT.exaone, dpapi: "broken" }, ALL, async (a) => {
+  const g = gate(), p = login(a, false, async () => { g.open(); await new Promise(() => {}); }); await g.p;
+  await a.call("account_cancel"); eq((await p).err, "login_cancelled", "취소"); eq(readFileSync(file(a), "utf8"), "broken", "파일");
+  eq((await login(a)).err, undefined, "로그인"); const r = await a.chat(); eq([r.asked, r.ok?.reply, sent()], [true, ASK, ["gpt"]], "동의·답·전송");
+});
+after("손상 · 연결 칸이 ChatGPT뿐일 때 안내하고 연결 해제로 복구", { cred: SLOT.chatgpt, dpapi: "broken" }, ALL, async (a) => {
+  eq((await a.chat()).err, "gpt_storage", "문서"); eq((await a.call("chatgpt_connected")).err, "gpt_storage", "설정"); eq((await logout(a)).err, undefined, "해제"); eq(existsSync(file(a)), false, "파일");
+  eq((await login(a)).err, undefined, "로그인"); eq((await a.chat()).ok?.reply, ASK, "답");
+});
+after("손상 · 일정 창은 아무 데도 보내지 않고, 새 EXAONE 키 등록은 가능", { cred: SLOT.exaone, dpapi: "broken" }, ALL, async (a) => {
+  eq((await a.call("ai_provider")).err, "gpt_storage", "대상"); eq((await a.call("exaone_schedule", { message: "회의", provider: "exaone" })).err, "gpt_storage", "일정"); eq(sent(), [], "전송");
+  eq((await a.call("exaone_key_save", { key: KEY + "x", provider: "exaone" })).ok, "saved", "등록"); eq((await a.chat()).ok?.reply, ASK, "답");
+});
+
+after("로그인 대기 · EXAONE으로 문서·일정·키 등록, 취소 뒤에도 그대로", { cred: SLOT.exaone }, { ...ALL, exaone: exaone(PLAN) }, async (a) => {
+  const g = gate(), p = login(a, false, async () => { g.open(); await new Promise(() => {}); }); await g.p;
+  eq((await a.call("ai_provider")).ok, "exaone", "대상"); eq((await a.call("exaone_schedule", { message: "회의", provider: "exaone" })).ok?.title, "회의", "일정");
+  cur().routes.exaone = exaone(ASK); eq((await a.chat()).ok?.reply, ASK, "문서"); eq((await a.call("exaone_test")).ok, "ok", "연결 확인");
+  eq((await a.call("account_action", { provider: "chatgpt", action: "login" })).err, "busy", "두 번째 로그인");
+  await a.call("account_cancel"); eq((await p).err, "login_cancelled", "취소"); const r = await a.chat(); eq([r.asked, r.ok?.reply], [false, ASK], "취소 뒤"); eq(sent(), ["exaone"], "전송");
+});
+after("로그인 대기 · EXAONE 답변 중 로그인이 끝나면 그 답은 취소되고 새 대상에 다시 동의", { cred: SLOT.exaone }, ALL, async (a) => {
+  const reply = gate(), opened = gate(), finish = gate(); cur().routes.exaone = slow(reply, exaone(ASK));
+  const p = login(a, false, async () => { opened.open(); await finish.p; }); await opened.p;
+  const chat = a.chat(); while (!count("exaone")) await sleep(20);
+  finish.open(); eq((await p).err, undefined, "로그인"); reply.open(); check(["cancelled", "provider_mismatch"].includes((await chat).err), "이전 답변이 취소되지 않음"); eq(count("gpt"), 0, "동의 전 전송");
+  const r = await a.chat(); eq([r.asked, r.ok?.reply], [true, ASK], "새 대상");
+});
+after("로그인 대기 · 해제 요청이 늦어도 EXAONE 키로 돌아가 쓸 수 있음", { cred: SLOT.exaone, token: true }, { ...ALL, ...REVOKE, "auth.openai.com/revoke": json(500, {}) }, async (a) => {
+  eq((await logout(a)).err, "gpt_revoke", "해제"); eq((await a.call("ai_provider")).ok, "exaone", "대상"); const r = await a.chat(); eq([r.asked, r.ok?.reply], [true, ASK], "동의·답");
+});
+
+after("L1 · 한도에 걸린 뒤 다른 EXAONE 키를 등록하면 바로 쓸 수 있음", { cred: SLOT.exaone }, { ...ALL, exaone: limit({ "retry-after": "60" }) }, async (a) => {
+  eq((await a.chat()).err, "exaone_limit", "이전 키"); cur().routes.exaone = exaone(ASK);
+  eq((await a.call("exaone_key_save", { key: KEY + "x", provider: "exaone" })).ok, "saved", "등록"); eq((await a.chat()).err, undefined, "새 키로 보낸 결과");
+});
+after("L1 · EXAONE 한도 뒤 ChatGPT로 로그인하면 바로 쓸 수 있음", { cred: SLOT.exaone }, { ...ALL, exaone: limit({ "retry-after": "60" }) }, async (a) => {
+  eq((await a.chat()).err, "exaone_limit", "EXAONE"); await login(a); eq((await a.chat()).ok?.reply, ASK, "ChatGPT");
+});
+after("L2 · ChatGPT의 일시적인 429와 요금제 한도를 다른 오류로 구분", { cred: SLOT.chatgpt, token: true }, { ...GPT, gpt: limit({ "retry-after": "60" }) }, async (a) => {
+  check((await a.chat()).err !== "gpt_limit", "일시 429도 gpt_limit(\"사용 한도 도달\")");
+});
+
+// ---------- real pages in Chromium, bridged to the same Rust process ----------
+const UI = fileURLToPath(new URL("../ui/", import.meta.url));
+let chrome;
+const browser = () => (chrome ??= import(pathToFileURL(process.env.PUPPETEER).href).then(({ default: p }) => p.launch({
+  executablePath: process.env.CHROME,
+  args: [...(process.env.NO_SANDBOX ? ["--no-sandbox"] : []), "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"],
+})));
+async function open(a, win) {
+  const page = await (await (await browser()).createBrowserContext()).newPage();
+  page.setDefaultTimeout(8000);
+  const csp = JSON.parse(readFileSync(UI + "../src-tauri/tauri.conf.json", "utf8")).app.security.csp;
+  await page.setRequestInterception(true);
+  page.on("request", (r) => {
+    const { origin, pathname } = new URL(r.url()), path = UI + pathname.slice(1);
+    if (origin !== "http://tauri.localhost" || !existsSync(path)) return r.respond({ status: 404 });
+    const type = { html: "text/html", js: "text/javascript", css: "text/css", png: "image/png" }[pathname.split(".").pop()];
+    r.respond({ body: readFileSync(path), contentType: type, headers: { "Content-Security-Policy": csp } });
+  });
+  await page.exposeFunction("__call", (cmd, args) => a.call(cmd, args, win));
+  await page.evaluateOnNewDocument(() => {
+    const on = {};
+    window.__emit = (event, payload) => (on[event] ?? []).forEach((f) => f({ event, payload }));
+    // The schedule store and bubble are outside the harness.
+    const local = { trial_status: { state: "unlocked", items: [] }, trial_bubble: { side: "top", offset: 100 }, reminder_get: 10, reminder_status: { minutes: 10, count: 0, next: null, checked: 1, failure: null }, docs_close: "ok" };
+    window.__TAURI__ = {
+      core: { async invoke(cmd, args = {}) {
+        if (Object.hasOwn(local, cmd)) return local[cmd];
+        const r = await window.__call(cmd, args);
+        if ("err" in r) throw r.err;
+        return r.ok;
+      } },
+      event: { async listen(name, f) { (on[name] ??= []).push(f); return () => {}; } },
+    };
+  });
+  a.onEvent = (m) => { if (m.to === win) page.evaluate((e, p) => window.__emit(e, p), m.event, m.payload).catch(() => {}); };
+  await page.goto(`http://tauri.localhost/${win}.html`);
+  const t = {
+    page, text: (s) => page.$eval(s, (e) => e.textContent), has: (s, re, timeout) => page.waitForFunction((s, r) => new RegExp(r).test(document.querySelector(s)?.textContent ?? ""), { timeout: timeout ?? 8000, polling: 50 }, s, re.source).catch(async () => { throw Error(`${s}에 ${re} 없음: ${(await t.text(s).catch(() => "(없음)")).slice(0, 200)}`); }),
+    click: (s) => page.waitForSelector(s + ":enabled", { visible: true }).then(() => page.$eval(s, (e) => e.click())),
+    idle: () => sleep(200).then(() => page.waitForSelector('#content[aria-busy="false"]')), // trial.js
+    // docpanel.js
+    async say(text = TEXT) { await page.$eval("#chat-input", (e, v) => { e.value = v; }, text); await t.click("#chat-send"); },
+    async agree() { await page.$eval("#ai-safe", (e) => e.click()); await t.click("#ask-yes"); },
+    retry: () => page.$eval("#chat-log .error button", (b) => ({ off: b.disabled, text: b.textContent })),
+  };
+  if (win === "docpanel") { await page.waitForFunction(() => !document.body.inert && document.querySelector("#rules-note").textContent); await page.$eval('#home [data-action="ai"]', (e) => e.click()); await page.waitForSelector("#ai[open]"); }
+  else await page.waitForFunction(() => document.querySelector("#content").getAttribute("aria-busy") === "false" && !/확인 필요/.test(document.querySelector("#badge").textContent) || /ChatGPT 연결 확인/.test(document.querySelector("#badge").textContent));
+  return t;
+}
+const settings = async (t) => { if (await t.page.$eval("#ai", (e) => e.hidden)) { await t.page.$eval('[aria-controls="ai"]', (e) => e.click()); } await t.page.waitForSelector("#ai:not([hidden])"); };
+const screen = process.env.PUPPETEER && process.env.CHROME ? after : () => {};
+
+screen("화면 · H1 전송 대상이 ChatGPT로 바뀌면 OpenAI를 밝혀 다시 묻고, 취소하면 보내지 않음", { cred: SLOT.exaone, token: true }, ALL, async (a) => {
+  const t = await open(a, "docpanel"); eq(await t.text("#ai-provider"), "전송 대상 · ChatGPT 로그인", "표시"); await t.say();
+  await t.has("#ask-title", /AI 전송 대상 확인/); await t.has("#ask-text", /OpenAI|ChatGPT/); await t.click("#ask-no"); await sleep(300); eq(sent(), [], "취소 뒤 전송");
+  await t.say(); await t.page.waitForSelector("#ask[open]"); await t.agree(); await t.has("#chat-log", /어떤 문서로 쓸까요/); eq(sent(), ["gpt"], "전송");
+});
+screen("화면 · H2 손상 안내 → 취소하면 파일 유지, 동의하면 EXAONE으로 대화", { cred: SLOT.exaone, dpapi: "broken" }, ALL, async (a) => {
+  const t = await open(a, "docpanel"); eq(await t.text("#ai-provider"), "ChatGPT 연결 확인 필요", "표시"); await t.say();
+  await t.has("#ask-text", /손상된 ChatGPT 연결 파일을 삭제/); await t.click("#ask-no"); await sleep(300); eq([existsSync(file(a)), sent()], [true, []], "취소 뒤");
+  await t.say(); await t.page.waitForSelector("#ask[open]"); await t.agree(); await t.has("#chat-log", /어떤 문서로 쓸까요/);
+  eq([existsSync(file(a)), sent(), await t.text("#ai-provider")], [false, ["exaone"], "전송 대상 · LG EXAONE 키"], "동의 뒤");
+});
+screen("화면 · H2 설정 창에서 손상을 알리고 [연결 해제]로 EXAONE 복구", { cred: SLOT.exaone, dpapi: "broken" }, ALL, async (a) => {
+  const t = await open(a, "trial"); await settings(t); await t.has("#badge", /ChatGPT 연결 확인 필요/); await t.has("#key-note", /연결 정보를 읽을 수 없습니다/);
+  await t.click("#logout"); await t.page.waitForSelector("dialog[open]"); await t.click("#accept"); await t.has("#badge", /전송 대상 · .*EXAONE/); await t.has("#feedback", /해제했습니다/); eq(existsSync(file(a)), false, "파일");
+});
+screen("화면 · H3 로그인 대기 중 문서 창에서 EXAONE 대화", { cred: SLOT.exaone }, ALL, async (a) => {
+  const g = gate(), p = login(a, false, async () => { g.open(); await new Promise(() => {}); }); await g.p;
+  const t = await open(a, "docpanel"); eq([await t.text("#ai-provider"), await t.page.$eval("#ai-key-note", (e) => e.hidden)], ["전송 대상 · LG EXAONE 키", true], "표시");
+  await t.say(); await t.has("#chat-log", /어떤 문서로 쓸까요/); await a.call("account_cancel"); await p;
+});
+screen("화면 · 설정에서 로그인하면 연결 칸이 ChatGPT로 바뀌고, 해제하면 미등록", { cred: SLOT.exaone }, ALL, async (a) => {
+  const t = await open(a, "trial"); await settings(t); await t.has("#badge", /EXAONE/);
+  const call = a.call, ctx = cur(); // The fake browser finishes the sign-in that the page starts.
+  a.call = (cmd, args, win) => { if (cmd !== "account_action") return call.call(a, cmd, args, win); a.call = call; return store.run(ctx, () => login(a)); };
+  await t.page.select("#provider", "chatgpt"); await t.idle(); await t.click("#save"); await t.has("#feedback", /연결했어요/); await t.has("#badge", /전송 대상 · ChatGPT 로그인/); eq(a.cred, SLOT.chatgpt, "연결 칸");
+  Object.assign(cur().routes, REVOKE); await settings(t); await t.idle(); await t.click("#delete"); await t.page.waitForSelector("dialog[open]"); await t.click("#accept"); await t.has("#feedback", /해제했습니다/); await t.idle(); eq([await t.text("#badge"), a.cred], ["미등록", null], "해제 뒤");
+});
+screen("화면 · 토큰과 EXAONE 키가 함께 있을 때 해제하면 EXAONE으로 바뀐다고 알림", { cred: SLOT.exaone, token: true }, { ...ALL, ...REVOKE }, async (a) => {
+  const t = await open(a, "trial"); await settings(t); await t.has("#badge", /전송 대상 · ChatGPT 로그인/); await t.idle(); await t.click("#delete"); await t.page.waitForSelector("dialog[open]"); await t.click("#accept");
+  await t.has("#feedback", /현재 전송 대상은 .*EXAONE/); await t.idle(); await t.has("#badge", /전송 대상 · .*EXAONE/); eq(a.cred, SLOT.exaone, "키");
+});
+screen("화면 · 일정 창도 바뀐 대상에 동의를 받고 전송", { cred: SLOT.exaone, token: true }, { ...ALL, gpt: gpt(PLAN) }, async (a) => {
+  const t = await open(a, "trial"); await t.page.$eval('[aria-controls="agenda"]', (e) => e.click()); await t.page.waitForSelector("#quick:enabled", { visible: true });
+  await t.page.type("#quick", "회의"); await t.click("#quick-go"); await t.page.waitForSelector("dialog[open]"); await t.has("dialog[open]", /ChatGPT 로그인에 전송됩니다/); eq(sent(), [], "동의 전");
+  await t.page.$eval("#safe", (e) => e.click()); await t.click("#accept"); await t.page.waitForSelector("#draft-title", { visible: true }); eq(sent(), ["gpt"], "전송");
+});
+screen("화면 · M1 자동 재시도 안내가 보이고 답이 오면 사라짐", { cred: SLOT.exaone }, { exaone: [limit({ "retry-after": "1" }), exaone(ASK)] }, async (a) => {
+  const t = await open(a, "docpanel"); await t.say(); await t.has("#ai-retry", /2초 후 자동 재시도/); await t.has("#chat-log", /어떤 문서로 쓸까요/); await sleep(200); eq(await t.text("#ai-retry"), "", "안내 지움");
+});
+screen("화면 · M1 [다시 시도]는 서버가 알린 16초 동안 꺼졌다 켜지고, 누르면 이어짐", { cred: SLOT.exaone }, { exaone: limit({ "retry-after": "16" }) }, async (a) => {
+  const t = await open(a, "docpanel"); await t.say(); await t.page.waitForSelector("#chat-log .error button"); let b = await t.retry(); check(b.off && /1[56]초/.test(b.text), "처음 " + JSON.stringify(b));
+  cur().routes.exaone = exaone(ASK); await t.page.waitForSelector("#chat-log .error button:enabled", { timeout: 18000 }); await t.click("#chat-log .error button"); await t.has("#chat-log", /어떤 문서로 쓸까요/); eq(count("exaone"), 2, "요청 수");
+});
+screen("화면 · M2 서버가 60초 뒤 오라고 하면 15초 뒤에 버튼을 켜지 않음", { cred: SLOT.exaone }, { exaone: limit({ "retry-after": "60" }) }, async (a) => {
+  const t = await open(a, "docpanel"); await t.say(); await t.page.waitForSelector("#chat-log .error button"); await sleep(16500); const b = await t.retry(); check(b.off, `16.5초 뒤 버튼이 켜짐("${b.text}")`);
+});
+screen("화면 · M2 차단 중 다시 보내도 남은 시간이 늘지 않음", { cred: SLOT.exaone }, { exaone: limit({ "retry-after": "60" }) }, async (a) => {
+  const t = await open(a, "docpanel"); await t.say(); await t.page.waitForSelector("#chat-log .error button"); await sleep(8000); await t.say(); await sleep(700);
+  await t.page.waitForSelector("#chat-log .error button"); const b = await t.retry(), n = Number(b.text.match(/(\d+)초/)?.[1]); eq(count("exaone"), 1, "요청 수"); check(n >= 48 && n <= 52, `60초 중 8초 뒤 다시 보내니 ${n}초`);
+});
+for (const [what, setup, routing, words] of [
+  ["EXAONE 하루 한도", { cred: SLOT.exaone }, { exaone: limit({ "x-day-rate-limit-remaining": "0" }) }, /하루 호출 한도/],
+  ["OpenAI 잔액 부족", { cred: SLOT.openai }, { openai: limit({}, "insufficient_quota") }, /잔액/],
+]) screen(`화면 · M2 ${what}에는 15초 뒤 재시도를 권하지 않음`, setup, routing, async (a) => {
+  const t = await open(a, "docpanel"); await t.say(); await t.has("#chat-log", words); await sleep(200); const b = await t.retry().catch(() => null); check(!b || !/초\)/.test(b.text), `"${b?.text}" 표시`);
+});
+
+// ---------- R32: waiting time, key change, ChatGPT 429 wording ----------
+const left = (b) => Number(b.text.match(/(\d+)초/)?.[1] ?? 0);
+const near = (n, want, what) => check(n >= want - 2 && n <= want, `${what}: ${n}초 (기대 ${want}초)`);
+const failed = async (t, words) => { await t.has("#chat-log .error", words); await sleep(150); return t.retry().catch(() => null); };
+for (const [what, headers, want] of [["초 단위 60", { "retry-after": "60" }, 60], ["ms 단위 30500", { "retry-after-ms": "30500", "retry-after": "5" }, 31], ["HTTP 날짜 40초 뒤", null, 41], ["헤더 없음", {}, 15]])
+  screen(`대기 · 화면 카운트다운이 서버 값과 같음 (${what})`, { cred: SLOT.exaone }, {}, async (a) => {
+    cur().routes.exaone = () => limit(headers ?? { "retry-after": new Date(Date.now() + 40500).toUTCString() });
+    const t = await open(a, "docpanel"); await t.say(); await t.page.waitForSelector("#chat-log .error button", { timeout: 15000 }); await sleep(150); near(left(await t.retry()), want, "버튼");
+  });
+screen("대기 · 문서 창을 다시 열어도 남은 시간부터 셈", { cred: SLOT.exaone }, { exaone: limit({ "retry-after": "60" }) }, async (a) => {
+  let t = await open(a, "docpanel"); await t.say(); await failed(t, /한도/); await sleep(4000);
+  t = await open(a, "docpanel"); await t.say(); near(left(await failed(t, /한도/)), 56, "다시 연 창"); eq(count("exaone"), 1, "요청 수");
+});
+screen("대기 · 일정 창에서 걸린 한도도 문서 창에 남은 시간으로 보임", { cred: SLOT.exaone }, { exaone: limit({ "retry-after": "60" }) }, async (a) => {
+  eq((await a.call("exaone_schedule", { message: "회의", provider: "exaone" })).err, "exaone_limit", "일정"); await sleep(3000);
+  const t = await open(a, "docpanel"); await t.say(); near(left(await failed(t, /한도/)), 57, "문서 창"); eq(count("exaone"), 1, "요청 수");
+});
+screen("대기 · 503은 15초", { cred: SLOT.exaone }, { exaone: json(503, {}) }, async (a) => {
+  const t = await open(a, "docpanel"); await t.say(); near(left(await failed(t, /혼잡/)), 15, "버튼");
+});
+for (const [what, setup, routing, words] of [
+  ["EXAONE 하루 한도", { cred: SLOT.exaone }, { exaone: [exaone("[[작성]]"), limit({ "x-day-rate-limit-remaining": "0", "retry-after": "60" })] }, /한도가 초기화된 뒤/],
+  ["OpenAI 잔액 부족", { cred: SLOT.openai }, { openai: [openai("[[작성]]"), limit({ "retry-after": "60" }, "insufficient_quota")] }, /잔액이나 사용 한도를 확인/],
+]) screen(`대기 · 작성 단계의 ${what}에도 버튼 없이 할 일을 안내하고 창을 계속 쓸 수 있음`, setup, routing, async (a) => {
+  const t = await open(a, "docpanel"); await t.say(); eq(await failed(t, words), null, "버튼"); eq(await t.page.$eval("#chat-send", (e) => e.disabled), false, "보내기");
+});
+screen("대기 · 작성 단계의 일시 한도는 카운트다운 뒤 이어서 작성", { cred: SLOT.exaone }, { exaone: [exaone("[[작성]]"), limit({ "retry-after": "16" })] }, async (a) => {
+  const t = await open(a, "docpanel"); await t.say(); near(left(await failed(t, /한도/)), 16, "버튼"); cur().routes.exaone = exaone(ASK);
+  await t.page.waitForSelector("#chat-log .error button:enabled", { timeout: 18000 }); await t.click("#chat-log .error button"); await t.has("#chat-log", /어떤 문서로 쓸까요/);
+});
+after("대기 · 성공하면 이전 서버 대기 시간이 다음 오류에 남지 않음", { cred: SLOT.exaone }, { exaone: [limit({ "retry-after": "16" }), exaone(ASK), json(503, {})] }, async (a) => {
+  eq((await a.chat()).err, "exaone_limit", "1"); await sleep(16200); eq((await a.chat()).ok?.reply, ASK, "2"); eq((await a.chat()).err, "ai_unavailable", "3");
+  const ms = a.events.filter((e) => e.event === "ai://cooldown").at(-1).payload; eq(ms[0], "ai_unavailable", "코드"); check(ms[1] > 14000 && ms[1] <= 15000, "503 대기 " + ms[1]);
+});
+
+screen("키 · 60초 차단 중 설정에서 새 키를 등록하면 문서 창에서 바로 대화", { cred: SLOT.exaone }, { exaone: limit({ "retry-after": "60" }) }, async (a) => {
+  const t = await open(a, "docpanel"); await t.say(); await failed(t, /한도/); cur().routes.exaone = exaone(ASK);
+  eq((await a.call("exaone_key_save", { key: KEY + "x", provider: "exaone" })).ok, "saved", "등록"); await sleep(200); eq(await t.page.$("#chat-log .error button"), null, "이전 버튼"); await t.page.$eval('#home [data-action="ai"]', (e) => e.click()); // The key change clears and closes the dialog.
+  await t.say(); await t.page.waitForSelector("#ask[open]"); await t.agree(); await t.has("#chat-log", /어떤 문서로 쓸까요/); eq(cur().hits.at(-1).auth, `Bearer ${KEY}x`, "키");
+});
+after("키 · 지웠다가 다시 등록해도 차단이 남지 않음", { cred: SLOT.exaone }, { exaone: limit({ "retry-after": "60" }) }, async (a) => {
+  eq((await a.chat()).err, "exaone_limit", "이전"); cur().routes.exaone = exaone(ASK); await a.call("exaone_key_delete", { provider: null });
+  eq((await a.call("exaone_key_save", { key: KEY, provider: "exaone" })).ok, "saved", "등록"); eq((await a.chat()).ok?.reply, ASK, "답");
+});
+after("키 · 등록에 실패하면 이전 키의 차단은 그대로", { cred: SLOT.exaone }, { exaone: [limit({ "retry-after": "60" }), json(401, {})] }, async (a) => {
+  eq((await a.chat()).err, "exaone_limit", "이전"); check((await a.call("exaone_key_save", { key: KEY + "x", provider: "exaone" })).err, "등록이 성공함"); eq(a.cred, KEY, "키");
+  eq((await a.chat()).err, "exaone_limit", "차단"); eq(count("exaone"), 2, "요청 수");
+});
+after("키 · ChatGPT 차단 뒤 다시 로그인하면 풀리고, 해제하면 EXAONE으로 바로", { cred: SLOT.exaone, token: true }, { ...ALL, ...REVOKE, gpt: limit({ "retry-after": "60" }) }, async (a) => {
+  eq((await a.chat()).err, "gpt_busy", "ChatGPT"); eq((await logout(a)).err, undefined, "해제"); eq((await a.chat()).ok?.reply, ASK, "EXAONE");
+  cur().routes.gpt = gpt(ASK); eq((await login(a)).err, undefined, "로그인"); eq((await a.chat()).ok?.reply, ASK, "새 로그인");
+});
+
+const USAGE = "subscription_sharing_usage_limit_exceeded";
+for (const [what, code, want] of [["rate_limit_exceeded", "rate_limit_exceeded", "gpt_busy"], ["코드 없음", null, "gpt_busy"], ["server_overloaded", "server_overloaded", "gpt_busy"], ["요금제 한도", USAGE, "gpt_limit"]])
+  for (const stage of ["gpt", "models", "token"])
+    after(`429 · ChatGPT ${stage} 단계 ${what} → ${want}`, { cred: SLOT.chatgpt, token: stage === "token" ? "expired" : true }, { ...GPT, [stage]: limit({ "retry-after": "60" }, code) }, async (a) => {
+      eq((await a.chat()).err, want, "오류"); eq(count(stage), 1, "요청 수");
+    });
+after("429 · ChatGPT 스트림 안의 요금제 한도 → gpt_limit", { cred: SLOT.chatgpt, token: true }, { ...GPT, gpt: sse({ type: "error", code: USAGE }) }, async (a) => { eq((await a.chat()).err, "gpt_limit", "오류"); });
+for (const [what, code, words, not] of [["일시 429", "rate_limit_exceeded", /ChatGPT 요청이 잠시 많습니다/, /사용 한도/], ["요금제 한도", USAGE, /사용 한도에 도달/, /잠시 많습니다/]]) {
+  screen(`429 · 문서 창 문구: ${what}`, { cred: SLOT.chatgpt, token: true }, { ...GPT, gpt: limit({ "retry-after": "60" }, code) }, async (a) => {
+    const t = await open(a, "docpanel"); await t.say(); const b = await failed(t, words); check(!not.test(await t.text("#chat-log .error")), "두 문구가 섞임"); near(left(b), 60, "버튼");
+  });
+  screen(`429 · 일정 창 문구: ${what}`, { cred: SLOT.chatgpt, token: true }, { ...GPT, gpt: limit({ "retry-after": "60" }, code) }, async (a) => {
+    const t = await open(a, "trial"); await t.page.$eval('[aria-controls="agenda"]', (e) => e.click()); await t.page.waitForSelector("#quick:enabled", { visible: true }); await t.page.type("#quick", "회의"); await t.click("#quick-go"); await t.page.waitForSelector("dialog[open]"); await t.click("#accept"); await t.has("#feedback", words);
+  });
+}
+after("429 · 다른 제공자의 과부하는 ai_unavailable, 한도는 제공자별 코드", { cred: SLOT.gemini }, { gemini: [limit({ "retry-after": "60" }, "server_overloaded")] }, async (a) => {
+  eq((await a.chat()).err, "ai_unavailable", "과부하"); a.stop(); await sleep(200); a.start(); cur().routes.gemini = limit({ "retry-after": "60" }); eq((await a.chat()).err, "gemini_limit", "한도");
+});
 
 async function runOne(s) {
   const ctx = { hits: [], routes: Object.fromEntries(Object.entries(s.routing).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v])) };
@@ -302,6 +581,8 @@ const list = [...(opt.before ? repro : fixed), ...both].filter((s) => !opt.only 
 const queue = [...list];
 await Promise.all(Array.from({ length: 6 }, async () => { while (queue.length) await runOne(queue.shift()); }));
 for (const s of list) console.log((s.error ? "실패  " : "통과  ") + s.name + (s.error ? "\n      " + s.error : ""));
+if (chrome) await (await chrome).close();
+if (screen !== after && !opt.before) console.log("건너뜀  화면 시나리오(PUPPETEER, CHROME 없음)");
 const fail = list.filter((s) => s.error).length;
 console.log(`\n통과 ${list.length - fail} · 실패 ${fail} (${opt.before ? "수정 전 " + opt.before : "작업 폴더"})`);
 process.exit(fail ? 1 : 0);

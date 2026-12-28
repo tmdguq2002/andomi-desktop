@@ -20,6 +20,7 @@ const errors = {
   gpt_storage: "ChatGPT 연결 정보를 읽을 수 없습니다. 설정에서 ChatGPT로 다시 로그인하거나 이 PC의 ChatGPT 연결을 해제하세요.",
   gpt_login: "ChatGPT 인증을 확인할 수 없습니다. 같은 계정으로 다시 로그인하세요.",
   gpt_plan: "이 계정이나 워크스페이스에서 ChatGPT 요금제를 사용할 수 없습니다. 요금제와 사용 권한을 확인하세요.",
+  gpt_busy: "ChatGPT 요청이 잠시 많습니다. 잠시 후 다시 시도하세요.",
   gpt_limit: "ChatGPT 사용 한도에 도달했습니다. ChatGPT 설정에서 사용량과 앱별 한도를 확인하세요.",
   gpt_timeout: "로그인 대기 시간이 초과됐습니다. 브라우저 탭을 닫고 다시 시도하세요.",
   gpt_revoke: "이 PC에서 토큰을 삭제했지만 서버 해제를 확인하지 못했습니다. ChatGPT 설정에서 안도미 권한을 해제하세요.",

@@ -80,6 +80,22 @@ async fn call(app: AppHandle, q: Value) -> Result<Value, &'static str> {
         #[cfg(not(after))]
         "exaone_key_delete" => out(trial_ai::exaone_key_delete(win, app.state()).await),
         "exaone_test" => out(trial_ai::exaone_test(win, app.state(), true).await),
+        // UI tests and the schedule window (R31 signatures only).
+        "docs_rules" => out(docs_helper::docs_rules(win).await),
+        #[cfg(after)]
+        "exaone_schedule" => {
+            let settings = app.state();
+            out(
+                trial_ai::exaone_schedule(win, app.state(), settings, s("message"), provider())
+                    .await,
+            )
+        }
+        #[cfg(after)]
+        "ai_consent_status" => out(trial_ai::ai_consent_status(win, provider(), app.state()).await),
+        #[cfg(after)]
+        "ai_consent_save" => {
+            out(trial_ai::ai_consent_save(win, provider(), app.state(), a["agreed"] == true).await)
+        }
         "account_action" => out(account::account_action(win, provider(), s("action")).await),
         "account_cancel" => out(account::account_cancel(win)),
         "chatgpt_connected" => out(account::chatgpt_connected(win)),
