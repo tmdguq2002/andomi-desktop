@@ -567,6 +567,8 @@ try {
           bytes.every((v,i) => v === final.charCodeAt(i)));
         this._iframe.testEditor = this;
         const result = load.call(this,bytes,...args);
+        if (this._iframe.closest(".live-back") && __docStub.warmLoads < 3)
+          return result.then(value => { __docStub.warmLoads++; return value; });
         if (__docStub.holdPartial && this._iframe.dataset.final === "false" &&
             this._iframe.closest(".live-back") && document.querySelector(".live-front")) {
           __docStub.holdPartial = false;
@@ -652,9 +654,11 @@ try {
       return frame;
     };
     const probe = structuredClone(flows.report);
-    probe.turns[0].events[1].after = 1700;
     await setup(probe);
     await page.evaluate(() => {
+      // Keep the first delta isolated until the wrong-id and duplicate checks finish.
+      __docStub.warmLoads = 0;
+      __docStub.flow.turns[0].events[1].hold = new Promise(resolve => { window.resumeChat = resolve; });
       window.leaked = false;
       const log = document.querySelector("#chat-log");
       new MutationObserver(() => { window.leaked ||= log.textContent.includes("[["); })
@@ -670,6 +674,9 @@ try {
       window.lateChat = () => sendDelta(id,99);
     });
     assert.equal(await page.$eval(".reply",p => p.textContent),probe.turns[0].events[0].event.text);
+    // Both background editors and the blank page restore focus after loading.
+    await page.waitForFunction(() => __docStub.warmLoads === 3);
+    await page.evaluate(() => resumeChat());
     await visible("#answer-0");
     await page.evaluate(() => lateChat());
     assert.equal(await page.$eval(".reply",p => p.textContent),probe.turns[0].result.reply);
@@ -762,6 +769,9 @@ try {
     await page.waitForFunction(() => __docStub.calls.findLastIndex(c => c.cmd === "docs_create") >
       __docStub.calls.findLastIndex(c => c.cmd === "docs_live_warm"));
     await new Promise(r => setTimeout(r,900));
+    await page.evaluate(() => {
+      __docStub.holdDraft = new Promise(resolve => { window.resumeDraft = resolve; });
+    });
     await confirm();
     const front = async () => (await visible(".live-front iframe")).contentFrame();
     const idle = await front();
@@ -779,6 +789,7 @@ try {
     await page.keyboard.up("Control");
     assert.equal(await idle.$eval("#sb-zoom-val",el => el.textContent),zoom);
     await page.focus("#chat-input");
+    await page.evaluate(() => resumeDraft());
     await page.waitForFunction(() => __docStub.calls.filter(c => c.cmd === "docs_draft_view").length >= 2);
     assert.equal(await page.evaluate(() => document.activeElement.id),"chat-input");
     const partial = await front();

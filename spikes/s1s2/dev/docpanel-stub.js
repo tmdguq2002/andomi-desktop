@@ -50,7 +50,8 @@
     const {draftError,holdDraft} = stub;
     if (writing) live = {id,rev:0,views:item.views};
     if (writing && holdDraft) await holdDraft;
-    for (const {after,event} of item.events) {
+    for (const {after,event,hold} of item.events) {
+      if (hold) await hold;
       if (after) await wait(after);
       if (writing && live?.id !== id) throw "cancelled";
       if (writing && event.kind === "rev") live.rev = event.rev;
