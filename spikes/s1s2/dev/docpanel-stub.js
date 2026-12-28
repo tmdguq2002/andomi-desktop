@@ -100,7 +100,7 @@
     docs_live_warm: a => (keys(a,[]),stub.warm ?? stub.flow.draft.views[0].data),
     docs_draft_view: async a => {
       keys(a,["id","after"]);
-      if (a.after && stub.viewDelay) await wait(stub.viewDelay);
+      if (a.after && stub.holdView) await stub.holdView;
       if (live?.id !== a.id || !stub.agreed) return null;
       return live.views.findLast(v => v.rev > a.after && v.rev <= live.rev) ?? null;
     },
@@ -109,6 +109,7 @@
     docs_ai_send: async p => {
       if (!stub.agreed) throw "consent_required";
       stub.sent = (stub.sent || 0) + 1;
+      if (stub.holdSend) await stub.holdSend;
       await wait(sendDelay);
       keys(p,["templateId","fields","selection"]);
       if (p.templateId==="polish") return {replacement:"시설을 점검합니다."};

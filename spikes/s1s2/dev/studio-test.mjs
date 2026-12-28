@@ -1,4 +1,5 @@
 import { existsSync, appendFileSync, readFileSync as read } from "node:fs";
+import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const { default: puppeteer } = await import(
@@ -6,10 +7,21 @@ const { default: puppeteer } = await import(
 );
 const part = process.argv.includes("--part") ? process.argv[process.argv.indexOf("--part")+1] : "all";
 assert(["live","rest","all"].includes(part));
+// Transport the large Studio binaries over loopback. Base64 CDP replies
+// for two concurrent editors can exhaust Studio's handshake deadline.
+const binaries = new Map();
+const server = createServer((req,res) => {
+  const bytes = binaries.get(req.url);
+  if (!bytes) return res.writeHead(404).end();
+  res.writeHead(200, {"Content-Type":"application/wasm"}).end(bytes);
+});
+await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
+server.unref();
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME,
   ignoreDefaultArgs: ["--hide-scrollbars"],
-  args: process.env.NO_SANDBOX ? ["--no-sandbox"] : [],
+  args: [`--host-resolver-rules=MAP studio.localhost 127.0.0.1:${server.address().port}`,
+    ...(process.env.NO_SANDBOX ? ["--no-sandbox"] : [])],
 });
 const ui = fileURLToPath(new URL("../ui/", import.meta.url));
 const host = "http://tauri.localhost",
@@ -18,6 +30,7 @@ const external = [],
   errors = [];
 try {
   const page = await browser.newPage();
+  if (process.env.STUDIO_CPU) await page.emulateCPUThrottling(Number(process.env.STUDIO_CPU));
   page.setDefaultTimeout(15000);
   const shot = async (name) => {
     if (process.env.STUDIO_SHOTS) await page.screenshot({ path: process.env.STUDIO_SHOTS + "/" + name + ".png" });
@@ -42,12 +55,25 @@ try {
       : JSON.parse(read(ui + "../src-tauri/tauri.conf.json")).app.security.csp;
     if (!child && pathname === "/favicon.ico") return r.respond({ status: 204 });
     try {
+      if (child && /^\/assets\/[\w-]+\.wasm$/.test(pathname)) {
+        if (!binaries.has(pathname)) binaries.set(pathname,read(ui+"studio"+pathname));
+        return r.continue();
+      }
       const body =
         pathname === "/"
           ? Buffer.from("<!doctype html><body></body>")
           : read(ui + (child ? "studio" : "") + decodeURIComponent(pathname));
+      // Observe the application's promises in the test server only. A stub
+      // reply may still be awaiting editor state or cancellation handling.
+      let response = body;
+      if (pathname === "/live-editor.js") response += "\nwindow.liveSession = () => session;";
+      if (pathname === "/docpanel.js") response += `
+        const check = autoCheck, request = requestAI;
+        autoCheck = (...args) => window.lastCheck = check(...args);
+        requestAI = (...args) => window.lastAI = request(...args);
+      `;
       await r.respond({
-        body,
+        body: response,
         contentType:
           pathname === "/"
             ? "text/html"
@@ -68,7 +94,41 @@ try {
   await page.evaluateOnNewDocument(() => {
     if (self !== top) {
       // Inspect the renderer in its own origin. No pixels cross the IPC boundary.
+      // Freeze only the writing animation for pixel sampling. Keep Chromium
+      // painting, and run the original draw and watchdog on the same clock.
+      const now = performance.now.bind(performance);
+      const raf = window.requestAnimationFrame.bind(window);
+      const timeout = window.setTimeout.bind(window);
+      let paused, skipped = 0, draw, watchdog;
+      performance.now = () => (paused ?? now()) - skipped;
+      window.requestAnimationFrame = callback => {
+        if (paused == null || callback.name !== "draw") return raf(callback);
+        draw = callback;
+      };
+      window.setTimeout = (callback, ms, ...args) => {
+        if (!window.sampleWriting || callback.name !== "stop" || !document.querySelector(".andomi-writing"))
+          return timeout(callback, ms, ...args);
+        paused = now();
+        watchdog = {callback, ms};
+      };
+      window.sampleInk = delta => {
+        if (!draw || paused == null) throw Error("writing is not paused");
+        skipped -= delta;
+        watchdog.ms -= delta;
+        const next = draw;
+        draw = null;
+        next();
+      };
+      window.resumeInk = () => {
+        skipped += now() - paused;
+        paused = null;
+        window.sampleWriting = false;
+        timeout(watchdog.callback, watchdog.ms);
+        raf(draw);
+        draw = null;
+      };
       let watching = false;
+      addEventListener("wheel", e => { if (e.ctrlKey) window.wheelSeen = true; }, true);
       function checkPage() {
         if (!watching) return;
         const box = document.querySelector("#scroll-container").getBoundingClientRect();
@@ -86,9 +146,14 @@ try {
           watching = true;
           checkPage();
         }
+        if (e.data === "andomi-live-settle") window.settling = true;
+        if (e.data === "andomi-live-still") window.settling = false;
         if (["andomi-live-settle","andomi-live-end"].includes(e.data)) watching = false;
       });
       new MutationObserver(() => {
+        const applied = document.querySelector(".andomi-applied span");
+        if (applied?.getClientRects().length && getComputedStyle(applied).visibility === "visible")
+          window.appliedLabel = applied.textContent;
         const mask = document.querySelector(".andomi-writing");
         if (mask && (!window.startedWriting || window.motionMs)) {
           window.startedWriting = performance.now();
@@ -99,6 +164,11 @@ try {
     }
     addEventListener("message", e => {
       if (!e.isTrusted || e.source !== parent) return;
+      if (e.data === "andomi-refit-width") {
+        const port = e.ports[0];
+        const post = port.postMessage.bind(port);
+        port.postMessage = ok => { window.fitDone = ok; post(ok); };
+      }
       if (e.data === "andomi-show-body") window.__showBody = true;
       if (e.data !== "andomi-writing-body") return;
       document.querySelector("#scroll-container").scrollTop = 0;
@@ -136,50 +206,67 @@ try {
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
   console.log("isolated Studio ready, parent IPC blocked");
-  async function checkCarets(pens, frames = 3) {
+  async function checkCarets(child, pens, frames = 3) {
+    await child.waitForSelector(".andomi-writing span");
     // Read composited Chromium frames, independently of Studio's metrics.
     // Each purple caret should have newly revealed ink on its left.
     const gaps = [];
     for (let n = 0; n < frames; n++) {
-      // Sample frames within the shortest animation.
-      if (n) await new Promise(resolve => setTimeout(resolve, pens === 1 ? 95 : 60));
+      if (n) await child.evaluate(() => {
+        const pens = [...document.querySelectorAll(".andomi-writing span")];
+        const positions = pens.map(p => p.style.cssText);
+        do { sampleInk(60); }
+        while (pens.some((p,i) => p.style.cssText === positions[i]));
+      });
       const name = n === 0 ? "start" : n === frames-1 ? "middle" : null;
       const path = name && process.env.STUDIO_SHOTS
         ? process.env.STUDIO_SHOTS + (pens === 1 ? "/writing-" : "/parallel-") + name + ".png"
         : undefined;
-      const png = await page.screenshot({encoding:"base64", path});
-      const frameGaps = await page.evaluate(async png => {
-        const img = new Image();
-        img.src = "data:image/png;base64," + png;
-        await img.decode();
-        const canvas = document.createElement("canvas");
-        const w = canvas.width = img.width, h = canvas.height = img.height;
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img,0,0);
-        const data = ctx.getImageData(0,0,w,h).data;
-        const prev = window.lastWritingFrame;
-        window.lastWritingFrame = data;
-        if (!prev) return [];
-        const purple = i => data[i] === 117 && data[i+1] === 51 && data[i+2] === 235;
-        const gaps = [];
-        for (let i=0; i<data.length; i+=4) {
-          if (!purple(i) || purple(i-4) || purple(i-4*w) || !purple(i+4*w)) continue;
-          let gap = Infinity;
-          for (let row=i; purple(row); row+=4*w) {
-            for (let dx=1; dx<=12; dx++) {
-              const j=row-4*dx;
-              if (Math.abs(prev[j]-data[j])>60 && !(prev[j]===117 && prev[j+1]===51 && prev[j+2]===235)) gap=Math.min(gap,dx-1);
+      // An out-of-process iframe can still show the previous raster after
+      // draw returns. Compare only once the new pen positions are painted.
+      const deadline = AbortSignal.timeout(page.getDefaultTimeout());
+      let frameGaps;
+      do {
+        deadline.throwIfAborted();
+        const png = await page.screenshot({encoding:"base64", path});
+        frameGaps = await page.evaluate(async png => {
+          const img = new Image();
+          img.src = "data:image/png;base64," + png;
+          await img.decode();
+          const canvas = document.createElement("canvas");
+          const w = canvas.width = img.width, h = canvas.height = img.height;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img,0,0);
+          const data = ctx.getImageData(0,0,w,h).data;
+          const prev = window.lastWritingFrame;
+
+          const purple = i => data[i] === 117 && data[i+1] === 51 && data[i+2] === 235;
+          const gaps = [], positions = [];
+          for (let i=0; i<data.length; i+=4) {
+            if (!purple(i) || purple(i-4) || purple(i-4*w) || !purple(i+4*w)) continue;
+            positions.push(i);
+            if (!prev) continue;
+            let gap = Infinity;
+            for (let row=i; purple(row); row+=4*w) {
+              for (let dx=1; dx<=12; dx++) {
+                const j=row-4*dx;
+                if (Math.abs(prev[j]-data[j])>60 && !(prev[j]===117 && prev[j+1]===51 && prev[j+2]===235)) gap=Math.min(gap,dx-1);
+              }
             }
+            gaps.push(Number.isFinite(gap) ? gap : null);
           }
-          gaps.push(Number.isFinite(gap) ? gap : null);
-        }
-        return gaps;
-      }, png);
+          if (!positions.length || positions.join() === window.lastPens) return null;
+          window.lastPens = positions.join();
+          window.lastWritingFrame = data;
+          return gaps;
+        }, png);
+      } while (frameGaps === null);
       if (n) assert(frameGaps.length >= pens, `frame ${n}, caret gaps: ${JSON.stringify(frameGaps)}`);
       gaps.push(...frameGaps);
     }
+    await child.evaluate(() => resumeInk());
     console.log("writing caret gaps in CSS pixels", gaps);
-    await page.evaluate(() => delete window.lastWritingFrame);
+    await page.evaluate(() => { delete window.lastWritingFrame; delete window.lastPens; });
     assert.ok(gaps.every(g => g != null && g <= 3),
       `${pens} caret(s), gaps in CSS px by frame: ${JSON.stringify(gaps)} (null = no new ink within 12px)`);
   }
@@ -193,7 +280,7 @@ try {
         el.height = 560;
         await editor.loadFile(Uint8Array.from(atob(data), c => c.charCodeAt(0)), "bold.hwpx");
       }, read(samples + "/bold.hwpx").toString("base64"));
-      await new Promise(resolve => setTimeout(resolve, 900));
+      await frame.waitForSelector(".document-page-canvas[data-rhwp-rendered-zoom]", {visible:true});
       await shot("bold");
     }
     await page.setViewport({width:960,height:1220});
@@ -205,36 +292,55 @@ try {
       const {port2} = new MessageChannel();
       el.contentWindow.postMessage("andomi-writing", "http://studio.localhost", [port2]);
     }, read(samples + "/example.hwpx").toString("base64"));
-    await frame.waitForSelector(".andomi-writing", {visible:true, timeout:2500});
-    await frame.waitForSelector(".andomi-writing",{hidden:true,timeout:2400});
+    await frame.waitForFunction(() => window.startedWriting != null);
+    await frame.waitForFunction(() => window.motionMs > 0);
     assert(await frame.evaluate(() => motionMs <= 2000),"U9 short");
     // Replay on the same raster to compare composited pixels while scrolling.
     async function replayWriting() {
+      await frame.evaluate(() => { window.sampleWriting = true; });
       await page.evaluate(() => {
         const {port2} = new MessageChannel();
         document.querySelector("iframe").contentWindow.postMessage("andomi-writing","http://studio.localhost",[port2]);
       });
-      await frame.waitForSelector(".andomi-writing",{visible:true,timeout:2400});
+      await frame.waitForSelector(".andomi-writing span",{visible:true});
     }
-    async function ink() {
-      const png = await page.screenshot({encoding:"base64",clip:{x:100,y:180,width:740,height:660}});
-      return page.evaluate(async png => {
-        const img = new Image();
-        img.src = "data:image/png;base64,"+png;
-        await img.decode();
-        const canvas = document.createElement("canvas");
-        canvas.width = img.width;
-        canvas.height = img.height;
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img,0,0);
-        const pixels = ctx.getImageData(0,0,img.width,img.height).data;
-        let ink = 0, purple = 0;
-        for (let i=0; i<pixels.length; i+=4) {
-          if (pixels[i] < 160 && pixels[i+1] < 160 && pixels[i+2] < 160) ink++;
-          if (pixels[i] === 117 && pixels[i+1] === 51 && pixels[i+2] === 235) purple++;
-        }
-        return {ink,purple};
-      },png);
+    // Stamp the iframe outside the measured rectangle. A screenshot can
+    // otherwise contain a previous (or empty) surface after a scroll.
+    const origin = await page.$eval("iframe", el => {
+      const r = el.getBoundingClientRect();
+      return [r.left+el.clientLeft+4, r.top+el.clientTop+4];
+    });
+    async function ink(red) {
+      await frame.evaluate(red => {
+        const stamp = window.stamp ??= document.body.appendChild(document.createElement("div"));
+        stamp.style.cssText = "position:fixed;left:0;top:0;width:8px;height:8px;z-index:2147483647;" +
+          "pointer-events:none;background:rgb("+red+",240,200)";
+      },red);
+      const deadline = AbortSignal.timeout(page.getDefaultTimeout());
+      for (;;) {
+        deadline.throwIfAborted();
+        const png = await page.screenshot({encoding:"base64",captureBeyondViewport:false});
+        const result = await page.evaluate(async (png,[x,y],red) => {
+          const img = new Image();
+          img.src = "data:image/png;base64,"+png;
+          await img.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = img.width;
+          canvas.height = img.height;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img,0,0);
+          const stamp = ctx.getImageData(x,y,1,1).data;
+          if (stamp[0] !== red || stamp[1] !== 240 || stamp[2] !== 200) return null;
+          const pixels = ctx.getImageData(100,180,740,660).data;
+          let ink = 0, purple = 0;
+          for (let i=0; i<pixels.length; i+=4) {
+            if (pixels[i] < 160 && pixels[i+1] < 160 && pixels[i+2] < 160) ink++;
+            if (pixels[i] === 117 && pixels[i+1] === 51 && pixels[i+2] === 235) purple++;
+          }
+          return {ink,purple};
+        },png,origin,red);
+        if (result) return result;
+      }
     }
     await page.mouse.move(500,500);
     await replayWriting();
@@ -246,31 +352,36 @@ try {
       const initial = offset();
       window.offsetErrors = [];
       box.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,clientX:box.clientWidth-1}));
-      const timer = setInterval(() => {
-        if (!mask.isConnected) return clearInterval(timer);
-        box.scrollTop = box.scrollTop > 45 ? 20 : 65;
+      window.scrollInk = top => {
+        box.scrollTop = top;
         offsetErrors.push(Math.abs(offset()-initial));
-      },200);
+        sampleInk(200);
+      };
     });
-    const early = await ink();
+    const early = await ink(50);
+    await frame.evaluate(() => addEventListener("wheel", () => { window.scrolled = true; }, {capture:true,once:true}));
     await page.mouse.wheel({deltaY:30});
-    await frame.waitForFunction(() => offsetErrors.length >= 2 || motionMs,{timeout:1000});
-    const later = await ink();
+    await frame.waitForFunction(() => window.scrolled);
+    await frame.evaluate(() => { scrollInk(65); scrollInk(20); });
+    const later = await ink(100);
+    await frame.evaluate(() => resumeInk());
     assert(early.purple && later.purple && later.ink > early.ink,"U8 "+JSON.stringify({early,later}));
-    await frame.waitForSelector(".andomi-writing",{hidden:true,timeout:2000});
+    await frame.waitForFunction(() => window.motionMs > 0);
     const offsets = await frame.evaluate(() => offsetErrors);
     assert(offsets.length >= 2 && offsets.every(d => d <= 1),"U8 offsets "+offsets);
     assert(await frame.evaluate(() => motionMs <= 2000),"U9 scrolling");
-    const final = await ink();
+    const final = await ink(150);
+    await frame.evaluate(() => stamp.remove());
     assert(!final.purple && final.ink >= later.ink,"U9 pixels "+JSON.stringify(final));
     await replayWriting();
-    await checkCarets(4);
-    await frame.waitForSelector(".andomi-writing",{hidden:true,timeout:2400});
+    await checkCarets(frame,4);
+    await frame.waitForFunction(() => window.motionMs > 0);
     await replayWriting();
     await frame.focus('[aria-label="문서 편집 입력"]');
     const beforeEdit = await page.evaluate(async () => (await editor.getDocumentState()).changeSeq);
     await page.keyboard.type("x");
     assert.equal(await frame.$(".andomi-writing"),null);
+    await frame.evaluate(() => resumeInk());
     assert(await page.evaluate(async n => (await editor.getDocumentState()).changeSeq > n,beforeEdit),"U10");
     await page.setViewport({width:960,height:600});
     assert.equal(await frame.$(".andomi-writing"), null);
@@ -285,7 +396,7 @@ try {
           el.height = 2820;
           await editor.loadFile(Uint8Array.from(atob(data), c => c.charCodeAt(0)), "auc.hwpx", {skipUnsavedGuard:true});
         }, auc[kind]);
-        await new Promise(resolve => setTimeout(resolve, 350));
+        await frame.waitForSelector(".document-page-canvas[data-rhwp-rendered-zoom]", {visible:true});
         await page.screenshot({path: process.env.STUDIO_SHOTS + "/" + kind + ".png", fullPage: true});
       }
     }
@@ -312,8 +423,10 @@ try {
       // The menu overlaps the cross-origin Studio frame. A layout box alone
       // doesn't mean Chromium has painted the open menu above that frame.
       const item = await visible("nav details[open] " + selector + ":enabled");
-      await item.evaluate(() => new Promise(resolve =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await page.waitForFunction(button => {
+        const r = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }, {}, item);
       const received = await item.evaluateHandle(button => {
         const result = {clicked:false};
         button.addEventListener("click", e => { result.clicked = e.isTrusted; }, {once:true});
@@ -417,7 +530,7 @@ try {
     await menu("new");
     await page.waitForFunction(() => document.querySelector("#filename").textContent === "새 문서.hwpx");
     await page.evaluate(() => release(__docStub.report));
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+    await page.evaluate(() => window.lastCheck);
     assert.equal(await page.$eval("#check-open", el => el.textContent), "점검");
     console.log("check panel, navigation, edit, save, clear and stale reply passed", shared ? "shared" : "stub");
     const fixtures = await page.evaluate(() => ({auc:__docStub.auc, blank:__docStub.blank, facts:__docStub.facts}));
@@ -446,12 +559,15 @@ try {
     await page.waitForFunction(() => document.querySelector("#feedback").textContent.includes("2개 문단을 바꿨어요"));
     await menu("undo");
     await page.waitForFunction(() => document.querySelector("#feedback").textContent.includes("되돌렸"));
-    await page.evaluate(() => __docStub.setDelay(0, 400));
+    await page.evaluate(() => {
+      __docStub.holdSend = new Promise(resolve => { window.resumeSend = resolve; });
+    });
     await menu("polishAll");
     await click("#ask-yes");
     await page.waitForFunction(() => __docStub.sent === 3);
     await click("#ai-abort");
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await page.evaluate(() => resumeSend());
+    await page.evaluate(() => window.lastAI);
     assert.equal(await page.evaluate(() => __docStub.sent), 3);
     assert.equal(await page.$eval("#compare", el => el.open), false);
     console.log("whole document review, adjacent changes, undo and cancel passed");
@@ -505,8 +621,8 @@ try {
     await shot("r7compare");
     await click("#apply");
     const applied = page.frames().find(f => f.url().startsWith(studio));
-    await applied.waitForSelector(".andomi-applied span", {visible:true, timeout:3000});
-    assert.equal(await applied.$eval(".andomi-applied span", el => el.textContent.includes("안도미")), true);
+    await applied.waitForFunction(() => !!window.appliedLabel);
+    assert.equal(await applied.evaluate(() => appliedLabel.includes("안도미")), true);
     await shot("applied");
     await applied.waitForSelector(".andomi-applied", {hidden:true});
     await menu("undo");
@@ -567,26 +683,28 @@ try {
           bytes.every((v,i) => v === final.charCodeAt(i)));
         this._iframe.testEditor = this;
         const result = load.call(this,bytes,...args);
-        if (this._iframe.closest(".live-back") && __docStub.warmLoads < 3)
-          return result.then(value => { __docStub.warmLoads++; return value; });
         if (__docStub.holdPartial && this._iframe.dataset.final === "false" &&
             this._iframe.closest(".live-back") && document.querySelector(".live-front")) {
           __docStub.holdPartial = false;
-          window.partialStarted = performance.now();
+          window.partialSession = liveSession();
           releaseResult();
           return result.then(() => window.partialReply);
         }
-        if (window.partialStarted && this._iframe.dataset.final === "true")
-          window.finalDelay = performance.now() - window.partialStarted;
+        if (window.partialSession && this._iframe.dataset.final === "true")
+          window.finalDuringPartial = !!partialSession.running;
         return result;
       };
     });
     const flows = Object.fromEntries(["gongmun","report","report_b","yoji","fast","retry","revise","long"].map(name =>
       [name,JSON.parse(read(samples + "/flow-" + name + ".json"))]));
-    const setup = async (flow,delay = 100) => page.evaluate((flow,delay) => {
+    async function warmed() {
+      await page.waitForFunction(() => !!liveSession());
+      assert.equal(await page.evaluate(() => liveSession().ready), true);
+    }
+    const setup = async flow => page.evaluate(flow => {
       __docStub.flow = flow;
-      __docStub.setDelay(0,delay);
-    },flow,delay);
+      __docStub.setDelay(0,0);
+    },flow);
     await page.evaluate(data => { __docStub.warm = data; },flows.report.draft.views[0].data);
     const draftCount = () => page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_draft").length);
     const sendText = async value => {
@@ -599,11 +717,11 @@ try {
       const r = el.getBoundingClientRect();
       return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2) === el;
     });
-    async function chatTurns(flow,delay) {
+    async function chatTurns(flow) {
       const before = await draftCount();
       // The streaming probe uses paced deltas. Replay other turns immediately.
       const turns = flow.turns.map(t => ({...t,events:t.events.map(({event}) => ({event,after:0}))}));
-      await setup({...flow,turns},delay);
+      await setup({...flow,turns});
       for (const {text,result} of flow.turns) {
         const kind = ["① 요지로 해 줘","② 공문서로 해 줘","③ 보고서로 해 줘"].indexOf(text);
         if (kind >= 0) await click("#answer-"+kind);
@@ -627,8 +745,8 @@ try {
       }
       if (flow.turns.at(-1).result.next !== "write") assert.equal(await draftCount(),before);
     }
-    const summary = async (flow,delay) => {
-      await chatTurns(flow,delay);
+    const summary = async flow => {
+      await chatTurns(flow);
       await visible("#turn .primary:enabled");
       for (const [width,height,deviceScaleFactor] of [[960,600,1],[960,600,1.5],[1100,728,1]]) {
         await page.setViewport({width,height,deviceScaleFactor});
@@ -657,7 +775,6 @@ try {
     await setup(probe);
     await page.evaluate(() => {
       // Keep the first delta isolated until the wrong-id and duplicate checks finish.
-      __docStub.warmLoads = 0;
       __docStub.flow.turns[0].events[1].hold = new Promise(resolve => { window.resumeChat = resolve; });
       window.leaked = false;
       const log = document.querySelector("#chat-log");
@@ -675,9 +792,10 @@ try {
     });
     assert.equal(await page.$eval(".reply",p => p.textContent),probe.turns[0].events[0].event.text);
     // Both background editors and the blank page restore focus after loading.
-    await page.waitForFunction(() => __docStub.warmLoads === 3);
+    await warmed();
     await page.evaluate(() => resumeChat());
     await visible("#answer-0");
+    await page.waitForSelector("[role=listbox]:focus");
     await page.evaluate(() => lateChat());
     assert.equal(await page.$eval(".reply",p => p.textContent),probe.turns[0].result.reply);
     await page.evaluate(() => { __docStub.failNext.docs_chat = "auc_privacy"; });
@@ -691,13 +809,17 @@ try {
     await visible("#chat-log .error");
     assert.match(await page.$eval("#chat-log .error",el => el.textContent),/이름·전화·이메일/);
     await visible(".question");
+    await page.waitForSelector("[role=listbox]:focus");
     await page.keyboard.press("e");
+    await page.waitForSelector("#chat-input:focus");
     await page.keyboard.press("a");
     await page.$eval("#chat-input",el => el.dispatchEvent(new KeyboardEvent("keydown",
       {key:"Enter",isComposing:true,bubbles:true})));
     assert.equal(await page.$eval("#chat-input",el => el.value),"a");
     await page.evaluate(() => { __docStub.failNext.docs_chat = "auc_privacy"; });
     await click("#chat-send");
+    await page.evaluate(() => window.lastAI);
+    await page.waitForSelector("#chat-input:focus");
     await visible(".question");
     assert.equal(await page.$eval("#chat-input",el => el.value),"a");
     assert.deepEqual(await page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_chat").map(c => c.args.text)),
@@ -755,26 +877,27 @@ try {
       el.getBoundingClientRect().right <= innerWidth));
     await click("#ai-reset");
     const delayed = structuredClone(flows.gongmun);
-    const revisions = delayed.draft.events.filter(e => e.event.kind === "rev");
-    revisions[1].after = 900;
-    // The second view exceeds the partial deadline after text is visible.
-    // The final load must still reuse the other warm frame.
-    revisions.at(-1).after = 1600;
-    await page.evaluate(() => { __docStub.viewDelay = 1700; });
-    await summary(delayed,500);
+    // Keep the second request outstanding through the partial deadline.
+    await summary(delayed);
     await click("#turn .primary");
     await click("#ask-no");
     assert.equal(await draftCount(),0);
     await toggleMotion(true);
-    await page.waitForFunction(() => __docStub.calls.findLastIndex(c => c.cmd === "docs_create") >
-      __docStub.calls.findLastIndex(c => c.cmd === "docs_live_warm"));
-    await new Promise(r => setTimeout(r,900));
+    await warmed();
     await page.evaluate(() => {
       __docStub.holdDraft = new Promise(resolve => { window.resumeDraft = resolve; });
+      __docStub.holdView = new Promise(resolve => { window.resumeView = resolve; });
+      __docStub.holdResult = new Promise(resolve => { window.releaseResult = resolve; });
+      const events = __docStub.flow.draft.events;
+      events.find(e => e.event.rev === 2).hold = new Promise(resolve => { window.nextView = resolve; });
+      events.find(e => e.event.stage === "rendering").hold = __docStub.holdResult;
     });
     await confirm();
     const front = async () => (await visible(".live-front iframe")).contentFrame();
+    await page.waitForFunction(() => liveSession()?.id);
+    await warmed();
     const idle = await front();
+    await idle.waitForSelector(".andomi-idle");
     assert.equal(await idle.$$eval(".andomi-idle",els => els.length),3);
     assert.equal(await page.$("#draft-sheet"),null);
     const changeSeq = () => page.$eval(".live-front iframe",async el => (await el.testEditor.getDocumentState()).changeSeq);
@@ -787,9 +910,12 @@ try {
     await page.keyboard.down("Control");
     await page.mouse.wheel({deltaY:120});
     await page.keyboard.up("Control");
+    await idle.waitForFunction(() => window.wheelSeen);
     assert.equal(await idle.$eval("#sb-zoom-val",el => el.textContent),zoom);
     await page.focus("#chat-input");
     await page.evaluate(() => resumeDraft());
+    await page.waitForFunction(() => liveSession()?.first === false && !liveSession().running);
+    await page.evaluate(() => nextView());
     await page.waitForFunction(() => __docStub.calls.filter(c => c.cmd === "docs_draft_view").length >= 2);
     assert.equal(await page.evaluate(() => document.activeElement.id),"chat-input");
     const partial = await front();
@@ -803,18 +929,25 @@ try {
       const box = document.querySelector("#scroll-container");
       return [r.left,r.width,canvas.dataset.rhwpRenderedZoom,box.scrollLeft,box.scrollTop];
     });
+    await page.waitForFunction(() => liveSession()?.stopped && !liveSession().running);
+    await page.evaluate(() => { releaseResult(); __docStub.holdResult = null; });
     const completed = await complete(null,true);
     assert.equal(completed,idle,"slow view discarded the warm pair");
-    await page.evaluate(() => { __docStub.viewDelay = 0; });
+    await page.evaluate(() => { resumeView(); __docStub.holdView = null; });
     assert(await completed.$("#sb-message"),"restore Studio status after background loading");
     assert.equal(await completed.$(".andomi-idle"),null);
     assert.equal(await page.$$eval(".surface",els => els.length),1);
-    await setup(flows.revise,350);
+    await setup(flows.revise);
+    await page.evaluate(() => {
+      __docStub.holdDraft = new Promise(resolve => { window.resumeDraft = resolve; });
+    });
     await sendText(flows.revise.draft.text);
     await page.waitForFunction(() => __docStub.calls.filter(c => c.cmd === "docs_draft").length >= 2);
+    await warmed();
     assert.equal(await page.$("#draft-sheet"),null);
     await visible(".surface:not(.staging) iframe");
     const beforeRevision = await geometry(completed);
+    await page.evaluate(() => resumeDraft());
     const revision = await complete(null,true);
     assert.deepEqual(await geometry(revision),beforeRevision);
     // An edit can move every original glyph without appending a line.
@@ -830,7 +963,7 @@ try {
     // until the final file has taken over. Waiting for drain would cost 1500ms.
     const overlap = structuredClone(flows.yoji);
     overlap.draft.events = overlap.draft.events.filter(e => e.event.rev === 1);
-    await summary(overlap,0);
+    await summary(overlap);
     await page.evaluate(() => {
       __docStub.holdPartial = true;
       __docStub.holdResult = new Promise(resolve => { window.releaseResult = resolve; });
@@ -838,29 +971,28 @@ try {
     });
     await confirm();
     await complete(1,true);
-    assert(await page.evaluate(() => finalDelay < 1000),"final waited for an obsolete partial load");
+    assert(await page.evaluate(() => window.finalDuringPartial === true),"final waited for an obsolete partial load");
     await page.evaluate(() => {
       releasePartial();
-      __docStub.holdResult = window.partialStarted = null;
+      __docStub.holdResult = window.partialSession = null;
     });
     await click("#ai-reset");
     const silent = structuredClone(flows.report_b);
     for (const item of [...silent.turns,silent.draft]) item.events = [];
     await summary(silent);
     await page.setViewport({width:960,height:950});
+    await warmed();
+    for (const slot of await page.$$(".live-back iframe"))
+      await (await slot.contentFrame()).evaluate(() => { window.sampleWriting = true; });
     await confirm();
     const writing = await complete(2,true);
-    await checkCarets(4,2);
-    await writing.waitForSelector(".andomi-writing",{hidden:true,timeout:2400});
+    await checkCarets(writing,4,2);
+    await writing.waitForFunction(() => window.motionMs > 0);
     assert(await writing.evaluate(() => motionMs <= 2000),"U9 report");
     const checkClosed = async (frame, expected) => {
-      await frame.evaluate(() => {
-        window.fitDone = false;
-        document.querySelector("#sb-zoom-fit-width").addEventListener("click", () => {
-          requestAnimationFrame(() => requestAnimationFrame(() => { window.fitDone = true; }));
-        }, {once:true});
-      });
-      await click("#ai [data-cancel]");
+      await frame.evaluate(() => { window.fitDone = null; });
+      await (await visible("#ai [data-cancel]")).press("Enter");
+      await page.waitForSelector("#ai[open]", {hidden:true});
       await frame.waitForFunction(() => {
         const canvas = document.querySelector(".document-page-canvas");
         return window.fitDone && canvas?.width >= 2 * (document.querySelector("#scroll-container").clientWidth - 45) &&
@@ -886,6 +1018,7 @@ try {
       assert(await page.evaluate(() => window.chatSeparatedOnOpen));
     };
     await checkClosed(writing, 2);
+    await page.evaluate(() => window.lastCheck);
     await shot("writing-end");
     assert(await page.$eval("#check", el => el.hidden));
     assert.equal(await page.$eval("#check-open", el => el.textContent), "점검 " + (report.fix + report.review));
@@ -922,27 +1055,23 @@ try {
         await page.evaluate(() => { __docStub.warm = ""; });
       }
       const paced = ["long","report","report_b","yoji"].includes(name);
-      if (paced) {
-        await page.evaluate(() => {
+      const direct = flow.turns.at(-1).result.next === "write";
+      if (direct) await chatTurns(flow);
+      else await summary(flow);
+      if (name !== "retry") {
+        await warmed();
+        await page.evaluate(paced => {
+          __docStub.holdDraft = new Promise(resolve => { window.resumeDraft = resolve; });
+          if (!paced) return;
           __docStub.holdResult = new Promise(resolve => { window.releaseResult = resolve; });
-        });
-        const revs = flow.draft.events.filter(e => e.event.kind === "rev");
-        revs[1].after = 950;
-        revs.at(-1).after = 900;
-        flow.draft.events.find(e => e.event.stage === "rendering").after = 950;
+          const events = __docStub.flow.draft.events;
+          for (const item of events) item.after = 0;
+          events.find(e => e.event.rev === 2).hold = new Promise(resolve => { window.nextView = resolve; });
+          events.find(e => e.event.stage === "rendering").hold = new Promise(resolve => { window.render = resolve; });
+        },paced);
       }
-      if (flow.turns.at(-1).result.next === "write") {
-        await chatTurns(flow,500);
-        await click("#ask-yes");
-      } else {
-        await summary(flow,500);
-        if (paced) {
-          await page.waitForFunction(() => __docStub.calls.findLastIndex(c => c.cmd === "docs_create") >
-            __docStub.calls.findLastIndex(c => c.cmd === "docs_live_warm"));
-          await new Promise(r => setTimeout(r,800));
-        }
-        await confirm();
-      }
+      if (direct) await click("#ask-yes");
+      else await confirm();
       if (name === "retry") {
         await complete(1);
         await page.evaluate(data => { __docStub.warm = data; },flows.report.draft.views[0].data);
@@ -950,21 +1079,24 @@ try {
       }
       const blank = await front();
       assert.equal(await blank.$(".andomi-idle"),null);
+      await page.evaluate(() => resumeDraft());
       if (name === "fast") await complete(1);
       else {
-        await page.waitForFunction(() => document.querySelector(".live-front iframe")?.dataset.final === "false" &&
-          __docStub.calls.findLastIndex(c => c.cmd === "docs_draft_view") > __docStub.calls.findLastIndex(c => c.cmd === "docs_draft"));
-        await new Promise(r => setTimeout(r,1100));
+        await page.waitForFunction(() => liveSession()?.first === false && !liveSession().running);
+        await page.evaluate(() => nextView());
+        const last = flow.draft.events.filter(e => e.event.kind === "rev").at(-1).event.rev;
+        await page.waitForFunction(last => liveSession()?.after === last && !liveSession().running, {}, last);
+        await page.evaluate(() => render());
         if (name === "long") {
           await page.mouse.move(450,280);
           for (let i = 0; i < 6; i++) {
+            const current = await front();
+            const top = (await geometry(current))[4];
             await page.mouse.wheel({deltaY:45});
-            await new Promise(r => setTimeout(r,200));
+            await current.waitForFunction(top => document.querySelector("#scroll-container").scrollTop > top, {}, top);
           }
-        } else await new Promise(r => setTimeout(r,1300));
+        }
         await page.waitForFunction(() => document.querySelector("#ai-progress").textContent.includes("한글 문서로 만드는 중"));
-        // The last view may still be loading when rendering starts.
-        await new Promise(r => setTimeout(r,1100));
         const prior = await front();
         if (name === "long") {
           const track = await (await prior.$("#scroll-container")).boundingBox();
@@ -972,9 +1104,10 @@ try {
             (box.scrollTop + box.clientHeight/2) / box.scrollHeight);
           const x = track.x+track.width-6, y = track.y+track.height*fraction;
           await page.mouse.move(x,y);
+          await prior.evaluate(() => addEventListener("pointerdown", () => { window.dragStarted = true; }, {capture:true,once:true}));
           await page.mouse.down();
           await page.mouse.move(x,y+10,{steps:4});
-          await new Promise(r => setTimeout(r,150));
+          await prior.waitForFunction(() => window.dragStarted);
         }
         const before = await geometry(prior);
         if (name === "long") assert(before[4] > 1300, "wheel scrolled into the body");
@@ -987,22 +1120,20 @@ try {
         await page.evaluate(() => { releaseResult(); __docStub.holdResult = null; });
         if (name === "long") {
           await page.waitForFunction(() => document.querySelector(".live-back iframe")?.dataset.final === "true");
-          await new Promise(r => setTimeout(r,1000));
+          await prior.waitForFunction(() => window.settling);
           assert(await front() === prior,"drag defers the final swap");
           await page.mouse.up();
         }
         const done = await complete(name === "long" ? null : name === "yoji" ? 1 : 2);
         assert.deepEqual(await geometry(done),before);
-        // After a >1.5s first load the last partial can still be the empty
-        // template. Its newly filled body must not be compared as old ink.
-        if (views > 1) assert(Buffer.from(pixels).equals(Buffer.from(await captureBody(done))),
+        assert(views > 1);
+        assert(Buffer.from(pixels).equals(Buffer.from(await captureBody(done))),
           name+" changed previously painted pixels");
-        else console.log(name,"slow first load, geometry only");
       }
     }
     await click("#ai-reset");
     assert.equal(await page.evaluate(() => leaked),false);
-    await summary(flows.yoji,0);
+    await summary(flows.yoji);
     await page.evaluate(() => { window.previous = document.querySelector(".surface:not(.live-back) iframe"); });
     for (const outcome of ["error","cancel","clear"]) {
       await page.evaluate(outcome => {
@@ -1013,12 +1144,11 @@ try {
       await page.waitForFunction(() => document.querySelector("#ai-progress").textContent.includes("확인한 내용"));
       if (outcome === "cancel") await click("#ai-abort:enabled");
       if (outcome === "clear") await page.evaluate(() => __docStub.emit("docs://cleared"));
-      await page.evaluate(() => resumeDraft());
+      await page.evaluate(() => { resumeDraft(); return window.lastAI; });
       await page.waitForSelector(".live-front,.live-back",{hidden:true});
       assert(await page.evaluate(() => previous.isConnected),outcome);
       if (outcome !== "clear") await visible("#turn .primary:enabled");
     }
-    await new Promise(r => setTimeout(r,450));
     assert(await page.evaluate(() => previous.isConnected));
     assert.equal(await page.$eval("#chat-log",el => el.textContent),"");
     assert.equal(await page.$("#ai[open]"),null);
@@ -1088,7 +1218,7 @@ try {
   await page.goto(host + "/trial.html");
   await page.waitForSelector("#home > #docs:first-child", { visible: true });
   assert.equal(await page.$("#chat"), null);
-  await new Promise(resolve => setTimeout(resolve, 400));
+  await page.waitForFunction(() => !document.body.inert);
   await shot("menu");
   await page.click("#docs");
   await page.waitForFunction(() => requests.includes("docs_show"));
@@ -1191,7 +1321,7 @@ try {
   await page.click('[aria-controls="ai"]');
   await page.waitForSelector("#reminder-test:enabled", {visible:true});
   await page.click("#reminder-test");
-  await page.waitForFunction(() => requests.includes("reminder_test"));
+  await page.waitForFunction(() => requests.lastIndexOf("reminder_status") > requests.indexOf("reminder_test") && requests.includes("reminder_test"));
   assert.match(await page.$eval("#reminder-status", el => el.textContent), /10분 전에.*1건.*08:50:00.*마지막 검사.*마지막 실패 없음/);
   await page.setViewport({width:202, height:66});
   for (const click of [true, false]) {
@@ -1245,5 +1375,6 @@ try {
   console.log(errors, external);
   throw e;
 } finally {
+  server.close();
   await browser.close();
 }
