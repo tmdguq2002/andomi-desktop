@@ -40,7 +40,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: No rhwp renderer or web fonts (network paths)
-        run: "! grep -rnE 'native_webfonts|rhwp::renderer' crates/andomi-hwpdoc spikes/s1s2/src-tauri/src"
+        run: "! grep -rnE 'native_webfonts|rhwp::renderer' crates/andomi-hwpdoc spikes/s1s2/src-tauri/src apps/hwpx-web/src"
 
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings

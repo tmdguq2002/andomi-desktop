@@ -7,6 +7,17 @@ fn text(v: &V) -> &str {
 }
 
 pub use prompts::instructions;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    Auc,
+    General,
+}
+pub fn instructions_for(style: Style, today: &str, app: &str) -> String {
+    match style {
+        Style::Auc => prompts::for_app(today, app),
+        Style::General => include_str!("general/PROMPT.md").replace("{{TODAY}}", today),
+    }
+}
 const WRITE: &str = "[[작성]]";
 const JSON: &str = "[[JSON]]";
 fn validate(s: &V) -> Result<()> {
@@ -141,6 +152,9 @@ fn choices(raw: &str) -> (String, Vec<V>) {
     (topic, options)
 }
 pub fn accept(s: &V, user: &V, reply: &str) -> Result<V> {
+    accept_for(Style::Auc, s, user, reply)
+}
+pub fn accept_for(style: Style, s: &V, user: &V, reply: &str) -> Result<V> {
     let (body, raw) = rx!(r"\[\s*\[\s*선\s*택(?:\s*지)?\s*\]\s*\]")
         .find(reply)
         .map_or((reply, None), |m| {
@@ -182,7 +196,11 @@ pub fn accept(s: &V, user: &V, reply: &str) -> Result<V> {
             })
             .count();
         let (topic, mut options) = choices(raw.unwrap_or_default());
-        if messages.len() == 2
+        if style == Style::General && messages.len() == 2 {
+            options = ["보고서", "계획서", "회의록", "안내문"]
+                .map(|label| json!({"label":label,"hint":""}))
+                .to_vec();
+        } else if messages.len() == 2
             && options.is_empty()
             && ['①', '②', '③'].iter().all(|c| reply.contains(*c))
         {
@@ -292,26 +310,33 @@ fn add(a: &mut V, v: &V) {
         list.push(v.clone())
     }
 }
-fn blanks(v: &V, label: &str, fill: &mut V) {
+fn blanks(v: &V, label: &str, fill: &mut V, general: bool) {
     match v {
-        V::String(t) if rx!("○○|\\[확인\\]|미정").is_match(t) => add(
-            fill,
-            &json!(t.split_once([':', '：']).map_or(label, |x| x.0.trim())),
-        ),
+        V::String(t) if (!general || t.contains("○○")) && rx!("○○|\\[확인\\]|미정").is_match(t) => {
+            add(
+                fill,
+                &json!(t.split_once([':', '：']).map_or(label, |x| x.0.trim())),
+            )
+        }
         V::Array(_) if parts(v).is_ok() => {
             let joined = parts(v).unwrap().iter().map(|r| r.0).collect::<String>();
-            blanks(&json!(joined), label, fill)
+            blanks(&json!(joined), label, fill, general)
         }
         V::Object(o) if o.contains_key("header") && o.contains_key("rows") => {
             for row in v["rows"].as_array().into_iter().flatten() {
                 for (i, cell) in row.as_array().into_iter().flatten().enumerate() {
-                    blanks(cell, v["header"][i].as_str().unwrap_or(label), fill)
+                    blanks(
+                        cell,
+                        v["header"][i].as_str().unwrap_or(label),
+                        fill,
+                        general,
+                    )
                 }
             }
         }
         V::Array(a) => {
             for item in a {
-                blanks(item, label, fill)
+                blanks(item, label, fill, general)
             }
         }
         V::Object(o) => {
@@ -332,6 +357,7 @@ fn blanks(v: &V, label: &str, fill: &mut V) {
                         _ => label,
                     },
                     fill,
+                    general,
                 )
             }
         }
@@ -346,7 +372,7 @@ fn notes(mut decided: V, d: &V, dropped: &[V]) -> V {
             &json!(format!("붙임에서 ‘{name}’ 제외 (요청과 답변에 없음)")),
         );
     }
-    blanks(d, "본문", &mut fill);
+    blanks(d, "본문", &mut fill, false);
     if d["type"] != "yoji" {
         add(&mut fill, &json!("이름·전화·이메일"));
         add(&mut fill, &json!("문서번호"));
@@ -362,6 +388,9 @@ fn notes(mut decided: V, d: &V, dropped: &[V]) -> V {
     json!({"decided":decided,"fill":fill})
 }
 pub fn preview(state: &V, doc: &V, done: bool) -> Result<(Vec<u8>, V)> {
+    preview_for(Style::Auc, state, doc, done)
+}
+pub fn preview_for(style: Style, state: &V, doc: &V, done: bool) -> Result<(Vec<u8>, V)> {
     if doc.to_string().len() > super::MAX_JSON_BYTES {
         return Err(super::LARGE);
     }
@@ -395,6 +424,9 @@ pub fn preview(state: &V, doc: &V, done: bool) -> Result<(Vec<u8>, V)> {
     }
     chat::normalize(&mut d);
     chat::check(&d)?;
+    if style == Style::General {
+        return super::general::render(&d);
+    }
     super::build(&d, super::Render::Preview { body_closed: done })
 }
 
@@ -405,9 +437,36 @@ pub fn finish(
     retried: bool,
     encode: impl FnOnce(Vec<u8>) -> String,
 ) -> Result<V> {
+    finish_for(Style::Auc, state, user, reply, retried, encode)
+}
+pub fn finish_for(
+    style: Style,
+    state: &V,
+    user: &V,
+    reply: &str,
+    retried: bool,
+    encode: impl FnOnce(Vec<u8>) -> String,
+) -> Result<V> {
     let mut s = prepare(state, user)?;
-    let mut parsed = chat::parse(reply)?;
+    let mut parsed = match style {
+        Style::Auc => chat::parse(reply)?,
+        Style::General => super::general::parse(reply)?,
+    };
     let mut d = parsed["document"].take();
+    if style == Style::General {
+        if d["type"] != "report" {
+            return Err("auc_json_type");
+        }
+        d = json!({"type":"report","title":d["title"],"sections":d["sections"]});
+        s["document"] = d.clone();
+        validate(&s)?;
+        let (bytes, start) = super::general::render(&d)?;
+        let mut fill = json!([]);
+        blanks(&d, "본문", &mut fill, true);
+        return Ok(
+            json!({"state":s,"document":d,"start":start,"data":encode(bytes),"notes":{"decided":parsed["decided"],"fill":fill}}),
+        );
+    }
     let dropped = attachments(&s, &mut d);
     s["document"] = d.clone();
     validate(&s)?;

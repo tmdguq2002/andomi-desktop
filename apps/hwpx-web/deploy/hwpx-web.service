@@ -1,0 +1,23 @@
+[Unit]
+Description=HWPX web editor
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/hwpx-web
+EnvironmentFile=%h/hwpx-web/hwpx-web.env
+Environment=HWPX_ASSETS=%h/hwpx-web/assets
+ExecStart=%h/hwpx-web/hwpx-web
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+MemoryMax=2G
+MemorySwapMax=0
+OOMPolicy=continue
+LimitCORE=0
+LimitNOFILE=65536
+
+[Install]
+WantedBy=default.target

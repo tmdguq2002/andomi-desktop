@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:,">
+    <title>HWPX 편집기</title>
+    <link rel="stylesheet" href="./ui/docpanel.css" />
+    <link rel="stylesheet" href="./ui/progress.css">
+    <link rel="stylesheet" href="./ui/app.css">
+    <script src="./ui/app.js" type="module"></script>
+  </head>
+  <body inert>
+    <nav aria-label="HWPX 편집기 메뉴">
+      <strong>HWPX 편집기</strong>
+      <details name="menu">
+        <summary>파일</summary>
+        <div>
+          <button data-action="new">새로 만들기</button>
+          <button data-action="open">불러오기…</button>
+          <button data-action="save" data-doc>저장</button>
+          <button data-action="saveAs" data-doc>다른 이름으로 저장…</button>
+        </div>
+      </details>
+      <details name="menu">
+        <summary>AI</summary>
+        <div>
+          <button data-action="ai">AI와 문서 작성…</button>
+          <small>다듬기 시 문서를 서버로 보내며 보관하지 않아요.</small>
+          <button data-action="polishAll" data-doc>전체 문단 다듬기…</button>
+          <button data-action="polish" data-doc>선택 문단 다듬기…</button>
+          <button data-action="undo" id="undo">다듬기 되돌리기</button>
+        </div>
+      </details>
+      <button id="check-open" data-action="check" data-doc disabled>점검</button>
+      <span id="filename"></span>
+      <span id="account"></span>
+      <span id="plan"></span>
+      <a id="usage" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>사용량 관리</a>
+      <a id="key-change" href="./?key=1&amp;tab=1" target="_blank" rel="noopener">키 변경</a>
+      <a id="login" href="./auth/login?tab=1" target="_blank" rel="noopener" hidden>다시 로그인</a>
+      <button id="logout">로그아웃</button>
+    </nav>
+    <main id="workspace">
+      <section id="home">
+        <h1>HWPX 편집기</h1>
+        <p>한글 문서를 작성하거나 HWP·HWPX 파일을 열어 편집하세요.</p>
+        <label>AI 문서 형식 <select id="document-format" data-format></select></label>
+        <div class="grid2">
+          <button data-action="new" class="primary">
+            새로 만들기
+            <small>빈 문서로 시작</small>
+          </button>
+          <button data-action="open">
+            불러오기
+            <small>내 컴퓨터에서 파일 선택</small>
+          </button>
+          <button data-action="ai">
+            AI와 문서 작성
+            <small id="format-hint"></small>
+            <small id="ai-availability" hidden></small>
+          </button>
+        </div>
+        <p id="rules-note"></p>
+      </section>
+    </main>
+    <aside id="check" aria-label="제출 전 점검" hidden>
+      <div class="row">
+        <strong>제출 전 점검</strong>
+        <button data-action="check" data-doc aria-label="다시 점검" title="다시 점검">↻</button>
+        <button id="check-close" aria-label="점검 닫기">×</button>
+      </div>
+      <div id="check-results"></div>
+      <small>무늬로 찾아 놓치거나 잘못 짚을 수 있어요. 점검할 때 문서를 서버로 보내며 보관하지 않아요.</small>
+    </aside>
+    <footer>
+      <span id="feedback" role="status"></span>
+      <span id="ai-pending" hidden>
+        <span id="ai-retry" role="status"></span><span class="working" id="ai-progress" role="status"></span>
+        <button id="ai-abort">대기 취소</button>
+      </span>
+    </footer>
+    <dialog id="saveAs">
+      <h2>다른 이름으로 저장</h2>
+      <label>
+        파일 형식
+        <select id="format">
+          <option value="hwpx">HWPX</option>
+          <option value="hwp">HWP</option>
+        </select>
+      </label>
+      <div class="actions">
+        <button data-cancel>취소</button>
+        <button class="primary" id="save-file">다운로드</button>
+      </div>
+    </dialog>
+    <dialog id="ai" closedby="closerequest">
+      <h2>AI와 문서 작성</h2>
+      <select aria-label="AI 문서 형식" id="chat-format" data-format></select>
+      <p id="ai-key-note" class="note warn" hidden>
+        ChatGPT 연결을 확인하세요.
+      </p>
+      <p class="note"><strong id="ai-provider"></strong> 문서에 담을 내용을 알려 주세요. 회사 규정이 허용한 문서만 입력하세요. 개인정보·인증 정보는 입력하지 마세요.</p>
+      <label><input type="checkbox" id="chat-motion"> 작성 모션 보기 <small id="motion-note" hidden>애니메이션 효과가 꺼져 있어 꺼 두었어요</small></label>
+      <div id="chat-log" role="log" aria-label="문서 작성 대화"></div>
+      <div class="question-actions">
+        <div id="turn" aria-live="polite" hidden></div>
+      </div>
+      <form id="ai-form" autocomplete="off">
+        <textarea id="chat-input" aria-label="작성 또는 수정 요청" rows="3" maxlength="6000"
+          placeholder="어제 회의 결과보고서를 만들어 줘. 안건은… (Shift+Enter로 줄 바꿈)"></textarea>
+        <p class="note">수정은 마지막 AI 작성본을 기준으로 해요. 편집기에서 직접 고친 내용은 전송하지 않아요.</p>
+        <div class="actions">
+          <button type="button" id="ai-reset">새 대화</button>
+          <button type="button" data-cancel>닫기</button>
+          <button type="submit" id="chat-send" class="primary">보내기</button>
+        </div>
+      </form>
+    </dialog>
+    <!-- shared dialogs -->
+  </body>
+</html>

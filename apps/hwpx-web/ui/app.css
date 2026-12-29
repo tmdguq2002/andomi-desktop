@@ -1,0 +1,65 @@
+.login {
+  margin: 0;
+  display: grid;
+  min-height: 100svh;
+  place-items: center;
+  background: #f2f5fa;
+  font: 15px/1.65 system-ui, sans-serif;
+  color: #243954;
+  word-break: keep-all;
+}
+.login main {
+  max-width: 440px;
+  padding: clamp(24px, 6vw, 48px);
+  margin: 16px;
+  background: white;
+  border-radius: 18px;
+  box-shadow: 0 12px 48px #24395412;
+}
+.login h1 { margin: 0; letter-spacing: -1px; color: #153152; }
+.login button {
+  margin: 12px 0;
+  width: 100%;
+  padding: 14px;
+  background: #172b44;
+  color: white;
+  font: inherit;
+  border: none;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.login button:disabled { opacity: .55; cursor: default; }
+.login small { display: block; color: #52657d; margin: 22px 0 12px; }
+.login [role=status] { color: #953821; }
+a { color: #1558a7; }
+nav { white-space: nowrap; gap: 6px; }
+nav > :is(a, #account, #plan, button) { font-size: 12px; }
+#home small[hidden] { display: none; }
+#account, #plan { overflow: hidden; text-overflow: ellipsis; max-width: 22vw; }
+#logout { padding: 4px 8px; }
+#home { width: min(620px, 94vw); }
+#home label { display: flex; align-items: center; gap: 12px; margin: 20px 0; }
+[data-format] { padding: 5px; font: inherit; color: #153152; border: 1px solid #bdd0e6; border-radius: 6px; }
+#chat-format { align-self: start; }
+#workspace { overflow: auto; }
+@media (max-width: 1299px) {
+  #ai:not(:modal) #ai-key-note:not([hidden]) + .note { display: none; }
+  #ai:not(:modal) #chat-format { grid-area: 1 / 1; justify-self: start; font-size: 12px; }
+  #ai:not(:modal) > .note { margin-left: 155px; }
+}
+@media (max-width: 840px) {
+  nav { padding: 0 6px; gap: 4px; overflow-x: auto; }
+  nav details div { position: fixed; left: 8px; white-space: normal; }
+  summary { padding: 5px; }
+  nav strong { margin-right: 0; }
+  #home button { font-size: 16px; padding: 14px; }
+  #ai:not(:modal) > .note { display: none; }
+}
+
+.login main > strong { color: #1759ae; font-size: 14px; }
+.login label[for] { display: block; font-weight: 600; margin: 12px 0 6px; }
+.login input[type=password] { box-sizing: border-box; width: 100%; font: inherit; border: 1px solid #a1b2c8; border-radius: 8px; padding: 10px; }
+.login #billing { background: #f2f5fa; border-radius: 8px; padding: 12px; margin-bottom: 6px; }
+.login [data-oai-siwc-button] { background: white; border: 1px solid #a1b2c8; color: #172b44; margin: 0; }
+.login [role=status]:empty { margin: 0; }
+#ask-text { white-space: pre-wrap; overflow-wrap: anywhere; }

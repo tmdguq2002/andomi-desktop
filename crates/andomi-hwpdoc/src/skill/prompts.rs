@@ -18,11 +18,14 @@ const FILES: [(&str, &str); 5] = [
     ),
 ];
 pub fn instructions(today: &str) -> String {
+    for_app(today, "안도미")
+}
+pub(super) fn for_app(today: &str, app: &str) -> String {
     let mut result = String::new();
     for (path, body) in FILES {
         result.push_str(&format!("<file path=\"{path}\">{body}</file>\n"))
     }
-    result.push_str(&ADDENDUM.replace("{{TODAY}}", today));
+    result.push_str(&ADDENDUM.replace("안도미", app).replace("{{TODAY}}", today));
     result
 }
 #[test]

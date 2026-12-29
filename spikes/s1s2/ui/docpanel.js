@@ -1,16 +1,9 @@
+import {invoke, listen, studio, text as copy} from "./host.js";
 import * as live from "./live-editor.js";
 // Document content (conversation, responses, file names) lives
 // only in the DOM and in local variables: no web storage, no logging,
 // rendered as text. Full paths never reach this page.
 const $ = (id) => document.getElementById(id);
-let clearSubscribed = false;
-const invoke = (name, args) => {
-  if (!clearSubscribed && name !== "docs_close") return Promise.reject("locked");
-  return window.__TAURI__.core.invoke(name, args, { headers: { "x-andomi-host": window.__DOC_HOST__ } });
-};
-const listen = (name, fn) =>
-  window.__TAURI__.event.listen(name, fn, { target: { kind: "WebviewWindow", label: "docpanel" } });
-
 const errors = {
   file_changed: "원본이 바뀌었어요. 다른 이름으로 저장해 주세요.",
   stale: "편집 내용이 달라졌어요. 문단을 다시 확인해 주세요.",
@@ -21,7 +14,6 @@ const errors = {
   auc_json: "문서를 만들지 못했어요. 편집기는 그대로 두었어요.",
   invalid_file: "열 수 없는 파일이에요. 암호나 배포용 문서인지 확인해 주세요.",
   same_file: "원본과 같은 파일에는 저장할 수 없어요. 다른 이름을 골라 주세요.",
-  content_loss: "이 문서에는 안도미가 그대로 저장할 수 없는 요소가 있어 저장하지 않았어요. 원본은 그대로예요.",
   save_failed: "저장하지 못했어요. 다른 폴더나 이름으로 다시 시도해 주세요.",
   no_file: "먼저 [파일 열기…]로 파일을 골라 주세요.",
   consent_required: "AI 동의가 필요해요. 다시 시도해 주세요.",
@@ -29,13 +21,10 @@ const errors = {
   invalid_input: "입력한 값과 길이를 확인하세요.",
   cancelled: "보내지 않았어요.",
   busy: "다른 작업을 처리 중이에요. 잠시 후 다시 시도하세요.",
-  locked: "요청이 거부됐어요. 공문서 도우미를 닫고 말풍선에서 다시 열어 주세요.",
-  gpt_storage: "ChatGPT 연결 정보를 읽을 수 없습니다. 설정에서 ChatGPT로 다시 로그인하거나 이 PC의 ChatGPT 연결을 해제하세요.",
   gpt_login: "ChatGPT 인증을 확인할 수 없습니다. 같은 계정으로 다시 로그인하세요.",
   gpt_plan: "이 계정이나 워크스페이스에서 ChatGPT 요금제를 사용할 수 없습니다. 요금제와 사용 권한을 확인하세요.",
   gpt_busy: "ChatGPT 요청이 잠시 많습니다. 잠시 후 다시 시도하세요.",
   gpt_limit: "ChatGPT 사용 한도에 도달했습니다. ChatGPT 설정에서 사용량과 앱별 한도를 확인하세요.",
-  invalid_key: "안도미 설정에서 AI 연결을 확인하세요.",
   authentication: "AI 서비스 인증에 실패했어요. 발급받은 키를 확인하세요.",
   provider_mismatch: "전송 대상이 바뀌어 요청을 중단했습니다. 현재 AI 연결을 확인하고 다시 보내세요.",
   exaone_day_limit: "EXAONE 하루 호출 한도에 도달했습니다. 한도가 초기화된 뒤 다시 시도하세요.",
@@ -57,6 +46,7 @@ const errors = {
   token_limit: "답변 전에 토큰 한도에 도달했습니다. 글을 줄여 다시 시도하세요.",
   empty_reply: "AI가 빈 답변을 보냈습니다. 다시 시도하세요.",
   invalid_response: "AI 응답 형식이 예상과 다르거나 크기 한도를 넘었어요.",
+  ...copy.errors,
 };
 const GENERIC = "요청을 처리할 수 없어요. 잠시 후 다시 시도해 주세요.";
 let status = { ai: "none", rules: "default", file: null };
@@ -150,7 +140,10 @@ function collapse() {
   box.replaceWith(entry);
   question = null;
 }
-function resetChat() {
+export function hasChat() {
+  return !!(flow || log.childElementCount || $("chat-input").value);
+}
+export function resetChat() {
   live.dispose();
   restoreAnswer = null;
   collapse();
@@ -418,8 +411,8 @@ async function advance({input},gen) {
   $("chat-input").placeholder = "수정할 내용을 입력하세요";
 
   deliver(done.notes);
-  notify("AI 작성본을 열었어요. 이름·연락처·문서번호와 날짜를 확인하세요.");
-  autoCheck(done.data,"ai");
+  notify(copy.draftOpened?.() ?? "AI 작성본을 열었어요. 이름·연락처·문서번호와 날짜를 확인하세요.");
+  autoCheck(studio.binary ? decode(done.data) : done.data, "ai");
 }
 
 
@@ -471,9 +464,7 @@ async function consentForAI(gen) {
   if (!consent.agreed) {
     const recovery = consent.recovery;
     const ok = await ask(recovery ? "ChatGPT 연결을 해제하고 저장된 API 키를 사용할까요?" : "AI 전송 대상 확인",
-      (recovery ? "ChatGPT 연결 정보를 읽을 수 없습니다. 계속하면 이 PC의 손상된 ChatGPT 연결 파일을 삭제합니다. 다시 로그인하려면 취소하고 설정을 여세요. " : "") +
-      "일정과 공문서 대화, AI 작성본, 요청한 문단을 " + consent.destination +
-      "에 전송합니다. 동의는 이 전송 대상에 대해서만 저장됩니다.",
+      copy.consent(consent.destination, recovery),
       recovery ? "연결 해제 및 전송 동의" : "동의하고 계속", true);
     if (!ok || gen !== aiGen) return;
     if (!(await invoke("docs_ai_consent", {agreed:true})).agreed) throw "consent_required";
@@ -578,7 +569,7 @@ async function requestAI(args, batch = null) {
   }
 }
 
-let editor, surface, file, proposal, receipt;
+let editor, surface, file, proposal, receipt, savedState;
 // ---------- 제출 전 점검 ----------
 const checkNames = {
   rrn: "주민등록번호", mobile: "휴대전화", email: "전자우편", sum: "합계가 달라요",
@@ -705,7 +696,7 @@ let busy = false,
   modified = false;
 function updateControls() {
   const blocked = busy || aiWaiting;
-  document.querySelectorAll("[data-action],[data-doc]").forEach((b) => {
+  document.querySelectorAll("[data-action],[data-doc],[data-format]").forEach((b) => {
     b.disabled = blocked || (b.hasAttribute("data-doc") && !editor);
   });
   $("undo").disabled = blocked || !receipt;
@@ -740,23 +731,37 @@ function operation(fn) {
     }
   };
 }
+export function currentFrame() {
+  return surface?.querySelector("iframe")?.contentWindow;
+}
+export async function isDirty() {
+  if (modified || !editor) return modified;
+  const state = await editor.getDocumentState();
+  // Studio can retain dirty after notifySaved. Only suppress the warning
+  // for the exact revision exported by this editor.
+  if (savedState && state.documentEpoch === savedState.documentEpoch &&
+      state.changeSeq === savedState.changeSeq && state.documentSha256 === savedState.documentSha256) return false;
+  return state.dirty;
+}
 async function discard() {
   if (!editor) return true;
   let dirty = true;
   try {
-    dirty = modified || (await editor.getDocumentState()).dirty;
+    dirty = await isDirty();
   } catch {
     /* fail closed */
   }
   return !dirty || ask("저장하지 않은 변경이 있어요", "계속하면 변경한 내용이 사라져요.", "저장하지 않고 계속");
 }
 function encode(bytes) {
+  if (studio.binary) return bytes;
   const parts = [];
   for (let i = 0; i < bytes.length; i += 24576)
     parts.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 24576))));
   return parts.join("");
 }
 function decode(data) {
+  if (data instanceof Uint8Array) return data.slice();
   return Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
 }
 const writingMotion = $("chat-motion");
@@ -764,13 +769,13 @@ const writingMotion = $("chat-motion");
 const motionEnabled = () => writingMotion.checked;
 writingMotion.checked = !matchMedia("(prefers-reduced-motion: reduce)").matches;
 try {
-  const saved = localStorage.getItem("writing-motion");
+  const saved = localStorage.getItem(copy.motionKey);
   if (saved !== null) writingMotion.checked = saved === "true";
   else $("motion-note").hidden = writingMotion.checked;
 } catch { /* Per-window preference when storage is disabled. */ }
 writingMotion.onchange = () => {
   $("motion-note").hidden = true;
-  try { localStorage.setItem("writing-motion", String(writingMotion.checked)); } catch {}
+  try { localStorage.setItem(copy.motionKey, String(writingMotion.checked)); } catch {}
 };
 
 // Install the mask while the new frame is still hidden. Never block opening
@@ -785,7 +790,7 @@ function prepareView(frame, message, timeout) {
     };
     const timer = setTimeout(finish, timeout);
     port1.onmessage = finish;
-    try { frame.contentWindow.postMessage(message, "http://studio.localhost", [port2]); }
+    try { frame.contentWindow.postMessage(message, studio.target, [port2]); }
     catch { finish(); }
   });
 }
@@ -857,6 +862,7 @@ async function load(data, kind, source = null, generation = null, start = null, 
   }
   surface = next;
   editor = candidate;
+  savedState = null;
   next.classList.remove("staging");
   if (!prepared && generation !== null) console.info("stage=studio ms=" + Math.round(performance.now() - started));
   $("home").hidden = true;
@@ -875,14 +881,16 @@ async function openFile() {
   await load(source.data, "open", source);
 }
 async function save(saveAs) {
+  const snapshot = studio.binary ? await editor.getDocumentState() : null;
   const format = saveAs ? $("format").value : file?.format || "hwpx";
   const data = encode(await (format === "hwp" ? editor.exportHwp() : editor.exportHwpx()));
-  file = await invoke("docs_file_save", { data, format, saveAs: saveAs || !file });
+  file = await invoke("docs_file_save", { data, format, saveAs: saveAs || !file, ...(studio.binary ? {name:file?.name} : {}) });
   $("saveAs").close();
   await editor.notifySaved(file.name);
+  savedState = snapshot;
   modified = false;
-  notify("저장했어요.");
-  autoCheck(data, "save");
+  notify(copy.saved);
+  if (copy.autoCheckOnSave) autoCheck(data, "save");
 }
 async function polish() {
   const gen = aiGen;
@@ -931,7 +939,8 @@ async function polishAll() {
   if (gen !== aiGen) return;
   if (!targets.length) {
     notify("다듬을 문단이 없어요. 표·제어 요소·혼합 서식·○○·개인정보 의심·4,000자 초과 문단은 제외해요.");
-    return autoCheck(data);
+    if (!copy.checkOnlyAfterAI) return autoCheck(data);
+    return;
   }
   const ok = await ask("전체 문단을 다듬을까요?",
     `본문 ${targets.length}개를 AI에 한 문단씩 전송해요. 표·제어 요소·혼합 서식·○○·개인정보 의심·4,000자 초과 문단은 제외해요. 개인정보를 확인하세요. 변경은 비교 후 적용해요.`,
@@ -1065,14 +1074,15 @@ $("apply").onclick = operation(async () => {
     await new Promise(resolve => {
       port1.onmessage = resolve;
       setTimeout(resolve, 200);
-      frame?.contentWindow?.postMessage("andomi-before-apply", "http://studio.localhost", [port2]);
+      frame?.contentWindow?.postMessage("andomi-before-apply", studio.target, [port2]);
     });
     port1.close();
     if (gen !== aiGen) return;
     receipt = await editor.applyTextCommand(command);
-    frame?.contentWindow?.postMessage("andomi-applied", "http://studio.localhost");
+    frame?.contentWindow?.postMessage("andomi-applied", studio.target);
     modified = true;
     notify("문단을 바꿨어요. AI 메뉴에서 되돌릴 수 있어요.");
+    if (copy.checkOnlyAfterAI) await refreshCheck(gen);
   } catch {
     throw "stale";
   } finally {
@@ -1108,7 +1118,8 @@ async function undo() {
     modified = true;
     if (gen !== aiGen) return;
     notify("다듬기 전 문단으로 되돌렸어요.");
-    await refreshCheck(gen);
+    if (copy.checkOnlyAfterAI) clearReport();
+    else await refreshCheck(gen);
   } catch {
     throw "stale";
   } finally {
@@ -1225,7 +1236,6 @@ async function start() {
     status = e.payload;
     updateControls();
   });
-  clearSubscribed = true;
   const [current, rules] = await Promise.all([
     invoke("docs_status"),
     invoke("docs_rules"),

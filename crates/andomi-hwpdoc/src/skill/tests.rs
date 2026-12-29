@@ -923,3 +923,103 @@ fn preview_letter_and_aliases() {
         flow::finish(&state, &V::Null, raw, false, sample_data).unwrap();
     }
 }
+
+#[test]
+fn web_styles_and_general_roundtrip() {
+    use flow::Style::{Auc, General};
+    let prompt = flow::instructions_for(Auc, "오늘", "편집기");
+    assert!(!prompt.contains("안도미"));
+    assert_eq!(
+        prompt,
+        flow::instructions("오늘").replace("안도미", "편집기")
+    );
+    let clean = forbidden_words;
+    clean(&flow::instructions_for(General, "오늘", "편집기"));
+    let user = json!("회의");
+    let card = flow::accept_for(General, &V::Null, &user, "어떤 문서인가요? ①②③").unwrap();
+    assert_eq!(card["card"]["options"][3]["label"], "안내문");
+    assert!(!card.to_string().contains("요지") && !card.to_string().contains("공문서"));
+    let state = &flow::accept(&V::Null, &user, "[[작성]]").unwrap()["state"];
+    let auc = r#"{"type":"yoji","title":"개요","blocks":["회의"]}"#;
+    assert_eq!(
+        flow::finish(state, &V::Null, auc, false, sample_data).unwrap(),
+        flow::finish_for(Auc, state, &V::Null, auc, false, sample_data).unwrap()
+    );
+    let raw = r#"{"type":"report","title":"간담회","sections":[{"title":"일정","blocks":[{"circle":"회의실"},{"dash":"준비"},{"note":"참고"}]},{"title":"대상","blocks":[{"table":{"header":["소속","인원"],"rows":[["기획팀","○○"]]}}]}],"decided":[]}"#;
+    let mut bytes = vec![];
+    let result = flow::finish_for(General, state, &V::Null, raw, false, |b| {
+        bytes = b;
+        String::new()
+    })
+    .unwrap();
+    assert_eq!(result["notes"]["fill"], json!(["인원"]));
+    assert!(result["start"].is_null());
+    assert_eq!(result["document"].as_object().unwrap().len(), 3);
+    crate::open(&bytes).unwrap();
+    let mut zip = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    for i in 0..zip.len() {
+        let mut data = vec![];
+        zip.by_index(i).unwrap().read_to_end(&mut data).unwrap();
+        clean(&String::from_utf8_lossy(&data));
+    }
+    let body = entry(&bytes, SEC);
+    for text in ["간담회", "일정", "준비", "참고", "기획팀"] {
+        assert!(body.contains(text))
+    }
+    let docs = blocks(raw, 3);
+    assert!(docs.len() >= 2);
+    let mut last = String::new();
+    for pair in docs {
+        let (b, start) = flow::preview_for(General, state, &pair[0], pair[1] == true).unwrap();
+        assert!(start.is_null());
+        last = entry(&b, SEC);
+    }
+    assert_eq!(preview(&last), preview(&body));
+}
+
+fn forbidden_words(s: &str) {
+    for word in ["안양", "공사", "AUC", "안도미"] {
+        assert!(!s.contains(word), "{word}")
+    }
+}
+
+#[test]
+fn general_rejects_unsupported_content() {
+    let state = &flow::accept(&V::Null, &json!("회의"), "[[작성]]").unwrap()["state"];
+    for (block, err) in [
+        (json!({"photo":"사진"}), "auc_json_block"),
+        (
+            json!({"table":{"header":vec!["열";11],"rows":[vec!["칸";11]]}}),
+            "auc_json_table",
+        ),
+        (
+            json!({"table":{"header":["열"],"rows":vec![["칸"];31]}}),
+            "auc_json_table",
+        ),
+        (json!({"circle":"010-1234-5678"}), "auc_privacy"),
+    ] {
+        let raw = json!({"type":"report","sections":[{"blocks":[block]}]}).to_string();
+        assert_eq!(
+            flow::finish_for(
+                flow::Style::General,
+                state,
+                &V::Null,
+                &raw,
+                false,
+                sample_data
+            ),
+            Err(err)
+        );
+    }
+    assert_eq!(
+        flow::finish_for(
+            flow::Style::General,
+            state,
+            &V::Null,
+            r#"{"type":"yoji","blocks":["내용"]}"#,
+            false,
+            sample_data
+        ),
+        Err("auc_json_type")
+    );
+}

@@ -1,0 +1,12 @@
+hwpx.ticket-signal.co.kr {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+	log_skip
+	request_body {
+		max_size 21MB
+	}
+	respond /healthz 404
+	reverse_proxy 127.0.0.1:4190 {
+		header_up X-Hwpx-Client-IP {remote_host}
+	}
+}

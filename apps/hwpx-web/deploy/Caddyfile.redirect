@@ -1,0 +1,3 @@
+		# HWPX 편집기: 별도 주소로 이동
+		@hwpx path /hwpx /hwpx/*
+		redir @hwpx https://hwpx.ticket-signal.co.kr/ 308

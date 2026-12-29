@@ -1,3 +1,4 @@
+import {studio} from "./host.js";
 import {connectStudio} from "./studio-host.js";
 
 // Only the current session owns its temporary surfaces. An awaited reply
@@ -16,7 +17,7 @@ async function signal(slot, name, ms = 1500, peer) {
   try {
     const answer = new Promise(resolve => { port1.onmessage = e => resolve(e.data === true); });
     slot.surface.querySelector("iframe").contentWindow.postMessage(name,
-      "http://studio.localhost", peer ? [port2, peer] : [port2]);
+      studio.target, peer ? [port2, peer] : [port2]);
     if (!await timeout(answer, ms)) throw Error("studio view");
   } finally { port1.close(); }
 }

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko" data-login-ready="__HWPX_LOGIN_READY__">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>내 API 키로 시작하기 · HWPX 편집기</title>
+  <link rel="stylesheet" href="./ui/app.css">
+  <script type="module" src="./ui/login.js"></script>
+</head>
+<body class="login">
+  <main>
+    <strong>HWPX 편집기</strong>
+    <h1>내 API 키로 시작하기</h1>
+    <form autocomplete="off">
+      <p id="billing">OpenAI API 요금은 ChatGPT 구독과 별도로 청구돼요.</p>
+      <p>AI 전송에 동의하면 대화와 문서 내용이 OpenAI로 전송돼요. 회사의 외부 AI 사용 규정을 따라 주세요.</p>
+      <a id="issue" href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">키 발급 페이지 열기</a>
+      <label for="api-key">내 OpenAI API 키</label>
+      <input type="password" id="api-key" autocomplete="off" spellcheck="false" required disabled aria-describedby="billing">
+      <button type="submit" disabled>확인하고 시작</button>
+      <p role="status"></p>
+    </form>
+    <button data-oai-siwc-button hidden>ChatGPT로 계속하기</button>
+    <small>키는 로그아웃하거나 만료될 때까지 서버 메모리에만 둬요.<br>
+      열기와 저장은 브라우저에서 처리해요. 점검·다듬기 시 문서를 서버로 보내며 보관하지 않아요.</small>
+    <a href="./studio/THIRD_PARTY_LICENSES.md">오픈소스 고지</a>
+  </main>
+</body>
+</html>

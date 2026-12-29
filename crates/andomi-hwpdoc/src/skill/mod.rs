@@ -17,6 +17,7 @@ macro_rules! rx {
 mod blank;
 pub mod chat;
 pub mod flow;
+mod general;
 mod gongmun;
 mod pages;
 mod privacy;
