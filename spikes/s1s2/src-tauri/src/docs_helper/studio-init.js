@@ -330,12 +330,11 @@ if (self !== top && location.origin === "http://studio.localhost") {
           } catch { stop(); }
         }
         for (const {page,mask} of layers) page.offsetParent.append(mask);
-        function play() {
+        function play(partial = false) {
           shownAt = performance.now();
-          // The host sends end immediately after play on the final swap.
+          // A frame can run before the separate end message unlocks the editor.
           function begin() {
             if (stopped || document.hidden) return stop();
-            const partial = previous && locked;
             allocate(partial);
             timer = setTimeout(stop,(partial ? 950 : 1950)-(performance.now()-shownAt));
             if (partial && following) {
@@ -591,7 +590,8 @@ if (self !== top && location.origin === "http://studio.localhost") {
         animation?.settle();
         return true;
       case "settle": return settleFront(port);
-      case "play": animation?.play(); return true;
+      case "play": animation?.play(true); return true;
+      case "play-final": animation?.play(false); return true;
       case "still": animation?.stop(); return true;
       case "end":
         restoreStatus();

@@ -760,7 +760,8 @@ function decode(data) {
   return Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
 }
 const writingMotion = $("chat-motion");
-const motionEnabled = () => writingMotion.checked && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+// The OS preference sets the default. An explicit choice wins.
+const motionEnabled = () => writingMotion.checked;
 writingMotion.checked = !matchMedia("(prefers-reduced-motion: reduce)").matches;
 try {
   const saved = localStorage.getItem("writing-motion");

@@ -1,4 +1,4 @@
-import { existsSync, appendFileSync, readFileSync as read } from "node:fs";
+import { existsSync, appendFileSync, mkdirSync, writeFileSync, readFileSync as read } from "node:fs";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -27,7 +27,40 @@ const ui = fileURLToPath(new URL("../ui/", import.meta.url));
 const host = "http://tauri.localhost",
   studio = "http://studio.localhost";
 const external = [],
-  errors = [];
+  errors = [],
+  consoleLog = [];
+async function dump(error) {
+  const dir = process.env.STUDIO_DUMP;
+  if (!dir) return;
+  mkdirSync(dir,{recursive:true});
+  const save = (name,data) => writeFileSync(dir+"/"+name,data);
+  const limit = work => Promise.race([work,new Promise((_,no) => setTimeout(no,5000,Error("dump timeout")))]);
+  save("error.txt",String(error?.stack ?? error));
+  save("console.txt",consoleLog.join("\n"));
+  save("errors.json",JSON.stringify({errors,external},null,2));
+  for (const [i,p] of (await browser.pages()).entries()) {
+    await limit(p.screenshot({path:`${dir}/page-${i}.png`})).catch(e => save(`page-${i}-shot-error.txt`,String(e)));
+    for (const [j,f] of p.frames().entries()) {
+      const state = await limit(f.evaluate(() => {
+        const s = typeof liveSession === "function" ? liveSession() : null;
+        return {
+          url:location.href, hidden:document.hidden, active:document.activeElement?.id,
+          viewport:[innerWidth,innerHeight,devicePixelRatio],
+          reducedMotion:matchMedia("(prefers-reduced-motion: reduce)").matches,
+          motionChecked:document.querySelector("#chat-motion")?.checked,
+          motion:s?.motion?.(),
+          live:s && Object.fromEntries(["id","ready","first","stopped","rendering","resized","latest","after"].map(k => [k,s[k] instanceof Promise ? "pending" : s[k]])),
+          idlePens:document.querySelectorAll(".andomi-idle").length,
+          calls:window.__docStub?.calls.map(c => c.cmd),
+          html:document.documentElement.outerHTML,
+        };
+      })).catch(e => ({url:f.url(),error:String(e)}));
+      const {html,...rest} = state;
+      save(`page-${i}-frame-${j}.json`,JSON.stringify(rest,null,2));
+      if (html) save(`page-${i}-frame-${j}.html`,html);
+    }
+  }
+}
 try {
   const page = await browser.newPage();
   if (process.env.STUDIO_CPU) await page.emulateCPUThrottling(Number(process.env.STUDIO_CPU));
@@ -38,6 +71,7 @@ try {
   await page.setViewport({ width: 960, height: 600 });
   page.on("pageerror", (e) => errors.push(String(e)));
   page.on("console", (m) => {
+    consoleLog.push(`${new Date().toISOString()} ${m.type()} ${m.text().slice(0,500)}`);
     if (/^stage=(studio_ready|studio|motion|live_\w+) ms=\d+$/.test(m.text())) console.log(m.text());
     if (m.type() === "error") errors.push(m.text().slice(0, 160));
   });
@@ -142,7 +176,7 @@ try {
       }
       addEventListener("message", e => {
         if (e.source !== parent) return;
-        if (["andomi-live-idle","andomi-live-play","andomi-live-still"].includes(e.data)) {
+        if (["andomi-live-idle","andomi-live-play","andomi-live-play-final","andomi-live-still"].includes(e.data)) {
           watching = true;
           checkPage();
         }
@@ -404,7 +438,7 @@ try {
     await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
     await page.goto(host + "/docpanel.html");
     assert.equal(await page.$eval("#chat-motion", el => el.checked), false);
-    await page.emulateMediaFeatures([]);
+    await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"no-preference"}]);
     await page.evaluate((fixture) => Object.assign(window.__docStub, fixture), {
       auc,
       blank: read(samples + "/blank.hwpx").toString("base64"),
@@ -572,7 +606,7 @@ try {
     assert.equal(await page.$eval("#compare", el => el.open), false);
     console.log("whole document review, adjacent changes, undo and cancel passed");
     await page.reload();
-    await page.emulateMediaFeatures([]);
+    await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"no-preference"}]);
     await page.evaluate(data => Object.assign(__docStub, data), {...fixtures, sample:originalSample, report});
     await page.waitForFunction(() => !document.body.inert);
     await click("#home [data-action=open]");
@@ -655,7 +689,7 @@ try {
     }
     if (part !== "rest") {
     await menu("ai");
-    await page.emulateMediaFeatures([]);
+    await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"no-preference"}]);
     // The dialog can move as chat bubbles reflow. Target the checkbox by
     // keyboard so a stale pointer coordinate cannot silently miss the toggle.
     const toggleMotion = async expected => {
@@ -708,9 +742,13 @@ try {
     await page.evaluate(data => { __docStub.warm = data; },flows.report.draft.views[0].data);
     const draftCount = () => page.evaluate(() => __docStub.calls.filter(c => c.cmd === "docs_draft").length);
     const sendText = async value => {
+      // Background Studio loads restore their caret. Let any in-flight warmup
+      // settle before sending keyboard input, including the failed warmup case.
+      await page.evaluate(() => liveSession()?.ready);
       await visible("#chat-input:enabled");
       await page.focus("#chat-input");
       await page.keyboard.sendCharacter(value);
+      assert.equal(await page.$eval("#chat-input",el => el.value),value);
       await page.keyboard.press("Enter");
     };
     const hit = selector => page.$eval(selector, el => {
@@ -882,6 +920,8 @@ try {
     await click("#turn .primary");
     await click("#ask-no");
     assert.equal(await draftCount(),0);
+    // Explicit choices must work even when the OS requests reduced motion.
+    await page.emulateMediaFeatures([{name:"prefers-reduced-motion", value:"reduce"}]);
     await toggleMotion(true);
     await warmed();
     await page.evaluate(() => {
@@ -1105,9 +1145,17 @@ try {
           const x = track.x+track.width-6, y = track.y+track.height*fraction;
           await page.mouse.move(x,y);
           await prior.evaluate(() => addEventListener("pointerdown", () => { window.dragStarted = true; }, {capture:true,once:true}));
+          const dragTop = (await geometry(prior))[4];
           await page.mouse.down();
           await page.mouse.move(x,y+10,{steps:4});
-          await prior.waitForFunction(() => window.dragStarted);
+          // Native scrollbar movement reaches the renderer after pointerdown.
+          // Sample the held drag only once the viewport has actually moved and settled.
+          await prior.waitForFunction(start => {
+            const top = document.querySelector("#scroll-container").scrollTop;
+            const stable = top === window.lastDragTop;
+            window.lastDragTop = top;
+            return window.dragStarted && top > start && stable;
+          }, {}, dragTop);
         }
         const before = await geometry(prior);
         if (name === "long") assert(before[4] > 1300, "wheel scrolled into the body");
@@ -1363,6 +1411,7 @@ try {
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
 } catch (e) {
+  await dump(e).catch(x => console.log("dump failed",x));
   for (const p of await browser.pages())
     console.log(
       await p

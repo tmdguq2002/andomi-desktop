@@ -211,7 +211,8 @@ async function step(s,{data,start},final) {
   s.back = front;
   const first = s.first;
   s.first = false;
-  const play = signal(back,live+(s.motion() ? "play" : "still"),final ? 1000 : 1500);
+  const action = final ? "play-final" : "play";
+  const play = signal(back,live+(s.motion() ? action : "still"),final ? 1000 : 1500);
   if (final) await Promise.all([play,signal(back,live+"end",1000)]);
   else await play;
   if (first) elapsed("first",s.started);

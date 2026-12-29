@@ -102,14 +102,23 @@ jobs:
 
       - name: Studio Chromium isolation and offline editor smoke
         if: matrix.app == 'spike-s1s2'
-        timeout-minutes: 2
+        timeout-minutes: 4
         env:
           ANDOMI_HWPDOC_SAMPLES: ${{ github.workspace }}/build/rhwp-samples
+          STUDIO_DUMP: ${{ github.workspace }}/build/studio-dump
           PUPPETEER: ${{ github.workspace }}/build/rhwp/rhwp-studio/node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js
         run: |
           $env:CHROME = "$env:ProgramFiles/Google/Chrome/Application/chrome.exe"
           node spikes/s1s2/dev/studio-test.mjs
           if ($LASTEXITCODE) { throw "Studio smoke failed" }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure() && matrix.app == 'spike-s1s2'
+        with:
+          name: ci-studio-dump-${{ env.SHORT_VERSION }}-${{ github.run_attempt }}
+          path: build/studio-dump/*
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: tauri build (exe + NSIS dev installer)
         env:
